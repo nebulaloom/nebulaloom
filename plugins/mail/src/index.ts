@@ -483,10 +483,12 @@ export const mailPlugin = definePlugin({
       if (account.provider === 'imap_smtp' && account.smtpHost) {
         assertSafeMailHost(account.smtpHost);
         const password = (await ctx.secrets.get(`mail_pass:${account.id}`)) ?? '';
+        const smtpPort = account.smtpPort ?? (account.smtpTls ? 465 : 587);
         const transport = nodemailer.createTransport({
           host: account.smtpHost,
-          port: account.smtpPort ?? (account.smtpTls ? 465 : 587),
-          secure: account.smtpTls && (account.smtpPort ?? 465) === 465,
+          port: smtpPort,
+          secure: account.smtpTls && smtpPort === 465,
+          requireTLS: account.smtpTls && smtpPort !== 465,
           auth: account.username
             ? { user: account.username, pass: password }
             : undefined,
@@ -886,10 +888,12 @@ export const mailPlugin = definePlugin({
       }
       if (acct.smtpHost) {
         assertSafeMailHost(acct.smtpHost);
+        const smtpPort = acct.smtpPort ?? 465;
         const transport = nodemailer.createTransport({
           host: acct.smtpHost,
-          port: acct.smtpPort ?? 465,
-          secure: acct.smtpTls && (acct.smtpPort ?? 465) === 465,
+          port: smtpPort,
+          secure: acct.smtpTls && smtpPort === 465,
+          requireTLS: acct.smtpTls && smtpPort !== 465,
           auth: { user: acct.username || acct.emailAddress, pass: password },
           connectionTimeout: 10_000,
         });

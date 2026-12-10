@@ -81,12 +81,104 @@ interface LinkedEntity {
 
 type FolderView = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
 
-const IMAP_PRESETS = [
-  { label: 'QQ / 企业微信邮', imapHost: 'imap.exmail.qq.com', imapPort: 993, smtpHost: 'smtp.exmail.qq.com', smtpPort: 465 },
-  { label: '阿里企业邮箱', imapHost: 'imap.qiye.aliyun.com', imapPort: 993, smtpHost: 'smtp.qiye.aliyun.com', smtpPort: 465 },
-  { label: '163 网易邮箱', imapHost: 'imap.163.com', imapPort: 993, smtpHost: 'smtp.163.com', smtpPort: 465 },
-  { label: 'Gmail', imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 465 },
+interface MailProviderPreset {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  hintZh: string;
+  hintEn: string;
+  domains: string[];
+}
+
+const IMAP_PRESETS: MailProviderPreset[] = [
+  {
+    id: 'gmail',
+    labelZh: 'Gmail',
+    labelEn: 'Gmail',
+    imapHost: 'imap.gmail.com',
+    imapPort: 993,
+    smtpHost: 'smtp.gmail.com',
+    smtpPort: 465,
+    hintZh: 'Gmail / Google Workspace：请开启两步验证，并在 Google 账号安全页生成 16 位应用专用密码填入。',
+    hintEn: 'Gmail / Google Workspace: enable 2-Step Verification and use a 16-char Google App Password.',
+    domains: ['gmail.com', 'googlemail.com'],
+  },
+  {
+    id: 'outlook',
+    labelZh: 'Outlook / Microsoft 365',
+    labelEn: 'Outlook / Microsoft 365',
+    imapHost: 'outlook.office365.com',
+    imapPort: 993,
+    smtpHost: 'smtp.office365.com',
+    smtpPort: 587,
+    hintZh: 'Outlook / M365：SMTP 端口 587 将自动启用 STARTTLS；若开启 MFA 请使用应用专用密码。',
+    hintEn: 'Outlook / M365: SMTP port 587 uses STARTTLS; use an App Password if MFA is enabled.',
+    domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'],
+  },
+  {
+    id: 'icloud',
+    labelZh: 'iCloud Mail',
+    labelEn: 'iCloud Mail',
+    imapHost: 'imap.mail.me.com',
+    imapPort: 993,
+    smtpHost: 'smtp.mail.me.com',
+    smtpPort: 587,
+    hintZh: 'iCloud 邮箱：请前往 appleid.apple.com 生成应用专用密码（SMTP 587 自动 STARTTLS）。',
+    hintEn: 'iCloud Mail: generate an App-Specific Password at appleid.apple.com (STARTTLS on port 587).',
+    domains: ['icloud.com', 'me.com', 'mac.com'],
+  },
+  {
+    id: 'fastmail',
+    labelZh: 'Fastmail',
+    labelEn: 'Fastmail',
+    imapHost: 'imap.fastmail.com',
+    imapPort: 993,
+    smtpHost: 'smtp.fastmail.com',
+    smtpPort: 465,
+    hintZh: 'Fastmail：请在 Settings → Privacy & Security → Integrations 中创建 IMAP/SMTP 应用密码。',
+    hintEn: 'Fastmail: create an IMAP/SMTP app password under Settings → Privacy & Security.',
+    domains: ['fastmail.com', 'fastmail.fm'],
+  },
+  {
+    id: 'zoho',
+    labelZh: 'Zoho Mail',
+    labelEn: 'Zoho Mail',
+    imapHost: 'imap.zoho.com',
+    imapPort: 993,
+    smtpHost: 'smtp.zoho.com',
+    smtpPort: 465,
+    hintZh: 'Zoho Mail：请确认已开启 IMAP 访问；若开启双因素认证，请填写 Zoho 应用专用密码。',
+    hintEn: 'Zoho Mail: ensure IMAP access is enabled; use a Zoho App Password if 2FA is active.',
+    domains: ['zoho.com', 'zohomail.com'],
+  },
+  {
+    id: 'qq',
+    labelZh: 'QQ 邮箱',
+    labelEn: 'QQ Mail',
+    imapHost: 'imap.qq.com',
+    imapPort: 993,
+    smtpHost: 'smtp.qq.com',
+    smtpPort: 465,
+    hintZh: 'QQ 邮箱：请在网页端「设置 → 账号」开启 IMAP/SMTP 服务并填写 16 位授权码。',
+    hintEn: 'QQ Mail: enable IMAP/SMTP in Settings and enter the 16-char authorization code.',
+    domains: ['qq.com', 'foxmail.com'],
+  },
 ];
+
+const EXTRA_DOMAIN_SETTINGS: Record<
+  string,
+  { imapHost: string; imapPort: number; smtpHost: string; smtpPort: number }
+> = {
+  'yahoo.com': { imapHost: 'imap.mail.yahoo.com', imapPort: 993, smtpHost: 'smtp.mail.yahoo.com', smtpPort: 465 },
+  '163.com': { imapHost: 'imap.163.com', imapPort: 993, smtpHost: 'smtp.163.com', smtpPort: 465 },
+  '126.com': { imapHost: 'imap.126.com', imapPort: 993, smtpHost: 'smtp.126.com', smtpPort: 465 },
+  'yeah.net': { imapHost: 'imap.yeah.net', imapPort: 993, smtpHost: 'smtp.yeah.net', smtpPort: 465 },
+  'aliyun.com': { imapHost: 'imap.aliyun.com', imapPort: 993, smtpHost: 'smtp.aliyun.com', smtpPort: 465 },
+};
 
 export function MailView({
   bootstrap,
@@ -152,8 +244,36 @@ export function MailView({
   const [acctSmtpPort, setAcctSmtpPort] = useState('465');
   const [acctUsername, setAcctUsername] = useState('');
   const [acctPassword, setAcctPassword] = useState('');
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [savingAcct, setSavingAcct] = useState(false);
   const [testingAcctId, setTestingAcctId] = useState<string | null>(null);
+
+  const applyPreset = (p: MailProviderPreset) => {
+    setActivePresetId(p.id);
+    setAcctImapHost(p.imapHost);
+    setAcctImapPort(String(p.imapPort));
+    setAcctSmtpHost(p.smtpHost);
+    setAcctSmtpPort(String(p.smtpPort));
+  };
+
+  const handleAcctEmailChange = (rawEmail: string) => {
+    setAcctEmail(rawEmail);
+    const domain = rawEmail.trim().toLowerCase().split('@')[1];
+    if (!domain) return;
+    const matchedPreset = IMAP_PRESETS.find((p) => p.domains.includes(domain));
+    if (matchedPreset) {
+      applyPreset(matchedPreset);
+      return;
+    }
+    const extra = EXTRA_DOMAIN_SETTINGS[domain];
+    if (extra) {
+      setActivePresetId(null);
+      setAcctImapHost(extra.imapHost);
+      setAcctImapPort(String(extra.imapPort));
+      setAcctSmtpHost(extra.smtpHost);
+      setAcctSmtpPort(String(extra.smtpPort));
+    }
+  };
 
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
 
@@ -1039,29 +1159,40 @@ export function MailView({
                   {l('接入外部邮箱（口令经 AES-256-GCM 加密存储 + SSRF 防护）', 'Connect External IMAP/SMTP')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {IMAP_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => {
-                        setAcctImapHost(p.imapHost);
-                        setAcctImapPort(String(p.imapPort));
-                        setAcctSmtpHost(p.smtpHost);
-                        setAcctSmtpPort(String(p.smtpPort));
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600/30 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+                  {IMAP_PRESETS.map((p) => {
+                    const isActive = activePresetId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => applyPreset(p)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-indigo-600/25 border-indigo-500/70 text-indigo-200 font-medium'
+                            : 'bg-slate-800 hover:bg-indigo-600/30 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {l(p.labelZh, p.labelEn)}
+                      </button>
+                    );
+                  })}
                 </div>
+                {activePresetId && (() => {
+                  const current = IMAP_PRESETS.find((p) => p.id === activePresetId);
+                  if (!current) return null;
+                  return (
+                    <div className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                      {l(current.hintZh, current.hintEn)}
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     required
                     value={acctEmail}
-                    onChange={(e) => setAcctEmail(e.target.value)}
-                    placeholder={l('邮箱地址 (you@company.com)', 'Email address')}
+                    onChange={(e) => handleAcctEmailChange(e.target.value)}
+                    placeholder={l('邮箱地址 (you@gmail.com)', 'Email address (you@gmail.com)')}
                     className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
                   />
                   <input
@@ -1073,7 +1204,7 @@ export function MailView({
                   <input
                     value={acctImapHost}
                     onChange={(e) => setAcctImapHost(e.target.value)}
-                    placeholder="IMAP Host (imap.xxx.com)"
+                    placeholder="IMAP Host (imap.gmail.com)"
                     className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
                   />
                   <input
@@ -1086,13 +1217,13 @@ export function MailView({
                     required
                     value={acctSmtpHost}
                     onChange={(e) => setAcctSmtpHost(e.target.value)}
-                    placeholder="SMTP Host (smtp.xxx.com)"
+                    placeholder="SMTP Host (smtp.gmail.com)"
                     className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
                   />
                   <input
                     value={acctSmtpPort}
                     onChange={(e) => setAcctSmtpPort(e.target.value)}
-                    placeholder="SMTP Port (465)"
+                    placeholder="SMTP Port (465 / 587)"
                     className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
                   />
                   <input
