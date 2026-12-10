@@ -373,7 +373,7 @@ export function TytalkRoomPanel({
   onClose: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const macDesktop = isMacDesktop();
   const roomRef = useRef<TytalkRoom | null>(null);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
@@ -385,7 +385,7 @@ export function TytalkRoomPanel({
   );
   const warnedDurationRef = useRef<{ m5: boolean; m1: boolean }>({ m5: false, m1: false });
 
-  // Meeting UI layout controls (DingTalk / Feishu style)
+  // Meeting UI layout controls
   const [layoutMode, setLayoutMode] = useState<'gallery' | 'speaker'>('gallery');
   const [pinnedUid, setPinnedUid] = useState<string | null>(null);
   const [showParticipants, setShowParticipants] = useState(false);
@@ -853,11 +853,13 @@ export function TytalkRoomPanel({
     ) {
       void loadCallInvites();
       if (topic === 'rtc.call.declined' && p.calleeName) {
-        onToast(`${String(p.calleeName)} 已拒绝接听`);
+        onToast(l(`${String(p.calleeName)} 已拒绝接听`, `${String(p.calleeName)} declined the call`));
       } else if (topic === 'rtc.call.missed' && p.calleeName) {
-        onToast(`${String(p.calleeName)} 暂未接听`);
+        onToast(l(`${String(p.calleeName)} 暂未接听`, `${String(p.calleeName)} did not answer`));
       } else if (topic === 'rtc.call.answered' && p.calleeName) {
-        onToast(`${String(p.calleeName)} 已接听并加入通话`);
+        onToast(
+          l(`${String(p.calleeName)} 已接听并加入通话`, `${String(p.calleeName)} answered and joined`)
+        );
       }
     }
   };
@@ -878,8 +880,12 @@ export function TytalkRoomPanel({
       setSelectedInviteIds([]);
       setShowInviteModal(false);
       void loadCallInvites();
-      const names = (res.result.invites ?? []).map((i) => i.calleeName).join('、');
-      onToast(names ? `正在呼叫：${names}` : l('已发出呼叫邀请', 'Call invites sent'));
+      const invitedNames = (res.result.invites ?? []).map((i) => i.calleeName);
+      onToast(
+        invitedNames.length > 0
+          ? l(`正在呼叫：${invitedNames.join('、')}`, `Calling: ${invitedNames.join(', ')}`)
+          : l('已发出呼叫邀请', 'Call invites sent')
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1125,7 +1131,7 @@ export function TytalkRoomPanel({
               syncLocalMicFromRoom(room, true);
               const classified = classifyMediaError(micErr, 'microphone', l);
               setMediaAlert({ kind: 'microphone', info: classified });
-              onToast(`${classified.title}：${classified.detail}`, 'error');
+              onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
             }
           }
         } else {
@@ -1161,7 +1167,7 @@ export function TytalkRoomPanel({
             if (!cancelled) {
               const classified = classifyMediaError(camErr, 'camera', l);
               setMediaAlert((cur) => cur ?? { kind: 'camera', info: classified });
-              onToast(`${classified.title}：${classified.detail}`, 'error');
+              onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
             }
           }
         } else {
@@ -1202,7 +1208,7 @@ export function TytalkRoomPanel({
       syncLocalMicFromRoom(room, true);
       const classified = classifyMediaError(err, 'microphone', l);
       setMediaAlert({ kind: 'microphone', info: classified });
-      onToast(`${classified.title}：${classified.detail}`, 'error');
+      onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -1222,7 +1228,7 @@ export function TytalkRoomPanel({
     } catch (err) {
       const classified = classifyMediaError(err, 'camera', l);
       setMediaAlert({ kind: 'camera', info: classified });
-      onToast(`${classified.title}：${classified.detail}`, 'error');
+      onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -1445,7 +1451,7 @@ export function TytalkRoomPanel({
   const handleCopyRoomId = () => {
     void navigator.clipboard?.writeText(session.roomId).catch(() => {});
     setCopiedId(true);
-    onToast(`已复制会议号：${session.roomId}`);
+    onToast(l(`已复制会议号：${session.roomId}`, `Copied Room ID: ${session.roomId}`));
     setTimeout(() => setCopiedId(false), 2000);
   };
 
@@ -1464,13 +1470,19 @@ export function TytalkRoomPanel({
   const activeScreenStage = localScreenStream
     ? {
         uid: session.uid,
-        label: `${cleanDisplayName(session.uid)}（我）正在共享屏幕`,
+        label: l(
+          `${cleanDisplayName(session.uid)}（我）正在共享屏幕`,
+          `${cleanDisplayName(session.uid)} (You) is sharing screen`
+        ),
         stream: localScreenStream,
       }
     : activeRemoteScreen
       ? {
           uid: activeRemoteScreen.track.uid,
-          label: `${cleanDisplayName(activeRemoteScreen.track.uid)} 正在共享屏幕`,
+          label: l(
+            `${cleanDisplayName(activeRemoteScreen.track.uid)} 正在共享屏幕`,
+            `${cleanDisplayName(activeRemoteScreen.track.uid)} is sharing screen`
+          ),
           stream: activeRemoteScreen.stream,
         }
       : null;
@@ -1724,17 +1736,17 @@ export function TytalkRoomPanel({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <SignalBars level={selfNetwork?.level} size="sm" />
-              <span className="text-xs font-semibold text-white truncate">{session.roomName}</span>
+              <span className="text-xs font-semibold text-white truncate">{localizeText(session.roomName)}</span>
             </div>
             <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-              {formatDuration(elapsedSec)} · {participants.length} 人在线
+              {formatDuration(elapsedSec)} · {l(`${participants.length} 人在线`, `${participants.length} online`)}
               {selfNetwork?.rttMs != null ? ` · ${Math.round(selfNetwork.rttMs)}ms` : ''}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => void handleToggleMic()}
-              title={isMicOn ? '静音' : '开启麦克风'}
+              title={isMicOn ? l('静音', 'Mute') : l('开启麦克风', 'Unmute Mic')}
               className={`p-2 rounded-full cursor-pointer transition ${
                 isMicOn
                   ? 'bg-slate-800 hover:bg-slate-700 text-emerald-400'
@@ -1745,14 +1757,14 @@ export function TytalkRoomPanel({
             </button>
             <button
               onClick={() => setMinimized(false)}
-              title="回到会议室"
+              title={l('回到会议室', 'Return to Meeting')}
               className="p-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => void handleLeave()}
-              title="离开会议"
+              title={l('离开会议', 'Leave Meeting')}
               className="p-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
             >
               <PhoneOff className="w-3.5 h-3.5" />
@@ -1812,12 +1824,12 @@ export function TytalkRoomPanel({
             {size !== 'strip' && (
               <div className="text-xs text-slate-400">
                 {p.isSelf && !isMicOn
-                  ? '已静音 · 点击下方麦克风发言'
+                  ? l('已静音 · 点击下方麦克风发言', 'Muted · Click mic below to speak')
                   : !p.isSelf && p.micMuted
-                    ? '对方已静音'
+                    ? l('对方已静音', 'Muted')
                     : isSpeakingNow
-                      ? '正在发言...'
-                      : '语音在线 · 摄像头未开启'}
+                      ? l('正在发言...', 'Speaking...')
+                      : l('语音在线 · 摄像头未开启', 'Audio connected · Camera off')}
               </div>
             )}
           </div>
@@ -1836,10 +1848,10 @@ export function TytalkRoomPanel({
               }
               className="rounded-lg bg-black/70 backdrop-blur border border-white/15 text-[10px] px-2 py-1 text-slate-200 cursor-pointer"
             >
-              <option value="auto">清晰度：自动</option>
-              <option value="f">超清</option>
-              <option value="h">标清</option>
-              <option value="q">流畅</option>
+              <option value="auto">{l('清晰度：自动', 'Quality: Auto')}</option>
+              <option value="f">{l('超清', 'HD')}</option>
+              <option value="h">{l('标清', 'SD')}</option>
+              <option value="q">{l('流畅', 'Smooth')}</option>
             </select>
           )}
           <button
@@ -1847,14 +1859,14 @@ export function TytalkRoomPanel({
               setPinnedUid(isPinned ? null : p.uid);
               if (!isPinned) setLayoutMode('speaker');
             }}
-            title={isPinned ? '取消固定主画面' : '固定为主画面'}
+            title={isPinned ? l('取消固定主画面', 'Unpin') : l('固定为主画面', 'Pin to Stage')}
             className="p-1.5 rounded-lg bg-black/65 hover:bg-black/85 border border-white/10 text-slate-200 cursor-pointer"
           >
             {isPinned ? <PinOff className="w-3.5 h-3.5 text-amber-300" /> : <Pin className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Bottom-left DingTalk/Feishu name pill + live signal bars */}
+        {/* Bottom-left name pill + live signal bars */}
         <div className="absolute bottom-2.5 left-2.5 max-w-[88%] flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md text-xs text-white">
           {p.micMuted ? (
             <MicOff className="w-3 h-3 text-rose-400 shrink-0" />
@@ -1864,7 +1876,7 @@ export function TytalkRoomPanel({
           {p.isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
           <span className="truncate font-medium">
             {p.displayName}
-            {p.isSelf ? '（我）' : ''}
+            {p.isSelf ? l('（我）', ' (You)') : ''}
           </span>
           {p.network && (
             <button
@@ -2072,10 +2084,17 @@ export function TytalkRoomPanel({
                     {l('更多技术诊断', 'Technical Diagnostics')}
                   </summary>
                   <div className="mt-2 space-y-1 font-mono text-[10px] text-slate-400">
-                    <div className="truncate">服务集群：{session.baseUrl}</div>
-                    <div>媒体节点：{nodeId || '自动调度中'}</div>
+                    <div className="truncate">
+                      {l('服务集群：', 'Cluster: ')}
+                      {session.baseUrl}
+                    </div>
                     <div>
-                      WebRTC：{stats?.listenState ?? status} / {stats?.publishState ?? 'standby'}
+                      {l('媒体节点：', 'Media Node: ')}
+                      {nodeId || l('自动调度中', 'Auto-routing')}
+                    </div>
+                    <div>
+                      {l('WebRTC：', 'WebRTC: ')}
+                      {stats?.listenState ?? status} / {stats?.publishState ?? 'standby'}
                     </div>
                     <button
                       onClick={() => void roomRef.current?.subscribeVideo({ videoSlots: 5 }).catch(() => {})}
@@ -2090,7 +2109,7 @@ export function TytalkRoomPanel({
           </div>
 
           <div className="min-w-0 flex items-center gap-2">
-            <div className="text-sm font-semibold text-white truncate">{session.roomName}</div>
+            <div className="text-sm font-semibold text-white truncate">{localizeText(session.roomName)}</div>
             {meetingPolicy?.timerActive && typeof meetingPolicy.remainingSec === 'number' && (
               <a
                 href={meetingPolicy.upgradeUrl || 'https://console.tytalk.cc/#billing'}
@@ -2117,7 +2136,7 @@ export function TytalkRoomPanel({
           <button
             onClick={handleCopyRoomId}
             className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-400 hover:text-white cursor-pointer"
-            title="复制会议号邀请同事加入"
+            title={l('复制会议号邀请同事加入', 'Copy Room ID to invite colleagues')}
           >
             {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
             {session.roomId}
@@ -2200,7 +2219,8 @@ export function TytalkRoomPanel({
         <div className="flex-1 flex flex-col min-w-0 p-5 overflow-y-auto">
           {status === 'error' && (
             <div className="mb-4 rounded-xl bg-rose-950/70 border border-rose-500/40 px-4 py-3 text-xs text-rose-200">
-              无法建立 TyTalk 音视频连接：{errorMsg}
+              {l('无法建立 TyTalk 音视频连接：', 'Failed to establish TyTalk connection: ')}
+              {errorMsg}
             </div>
           )}
 
@@ -2547,7 +2567,9 @@ export function TytalkRoomPanel({
         {showParticipants && (
           <aside className="absolute inset-y-0 right-0 z-20 w-72 max-w-[85vw] shadow-2xl lg:static lg:shadow-none border-l border-slate-800 bg-slate-950/95 flex flex-col shrink-0">
             <div className="h-12 px-4 border-b border-slate-800 flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">参会成员 ({participants.length})</span>
+              <span className="text-xs font-semibold text-white">
+                {l(`参会成员 (${participants.length})`, `Participants (${participants.length})`)}
+              </span>
               <button
                 onClick={() => setShowParticipants(false)}
                 className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
@@ -2572,11 +2594,15 @@ export function TytalkRoomPanel({
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-white truncate flex items-center gap-1">
                         {p.displayName}
-                        {p.isSelf && <span className="text-[10px] text-slate-400">(我)</span>}
+                        {p.isSelf && <span className="text-[10px] text-slate-400">{l('(我)', '(You)')}</span>}
                         {p.isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
                       </div>
                       <div className="text-[10px] text-slate-500">
-                        {p.cameraStream ? '视频已开启' : p.audioActive ? '语音在线' : '静音中'}
+                        {p.cameraStream
+                          ? l('视频已开启', 'Camera on')
+                          : p.audioActive
+                            ? l('语音在线', 'Audio on')
+                            : l('静音中', 'Muted')}
                       </div>
                     </div>
                   </div>

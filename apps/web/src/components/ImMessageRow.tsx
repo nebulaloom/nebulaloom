@@ -1,4 +1,5 @@
 import React from 'react';
+import { tl, localizeSystemText } from '../i18n';
 import { CheckCheck, Copy, Loader2, Reply, Undo2 } from 'lucide-react';
 import type { InteractiveCard } from '../api';
 import {
@@ -122,7 +123,7 @@ function formatShortTime(iso?: string): string {
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate()
   ) {
-    return `昨天 ${hm}`;
+    return tl(`昨天 ${hm}`, `Yesterday ${hm}`);
   }
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hm}`;
 }
@@ -191,7 +192,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
       ) : isSystem ? (
         <div className="flex justify-center">
           <div className="max-w-lg px-3.5 py-1.5 rounded-full bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400 text-center">
-            {msg.text}
+            {localizeSystemText(msg.text, _locale === 'en')}
           </div>
         </div>
       ) : (
@@ -244,7 +245,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {msg.senderName}
+                {localizeSystemText(msg.senderName, _locale === 'en')}
               </button>
               {msg.senderIsBot && (
                 <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium">

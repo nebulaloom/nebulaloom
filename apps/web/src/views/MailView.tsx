@@ -83,91 +83,97 @@ type FolderView = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
 
 interface MailProviderPreset {
   id: string;
-  labelZh: string;
-  labelEn: string;
+  label: string;
   imapHost: string;
   imapPort: number;
   smtpHost: string;
   smtpPort: number;
-  hintZh: string;
-  hintEn: string;
+  hint: string;
   domains: string[];
 }
 
-const IMAP_PRESETS: MailProviderPreset[] = [
-  {
-    id: 'gmail',
-    labelZh: 'Gmail',
-    labelEn: 'Gmail',
-    imapHost: 'imap.gmail.com',
-    imapPort: 993,
-    smtpHost: 'smtp.gmail.com',
-    smtpPort: 465,
-    hintZh: 'Gmail / Google Workspace：请开启两步验证，并在 Google 账号安全页生成 16 位应用专用密码填入。',
-    hintEn: 'Gmail / Google Workspace: enable 2-Step Verification and use a 16-char Google App Password.',
-    domains: ['gmail.com', 'googlemail.com'],
-  },
-  {
-    id: 'outlook',
-    labelZh: 'Outlook / Microsoft 365',
-    labelEn: 'Outlook / Microsoft 365',
-    imapHost: 'outlook.office365.com',
-    imapPort: 993,
-    smtpHost: 'smtp.office365.com',
-    smtpPort: 587,
-    hintZh: 'Outlook / M365：SMTP 端口 587 将自动启用 STARTTLS；若开启 MFA 请使用应用专用密码。',
-    hintEn: 'Outlook / M365: SMTP port 587 uses STARTTLS; use an App Password if MFA is enabled.',
-    domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'],
-  },
-  {
-    id: 'icloud',
-    labelZh: 'iCloud Mail',
-    labelEn: 'iCloud Mail',
-    imapHost: 'imap.mail.me.com',
-    imapPort: 993,
-    smtpHost: 'smtp.mail.me.com',
-    smtpPort: 587,
-    hintZh: 'iCloud 邮箱：请前往 appleid.apple.com 生成应用专用密码（SMTP 587 自动 STARTTLS）。',
-    hintEn: 'iCloud Mail: generate an App-Specific Password at appleid.apple.com (STARTTLS on port 587).',
-    domains: ['icloud.com', 'me.com', 'mac.com'],
-  },
-  {
-    id: 'fastmail',
-    labelZh: 'Fastmail',
-    labelEn: 'Fastmail',
-    imapHost: 'imap.fastmail.com',
-    imapPort: 993,
-    smtpHost: 'smtp.fastmail.com',
-    smtpPort: 465,
-    hintZh: 'Fastmail：请在 Settings → Privacy & Security → Integrations 中创建 IMAP/SMTP 应用密码。',
-    hintEn: 'Fastmail: create an IMAP/SMTP app password under Settings → Privacy & Security.',
-    domains: ['fastmail.com', 'fastmail.fm'],
-  },
-  {
-    id: 'zoho',
-    labelZh: 'Zoho Mail',
-    labelEn: 'Zoho Mail',
-    imapHost: 'imap.zoho.com',
-    imapPort: 993,
-    smtpHost: 'smtp.zoho.com',
-    smtpPort: 465,
-    hintZh: 'Zoho Mail：请确认已开启 IMAP 访问；若开启双因素认证，请填写 Zoho 应用专用密码。',
-    hintEn: 'Zoho Mail: ensure IMAP access is enabled; use a Zoho App Password if 2FA is active.',
-    domains: ['zoho.com', 'zohomail.com'],
-  },
-  {
-    id: 'qq',
-    labelZh: 'QQ 邮箱',
-    labelEn: 'QQ Mail',
-    imapHost: 'imap.qq.com',
-    imapPort: 993,
-    smtpHost: 'smtp.qq.com',
-    smtpPort: 465,
-    hintZh: 'QQ 邮箱：请在网页端「设置 → 账号」开启 IMAP/SMTP 服务并填写 16 位授权码。',
-    hintEn: 'QQ Mail: enable IMAP/SMTP in Settings and enter the 16-char authorization code.',
-    domains: ['qq.com', 'foxmail.com'],
-  },
-];
+function getImapPresets(l: (zh: string, en: string) => string): MailProviderPreset[] {
+  return [
+    {
+      id: 'gmail',
+      label: 'Gmail',
+      imapHost: 'imap.gmail.com',
+      imapPort: 993,
+      smtpHost: 'smtp.gmail.com',
+      smtpPort: 465,
+      hint: l(
+        'Gmail / Google Workspace：请开启两步验证，并在 Google 账号安全页生成 16 位应用专用密码填入。',
+        'Gmail / Google Workspace: enable 2-Step Verification and use a 16-char Google App Password.'
+      ),
+      domains: ['gmail.com', 'googlemail.com'],
+    },
+    {
+      id: 'outlook',
+      label: 'Outlook / Microsoft 365',
+      imapHost: 'outlook.office365.com',
+      imapPort: 993,
+      smtpHost: 'smtp.office365.com',
+      smtpPort: 587,
+      hint: l(
+        'Outlook / M365：SMTP 端口 587 将自动启用 STARTTLS；若开启 MFA 请使用应用专用密码。',
+        'Outlook / M365: SMTP port 587 uses STARTTLS; use an App Password if MFA is enabled.'
+      ),
+      domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'],
+    },
+    {
+      id: 'icloud',
+      label: 'iCloud Mail',
+      imapHost: 'imap.mail.me.com',
+      imapPort: 993,
+      smtpHost: 'smtp.mail.me.com',
+      smtpPort: 587,
+      hint: l(
+        'iCloud 邮箱：请前往 appleid.apple.com 生成应用专用密码（SMTP 587 自动 STARTTLS）。',
+        'iCloud Mail: generate an App-Specific Password at appleid.apple.com (STARTTLS on port 587).'
+      ),
+      domains: ['icloud.com', 'me.com', 'mac.com'],
+    },
+    {
+      id: 'fastmail',
+      label: 'Fastmail',
+      imapHost: 'imap.fastmail.com',
+      imapPort: 993,
+      smtpHost: 'smtp.fastmail.com',
+      smtpPort: 465,
+      hint: l(
+        'Fastmail：请在 Settings → Privacy & Security → Integrations 中创建 IMAP/SMTP 应用密码。',
+        'Fastmail: create an IMAP/SMTP app password under Settings → Privacy & Security.'
+      ),
+      domains: ['fastmail.com', 'fastmail.fm'],
+    },
+    {
+      id: 'zoho',
+      label: 'Zoho Mail',
+      imapHost: 'imap.zoho.com',
+      imapPort: 993,
+      smtpHost: 'smtp.zoho.com',
+      smtpPort: 465,
+      hint: l(
+        'Zoho Mail：请确认已开启 IMAP 访问；若开启双因素认证，请填写 Zoho 应用专用密码。',
+        'Zoho Mail: ensure IMAP access is enabled; use a Zoho App Password if 2FA is active.'
+      ),
+      domains: ['zoho.com', 'zohomail.com'],
+    },
+    {
+      id: 'qq',
+      label: l('QQ 邮箱', 'QQ Mail'),
+      imapHost: 'imap.qq.com',
+      imapPort: 993,
+      smtpHost: 'smtp.qq.com',
+      smtpPort: 465,
+      hint: l(
+        'QQ 邮箱：请在网页端「设置 → 账号」开启 IMAP/SMTP 服务并填写 16 位授权码。',
+        'QQ Mail: enable IMAP/SMTP in Settings and enter the 16-char authorization code.'
+      ),
+      domains: ['qq.com', 'foxmail.com'],
+    },
+  ];
+}
 
 const EXTRA_DOMAIN_SETTINGS: Record<
   string,
@@ -191,7 +197,8 @@ export function MailView({
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
+  const imapPresets = useMemo(() => getImapPresets(l), [l]);
   const canManageOrgMail = Boolean(
     (bootstrap.principal?.permissions ?? []).includes('*') ||
       (bootstrap.principal?.permissions ?? []).includes('mail.org.manage')
@@ -260,7 +267,7 @@ export function MailView({
     setAcctEmail(rawEmail);
     const domain = rawEmail.trim().toLowerCase().split('@')[1];
     if (!domain) return;
-    const matchedPreset = IMAP_PRESETS.find((p) => p.domains.includes(domain));
+    const matchedPreset = imapPresets.find((p) => p.domains.includes(domain));
     if (matchedPreset) {
       applyPreset(matchedPreset);
       return;
@@ -446,7 +453,12 @@ export function MailView({
       setComposeTo(msg.fromAddress);
       setComposeCc('');
       setComposeSubject(msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`);
-      setComposeBody(`\n\n--- 原邮件 (${msg.fromName} <${msg.fromAddress}>) ---\n${msg.textBody}`);
+      setComposeBody(
+        `\n\n${l(
+          `--- 原邮件 (${localizeText(msg.fromName)} <${msg.fromAddress}>) ---`,
+          `--- Original message (${localizeText(msg.fromName)} <${msg.fromAddress}>) ---`
+        )}\n${msg.textBody}`
+      );
       setComposeReplyToId(msg.id);
       setComposeDraftId(null);
     } else if (mode === 'draft' && msg) {
@@ -759,7 +771,9 @@ export function MailView({
                           m.isRead ? 'text-slate-300 font-medium' : 'text-white font-bold'
                         }`}
                       >
-                        {m.folder === 'sent' ? `${l('致', 'To')}: ${m.to.join(', ')}` : m.fromName || m.fromAddress}
+                        {m.folder === 'sent'
+                          ? `${l('致', 'To')}: ${m.to.join(', ')}`
+                          : localizeText(m.fromName) || m.fromAddress}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -856,7 +870,7 @@ export function MailView({
               <div className="text-xs text-slate-400 space-y-1">
                 <div>
                   <span className="text-slate-500">{l('发件人：', 'From: ')}</span>
-                  <span className="text-slate-200 font-medium">{selectedMsg.fromName}</span>{' '}
+                  <span className="text-slate-200 font-medium">{localizeText(selectedMsg.fromName)}</span>{' '}
                   <span className="font-mono text-[11px]">&lt;{selectedMsg.fromAddress}&gt;</span>
                 </div>
                 <div>
@@ -938,11 +952,11 @@ export function MailView({
                     >
                       <div className="text-xs font-semibold text-white truncate">
                         {lk.preview?.icon ? `${lk.preview.icon} ` : ''}
-                        {lk.preview?.title || lk.label}
+                        {lk.preview?.title ? localizeText(lk.preview.title) : lk.label}
                       </div>
                       {lk.preview?.subtitle && (
                         <div className="text-[11px] text-slate-400 truncate">
-                          {lk.preview.subtitle}
+                          {localizeText(lk.preview.subtitle)}
                         </div>
                       )}
                     </button>
@@ -1019,7 +1033,7 @@ export function MailView({
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.displayName} &lt;{a.emailAddress}&gt;
+                        {localizeText(a.displayName)} &lt;{a.emailAddress}&gt;
                       </option>
                     ))}
                   </select>
@@ -1128,7 +1142,7 @@ export function MailView({
                   >
                     <div className="min-w-0">
                       <div className="font-semibold text-white truncate">
-                        {a.displayName}{' '}
+                        {localizeText(a.displayName)}{' '}
                         <span className="font-mono text-[11px] text-slate-400">
                           &lt;{a.emailAddress}&gt;
                         </span>
@@ -1159,7 +1173,7 @@ export function MailView({
                   {l('接入外部邮箱（口令经 AES-256-GCM 加密存储 + SSRF 防护）', 'Connect External IMAP/SMTP')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {IMAP_PRESETS.map((p) => {
+                  {imapPresets.map((p) => {
                     const isActive = activePresetId === p.id;
                     return (
                       <button
@@ -1172,17 +1186,17 @@ export function MailView({
                             : 'bg-slate-800 hover:bg-indigo-600/30 border-slate-700 text-slate-300'
                         }`}
                       >
-                        {l(p.labelZh, p.labelEn)}
+                        {p.label}
                       </button>
                     );
                   })}
                 </div>
                 {activePresetId && (() => {
-                  const current = IMAP_PRESETS.find((p) => p.id === activePresetId);
+                  const current = imapPresets.find((p) => p.id === activePresetId);
                   if (!current) return null;
                   return (
                     <div className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                      {l(current.hintZh, current.hintEn)}
+                      {current.hint}
                     </div>
                   );
                 })()}

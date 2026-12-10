@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { invokePluginAction, type InteractiveCard } from '../api';
+import { useI18n } from '../i18n';
 
 const TONE_HEADER: Record<string, string> = {
   neutral: 'border-slate-700 bg-slate-800/70',
@@ -26,6 +27,7 @@ export function InteractiveCardView({
   onActionDone?: (result?: unknown) => void;
   onError?: (msg: string) => void;
 }) {
+  const { l } = useI18n();
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const handleAction = async (
@@ -123,7 +125,7 @@ export function InteractiveCardView({
                       onClick={() => handleAction(act.id, act.pluginId, act.action, act.payload)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer disabled:opacity-50 ${styleClass}`}
                     >
-                      {busyId === act.id ? '处理中...' : act.label}
+                      {busyId === act.id ? l('处理中...', 'Working...') : act.label}
                     </button>
                   );
                 })}
@@ -133,7 +135,7 @@ export function InteractiveCardView({
           return null;
         })}
         <div className="text-[10px] text-slate-500 pt-1">
-          A2UI/v1 · 来源插件：{card.sourcePluginId}
+          {l(`A2UI/v1 · 来源插件：${card.sourcePluginId}`, `A2UI/v1 · Plugin: ${card.sourcePluginId}`)}
         </div>
       </div>
     </div>

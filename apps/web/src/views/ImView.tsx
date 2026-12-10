@@ -69,7 +69,7 @@ import {
   writeHotCache,
   writePersistentCache,
 } from '../lib/client-cache';
-import { useI18n } from '../i18n';
+import { tl, useI18n } from '../i18n';
 
 interface CandidateUser {
   id: string;
@@ -188,7 +188,10 @@ function initials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-function formatShortTime(iso?: string): string {
+function formatShortTime(
+  iso?: string,
+  l: (zh: string, en: string) => string = tl
+): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
@@ -206,7 +209,7 @@ function formatShortTime(iso?: string): string {
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate()
   ) {
-    return `昨天 ${hm}`;
+    return l(`昨天 ${hm}`, `Yesterday ${hm}`);
   }
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hm}`;
 }
@@ -221,23 +224,34 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function summarizeClientMessagePreview(msg: Partial<Message>): string {
-  if (msg.recalled) return `${msg.senderName ?? ''} 撤回了一条消息`.trim();
+function summarizeClientMessagePreview(
+  msg: Partial<Message>,
+  l: (zh: string, en: string) => string = tl
+): string {
+  if (msg.recalled) {
+    return l(
+      `${msg.senderName ?? ''} 撤回了一条消息`,
+      `${msg.senderName ?? ''} recalled a message`
+    ).trim();
+  }
   if (msg.type === 'card' && msg.card) {
-    return `[卡片] ${msg.card.header?.title ?? '交互卡片'}`;
+    return l(
+      `[卡片] ${msg.card.header?.title ?? '交互卡片'}`,
+      `[Card] ${msg.card.header?.title ?? 'Interactive Card'}`
+    );
   }
   if (msg.attachments && msg.attachments.length > 0) {
     const first = msg.attachments[0]!;
     const tag =
       first.kind === 'image'
-        ? '[图片]'
+        ? l('[图片]', '[Image]')
         : first.kind === 'video'
-          ? '[视频]'
+          ? l('[视频]', '[Video]')
           : first.kind === 'audio'
-            ? '[语音]'
+            ? l('[语音]', '[Voice]')
             : first.kind === 'pdf'
               ? '[PDF]'
-              : '[文件]';
+              : l('[文件]', '[File]');
     return msg.text ? `${tag} ${msg.text}`.slice(0, 60) : `${tag} ${first.filename}`.slice(0, 60);
   }
   return String(msg.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -276,7 +290,7 @@ export function ImView({
   onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l, localizeSlotLabel } = useI18n();
+  const { l, isEn, localizeSlotLabel, localizeText } = useI18n();
   const currentUserId = bootstrap.principal?.id ?? '';
   const isAdmin = Boolean(
     bootstrap.principal?.permissions.includes('*') ||
@@ -608,10 +622,14 @@ export function ImView({
       if (!destChannelId) return;
       const src = forwardTarget.msg;
       const bodyText =
-        forwardTarget.cleanText ||
-        (src.card ? `[卡片] ${src.card.header.title}` : '') ||
-        (src.attachments?.length ? `[附件] ${src.attachments[0]!.filename}` : '');
-      const forwardedText = `[${l('转发自', 'Forwarded from')} ${src.senderName}]${
+        (forwardTarget.cleanText ? localizeText(forwardTarget.cleanText) : '') ||
+        (src.card
+          ? l(`[卡片] ${src.card.header.title}`, `[Card] ${src.card.header.title}`)
+          : '') ||
+        (src.attachments?.length
+          ? l(`[附件] ${src.attachments[0]!.filename}`, `[Attachment] ${src.attachments[0]!.filename}`)
+          : '');
+      const forwardedText = `[${l('转发自', 'Forwarded from')} ${localizeText(src.senderName)}]${
         bodyText ? `\n${bodyText}` : ''
       }`;
       await invokePluginAction('official.im', 'send_message', {
@@ -619,7 +637,12 @@ export function ImView({
         text: forwardedText,
         attachments: src.attachments && src.attachments.length > 0 ? src.attachments : undefined,
       });
-      onToast(l(`已转发消息到「${target.label}」`, `Forwarded to ${target.label}`));
+      onToast(
+        l(
+          `已转发消息到「${localizeText(target.label)}」`,
+          `Forwarded to ${localizeText(target.label)}`
+        )
+      );
       setForwardTarget(null);
       setForwardQuery('');
     } catch (err) {
@@ -682,7 +705,7 @@ export function ImView({
       void loadChannels();
       return;
     }
-    const preview = summarizeClientMessagePreview(msg);
+    const preview = summarizeClientMessagePreview(msg, l);
     setChannels((prev) => {
       const updated = prev.map((ch) => {
         if (ch.id !== channelId) return ch;
@@ -1128,10 +1151,15 @@ export function ImView({
     const preCamPromise = callType === 'video' ? startGestureCameraCapture() : undefined;
     setStartingCall(true);
     try {
+      const chName = localizeText(activeChannel.name);
       const roomName =
         activeChannel.type === 'direct'
-          ? `与 ${activeChannel.name} 的${callType === 'audio' ? '语音' : '视频'}通话`
-          : `${activeChannel.name} · ${callType === 'audio' ? '群语音通话' : '群视频通话'}`;
+          ? callType === 'audio'
+            ? l(`与 ${chName} 的语音通话`, `Voice call with ${chName}`)
+            : l(`与 ${chName} 的视频通话`, `Video call with ${chName}`)
+          : callType === 'audio'
+            ? l(`${chName} · 群语音通话`, `${chName} · Group Voice Call`)
+            : l(`${chName} · 群视频通话`, `${chName} · Group Video Call`);
       const res = await invokePluginAction<{
         session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
@@ -1161,10 +1189,13 @@ export function ImView({
         void preMicPromise.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
       }
-      const calledNames = (res.result.invites ?? []).map((i) => i.calleeName).join('、');
+      const calledList = (res.result.invites ?? []).map((i) => i.calleeName);
       onToast(
-        calledNames
-          ? l(`已发起呼叫，正在振铃：${calledNames}`, `Ringing: ${calledNames}`)
+        calledList.length > 0
+          ? l(
+              `已发起呼叫，正在振铃：${calledList.join('、')}`,
+              `Ringing: ${calledList.join(', ')}`
+            )
           : l('多媒体通话已开启', 'Call started')
       );
       void loadMessages(activeChannel.id, true);
@@ -1355,7 +1386,7 @@ export function ImView({
           } else {
             curChannel[bId] = {
               botId: bId,
-              botName: ev.botName || curChannel[bId]?.botName || 'AI 机器人',
+              botName: ev.botName || curChannel[bId]?.botName || l('AI 机器人', 'AI Bot'),
               status: st,
               detail: ev.detail,
               updatedAt: Date.now(),
@@ -1391,7 +1422,7 @@ export function ImView({
               [senderId]: {
                 ...curCh[senderId]!,
                 status: 'done',
-                detail: '已回复',
+                detail: l('已回复', 'Replied'),
                 updatedAt: Date.now(),
               },
             },
@@ -1546,9 +1577,14 @@ export function ImView({
         const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 200) return;
         const ext = (recorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
-        const file = new File([blob], `语音消息-${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.${ext}`, {
-          type: blob.type || 'audio/webm',
-        });
+        const voicePrefix = l('语音消息', 'voice-note');
+        const file = new File(
+          [blob],
+          `${voicePrefix}-${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.${ext}`,
+          {
+            type: blob.type || 'audio/webm',
+          }
+        );
         void handleFilesSelected([file], true);
       };
       mediaRecorderRef.current = recorder;
@@ -1717,7 +1753,9 @@ export function ImView({
       await loadChannels();
       setActiveChannelId(res.result.channel.id);
       setMobileView('chat');
-      onToast(`群聊「${res.result.channel.name}」已创建`);
+      onToast(
+        l(`群聊「${res.result.channel.name}」已创建`, `Group "${res.result.channel.name}" created`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1747,7 +1785,7 @@ export function ImView({
       });
       await loadChannels();
       await loadMessages(activeChannelId);
-      onToast('已邀请成员加入群聊');
+      onToast(l('已邀请成员加入群聊', 'Member invited to group'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1761,7 +1799,7 @@ export function ImView({
       });
       await loadChannels();
       await loadMessages(activeChannelId);
-      onToast('群成员已更新');
+      onToast(l('群成员已更新', 'Group members updated'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1780,14 +1818,17 @@ export function ImView({
       return;
     }
     try {
+      const slotLabel = localizeSlotLabel(slot.id, slot.label);
+      const chName = activeChannel?.name ? localizeText(activeChannel.name) : l('群聊', 'Group');
       const res = await invokePluginAction<{
         session?: TytalkJoinSession | P2pJoinSession;
       }>(slot.pluginId, slot.action, {
         channelId: activeChannelId,
-        title: activeChannel?.type === 'direct'
-          ? `与 ${activeChannel.name} 的音视频通话`
-          : `来自「${activeChannel?.name ?? '群聊'}」的 ${slot.label}`,
-        details: '通过 IM 扩展插槽快捷创建',
+        title:
+          activeChannel?.type === 'direct'
+            ? l(`与 ${chName} 的音视频通话`, `Call with ${chName}`)
+            : l(`来自「${chName}」的 ${slotLabel}`, `${slotLabel} from "${chName}"`),
+        details: l('通过 IM 扩展插槽快捷创建', 'Created via IM composer slot'),
       });
       if (slot.pluginId === 'official.rtc-p2p' && res.result.session) {
         onJoinP2pSession?.(res.result.session as P2pJoinSession);
@@ -1795,7 +1836,7 @@ export function ImView({
         onJoinTytalkSession?.(res.result.session as TytalkJoinSession);
       }
       await loadMessages(activeChannelId, true);
-      onToast(`插槽动作「${slot.label}」执行成功`);
+      onToast(l(`插槽动作「${slotLabel}」执行成功`, `Action "${slotLabel}" succeeded`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1806,16 +1847,16 @@ export function ImView({
     try {
       await invokePluginAction('official.oa-approval', 'create_approval', {
         type: 'expense',
-        title: approvalTitle || '服务器与办公费用报销',
+        title: approvalTitle || l('服务器与办公费用报销', 'Server & Office Expense Reimbursement'),
         amount: Number(approvalAmount || 0),
-        reason: approvalReason || '研发与团队日常支出',
+        reason: approvalReason || l('研发与团队日常支出', 'Engineering & daily team expenses'),
         channelId: activeChannelId,
       });
       setShowQuickApproval(false);
       setApprovalTitle('');
       setApprovalReason('');
       await loadMessages(activeChannelId, true);
-      onToast('审批卡片已发送到当前会话');
+      onToast(l('审批卡片已发送到当前会话', 'Approval card sent to this chat'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1837,7 +1878,12 @@ export function ImView({
       setTaskDesc('');
       setTaskAssigneeId('');
       await loadMessages(activeChannelId, true);
-      onToast('协同待办已创建，并向当前会话发送了可交互任务卡片');
+      onToast(
+        l(
+          '协同待办已创建，并向当前会话发送了可交互任务卡片',
+          'Task created and interactive card sent to this chat'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1863,7 +1909,7 @@ export function ImView({
   };
 
   /**
-   * DingTalk / Feishu quick @mention: clicking a colleague's name in group chat inserts `@DisplayName `
+   * Quick @mention: clicking a colleague's name in group chat inserts `@DisplayName `
    * right at the composer caret (avoiding duplicate consecutive @Name) and focuses the input.
    */
   const appendQuickMention = (displayName: string) => {
@@ -1923,8 +1969,8 @@ export function ImView({
         phone: src?.phone,
         jobTitle: src?.jobTitle,
         employeeNo: src?.employeeNo,
-        departmentName: src?.departmentName,
-        roles: src?.roles,
+        departmentName: src?.departmentName ? localizeText(src.departmentName) : undefined,
+        roles: src?.roles?.map((r) => localizeText(r)),
         isBot: src?.isBot ?? meta?.isBot,
         botProvider: src?.botProvider ?? meta?.botProvider,
         online: src?.online,
@@ -1942,9 +1988,11 @@ export function ImView({
       });
       const dmChannel = dmRes.result.channel;
       const targetUser = candidates.find((c) => c.id === targetUserId);
-      const roomName = `与 ${targetUser?.displayName || dmChannel.name} 的${
-        callType === 'audio' ? '语音' : '视频'
-      }通话`;
+      const targetName = localizeText(targetUser?.displayName || dmChannel.name);
+      const roomName =
+        callType === 'audio'
+          ? l(`与 ${targetName} 的语音通话`, `Voice call with ${targetName}`)
+          : l(`与 ${targetName} 的视频通话`, `Video call with ${targetName}`);
       const callRes = await invokePluginAction<{
         session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
@@ -1972,12 +2020,7 @@ export function ImView({
         void preMicPromise.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
       }
-      onToast(
-        l(
-          `正在呼叫 ${targetUser?.displayName || dmChannel.name}...`,
-          `Calling ${targetUser?.displayName || dmChannel.name}...`
-        )
-      );
+      onToast(l(`正在呼叫 ${targetName}...`, `Calling ${targetName}...`));
     } catch (err) {
       void preMicPromise.then((r) => stopStreamTracks(r.stream));
       void preCamPromise?.then((r) => stopStreamTracks(r.stream));
@@ -1993,12 +2036,17 @@ export function ImView({
       if (item.kind === 'file') {
         const f = item.getAsFile();
         if (f) {
+          const shotPrefix = l('截图', 'screenshot');
           const named =
             f.name && f.name !== 'image.png'
               ? f
-              : new File([f], `截图-${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.png`, {
-                  type: f.type || 'image/png',
-                });
+              : new File(
+                  [f],
+                  `${shotPrefix}-${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.png`,
+                  {
+                    type: f.type || 'image/png',
+                  }
+                );
           files.push(named);
         }
       }
@@ -2072,11 +2120,15 @@ export function ImView({
       if (!q) return true;
       return (
         ch.name.toLowerCase().includes(q) ||
+        localizeText(ch.name).toLowerCase().includes(q) ||
         (ch.peerUser?.username.toLowerCase().includes(q) ?? false) ||
-        (ch.lastMessage?.preview.toLowerCase().includes(q) ?? false)
+        (ch.lastMessage?.preview.toLowerCase().includes(q) ?? false) ||
+        (ch.lastMessage?.preview
+          ? localizeText(ch.lastMessage.preview).toLowerCase().includes(q)
+          : false)
       );
     });
-  }, [channels, sidebarTab, sidebarQuery]);
+  }, [channels, sidebarTab, sidebarQuery, localizeText]);
 
   const filteredColleagues = useMemo(() => {
     const q = sidebarQuery.trim().toLowerCase();
@@ -2098,15 +2150,17 @@ export function ImView({
         : null;
     const eligible = groupSet ? colleagues.filter((u) => groupSet.has(u.id)) : colleagues;
     const list: Array<{ id: string; label: string; sub?: string }> = [
-      { id: 'all', label: '所有人', sub: '通知本群全部成员' },
+      { id: 'all', label: l('所有人', 'All'), sub: l('通知本群全部成员', 'Notify everyone in this group') },
       ...eligible.map((u) => ({
         id: u.id,
-        label: u.displayName,
-        sub: u.departmentName ? `${u.departmentName} · @${u.username}` : `@${u.username}`,
+        label: localizeText(u.displayName),
+        sub: u.departmentName
+          ? `${localizeText(u.departmentName)} · @${u.username}`
+          : `@${u.username}`,
       })),
     ];
     return q ? list.filter((x) => x.label.toLowerCase().includes(q) || (x.sub?.toLowerCase().includes(q) ?? false)) : list;
-  }, [mentionQuery, colleagues, activeChannel]);
+  }, [mentionQuery, colleagues, activeChannel, l, localizeText]);
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -2309,7 +2363,7 @@ export function ImView({
                       )}
                     </div>
                     <div className="text-[10px] font-mono text-slate-500 truncate">
-                      @{u.username} · {u.isBot ? (u.online ? l('在线', 'Online') : l('等待连接', 'Offline')) : u.roles.join(', ')}
+                      @{u.username} · {u.isBot ? (u.online ? l('在线', 'Online') : l('等待连接', 'Offline')) : u.roles.map((r) => localizeText(r)).join(', ')}
                     </div>
                   </div>
                   <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-400 border border-emerald-500/30 opacity-85 group-hover:opacity-100 shrink-0">
@@ -2369,7 +2423,7 @@ export function ImView({
                         {ch.peerUser?.isBot ? (
                           <Bot className="w-4 h-4 text-white" />
                         ) : ch.type === 'direct' ? (
-                          initials(ch.name)
+                          initials(localizeText(ch.name))
                         ) : (
                           <Hash className="w-4 h-4 text-white" />
                         )}
@@ -2383,10 +2437,10 @@ export function ImView({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-semibold text-slate-100 truncate">
-                          {ch.name}
+                          {localizeText(ch.name)}
                         </span>
                         <span className="text-[10px] text-slate-500 shrink-0">
-                          {formatShortTime(ch.lastMessage?.createdAt)}
+                          {formatShortTime(ch.lastMessage?.createdAt, l)}
                         </span>
                       </div>
                       <div className="flex items-center gap-1 mt-0.5">
@@ -2416,7 +2470,7 @@ export function ImView({
                         ) : (
                           <span className="text-[11px] text-slate-400 truncate">
                             {ch.lastMessage
-                              ? `${ch.type === 'group' ? `${ch.lastMessage.senderName}: ` : ''}${ch.lastMessage.preview}`
+                              ? `${ch.type === 'group' ? `${localizeText(ch.lastMessage.senderName)}: ` : ''}${localizeText(ch.lastMessage.preview)}`
                               : l('暂无消息，点击开始对话', 'No messages yet')}
                           </span>
                         )}
@@ -2520,7 +2574,7 @@ export function ImView({
               }`}
             >
               {activeChannel?.type === 'direct' ? (
-                initials(activeChannel.name)
+                initials(localizeText(activeChannel.name))
               ) : (
                 <Hash className="w-4 h-4 text-white" />
               )}
@@ -2528,7 +2582,7 @@ export function ImView({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <h2 className="font-semibold text-white text-sm truncate">
-                  {activeChannel?.name ?? '全员协同大厅'}
+                  {activeChannel?.name ? localizeText(activeChannel.name) : l('全员协同大厅', 'Team Lobby')}
                 </h2>
                 <span
                   className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 max-w-[130px] truncate ${
@@ -2644,7 +2698,7 @@ export function ImView({
                 <button
                   key={`${slot.pluginId}:${slot.id}`}
                   onClick={() => handleSlotClick(slot)}
-                  title={slot.description || slot.pluginId}
+                  title={isEn ? localizeSlotLabel(slot.id, slot.label) : slot.description || slot.pluginId}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Video className="w-3.5 h-3.5 shrink-0" />
@@ -2660,7 +2714,7 @@ export function ImView({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                 <Users className="w-4 h-4 text-indigo-400" />
-                {l('群成员管理', 'Group Members')} — {activeChannel.name}
+                {l('群成员管理', 'Group Members')} — {localizeText(activeChannel.name)}
               </div>
               <button
                 onClick={() => setShowMembersPanel(false)}
@@ -2794,9 +2848,11 @@ export function ImView({
                     : 'bg-gradient-to-br from-indigo-500 to-violet-600'
                 }`}
               >
-                {activeChannel?.type === 'direct' ? initials(activeChannel.name) : <Hash className="w-6 h-6 text-white" />}
+                {activeChannel?.type === 'direct' ? initials(localizeText(activeChannel.name)) : <Hash className="w-6 h-6 text-white" />}
               </div>
-              <div className="text-sm font-medium text-slate-300">{activeChannel?.name}</div>
+              <div className="text-sm font-medium text-slate-300">
+                {activeChannel?.name ? localizeText(activeChannel.name) : ''}
+              </div>
               <div className="text-xs max-w-sm">
                 {activeChannel?.type === 'direct'
                   ? l('开始 1对1 私密对话吧，支持直接粘贴截图、拖拽文件、发语音消息或一键视频通话。', 'Start a private 1-on-1 conversation — paste images, drop files, record voice notes, or start a call.')
@@ -2810,10 +2866,16 @@ export function ImView({
             const prevTs = prevMsg ? new Date(prevMsg.createdAt).getTime() : 0;
             const curTs = new Date(msg.createdAt).getTime();
             const showTimeDivider = !prevMsg || curTs - prevTs > 5 * 60 * 1000;
+            const locText = isEn && msg.text ? localizeText(msg.text) : msg.text;
+            const locSender = isEn ? localizeText(msg.senderName) : msg.senderName;
+            const displayMsg =
+              locText !== msg.text || locSender !== msg.senderName
+                ? { ...msg, text: locText, senderName: locSender }
+                : msg;
             return (
               <ImMessageRow
                 key={msg.id}
-                msg={msg}
+                msg={displayMsg}
                 showTimeDivider={showTimeDivider}
                 isHighlighted={highlightedMsgId === msg.id}
                 isReadPopoverOpen={readDetailPopover?.messageId === msg.id}
@@ -2903,28 +2965,28 @@ export function ImView({
               <input
                 value={approvalTitle}
                 onChange={(e) => setApprovalTitle(e.target.value)}
-                placeholder="审批标题（如：云服务器续费）"
+                placeholder={l('审批标题（如：云服务器续费）', 'Approval title (e.g. Cloud Server Renewal)')}
                 className="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
               <input
                 type="number"
                 value={approvalAmount}
                 onChange={(e) => setApprovalAmount(e.target.value)}
-                placeholder="金额 (¥)"
+                placeholder={l('金额 (¥)', 'Amount')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
             </div>
             <input
               value={approvalReason}
               onChange={(e) => setApprovalReason(e.target.value)}
-              placeholder="申请事由"
+              placeholder={l('申请事由', 'Reason / justification')}
               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
             />
             <button
               type="submit"
               className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
             >
-              发送交互审批卡片
+              {l('发送交互审批卡片', 'Send Approval Card')}
             </button>
           </form>
         )}
@@ -2952,7 +3014,7 @@ export function ImView({
                 required
                 value={taskTitle}
                 onChange={(e) => setTaskTitle(e.target.value)}
-                placeholder="任务标题（如：联调 TyTalk 屏幕共享）"
+                placeholder={l('任务标题（如：联调 TyTalk 屏幕共享）', 'Task title (e.g. Test TyTalk Screen Share)')}
                 className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
               <select
@@ -2960,7 +3022,7 @@ export function ImView({
                 onChange={(e) => setTaskAssigneeId(e.target.value)}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
               >
-                <option value="">指派负责人（可选）</option>
+                <option value="">{l('指派负责人（可选）', 'Assignee (optional)')}</option>
                 {candidates.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.displayName} (@{u.username})
@@ -2972,28 +3034,28 @@ export function ImView({
                 onChange={(e) => setTaskPriority(e.target.value)}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
               >
-                <option value="p0">P0 紧急</option>
-                <option value="p1">P1 高优</option>
-                <option value="p2">P2 常规</option>
-                <option value="p3">P3 低优</option>
+                <option value="p0">{l('P0 紧急', 'P0 Urgent')}</option>
+                <option value="p1">{l('P1 高优', 'P1 High')}</option>
+                <option value="p2">{l('P2 常规', 'P2 Normal')}</option>
+                <option value="p3">{l('P3 低优', 'P3 Low')}</option>
               </select>
             </div>
             <input
               value={taskDesc}
               onChange={(e) => setTaskDesc(e.target.value)}
-              placeholder="补充任务要求或交付物说明（可选）"
+              placeholder={l('补充任务要求或交付物说明（可选）', 'Additional requirements or deliverables (optional)')}
               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
             />
             <button
               type="submit"
               className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
             >
-              创建任务并发送交互卡片
+              {l('创建任务并发送交互卡片', 'Create Task & Send Card')}
             </button>
           </form>
         )}
 
-        {/* Feishu / DingTalk Rich Composer Dock */}
+        {/* Rich Composer Dock */}
         <div className="px-4 pt-2.5 pb-3.5 border-t border-slate-800 bg-slate-900/40 space-y-2 shrink-0 relative">
           {/* @Mention Autocomplete Popover (with ↑/↓/Tab/Enter keyboard navigation) */}
           {mentionCandidates.length > 0 && (
@@ -3048,9 +3110,12 @@ export function ImView({
             <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 text-xs">
               <div className="flex items-center gap-2 min-w-0 text-slate-300">
                 <Reply className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                <span className="font-medium shrink-0">{replyTarget.senderName}：</span>
+                <span className="font-medium shrink-0">
+                  {localizeText(replyTarget.senderName)}
+                  {l('：', ': ')}
+                </span>
                 <span className="truncate text-slate-400">
-                  {replyTarget.text ||
+                  {(replyTarget.text ? localizeText(replyTarget.text) : '') ||
                     (replyTarget.attachments?.length
                       ? `[${replyTarget.attachments[0]!.filename}]`
                       : replyTarget.card?.header.title ?? '...')}
@@ -3181,7 +3246,7 @@ export function ImView({
                   key={`${slot.pluginId}:${slot.id}`}
                   type="button"
                   onClick={() => handleSlotClick(slot)}
-                  title={slot.pluginId}
+                  title={localizeSlotLabel(slot.id, slot.label)}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-[11px] text-slate-200 cursor-pointer"
                 >
                   {slot.icon === 'stamp' ? (
@@ -3268,8 +3333,14 @@ export function ImView({
               }}
               placeholder={
                 activeChannel?.type === 'direct'
-                  ? l(`发消息给 ${activeChannel.name}...`, `Message ${activeChannel.name}...`)
-                  : l(`在「${activeChannel?.name ?? '群聊'}」中发言，输入 @ 提及成员...`, `Message ${activeChannel?.name ?? 'group'} (type @ to mention)...`)
+                  ? l(
+                      `发消息给 ${localizeText(activeChannel.name)}...`,
+                      `Message ${localizeText(activeChannel.name)}...`
+                    )
+                  : l(
+                      `在「${activeChannel?.name ? localizeText(activeChannel.name) : '群聊'}」中发言，输入 @ 提及成员...`,
+                      `Message ${activeChannel?.name ? localizeText(activeChannel.name) : 'group'} (type @ to mention)...`
+                    )
               }
               className="flex-1 resize-none rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-indigo-500 max-h-36"
             />
@@ -3553,7 +3624,7 @@ export function ImView({
                         <span className="text-slate-200 truncate font-medium">{u.displayName}</span>
                       </div>
                       <span className="text-[10px] text-slate-500 shrink-0">
-                        {formatShortTime(u.readAt)}
+                        {formatShortTime(u.readAt, l)}
                       </span>
                     </div>
                   ))}
@@ -3676,7 +3747,7 @@ export function ImView({
 
             <div className="my-1 border-t border-slate-800/80" />
 
-            {/* Lark-Style Chat-to-Action: Convert Message -> Task / Calendar Event / KB Doc */}
+            {/* Chat-to-Action: Convert Message -> Task / Calendar Event / KB Doc */}
             <button
               type="button"
               onClick={() => {
@@ -3684,10 +3755,16 @@ export function ImView({
                 setContextMenu(null);
                 const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
                 const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
-                const title = (cleanText || '群聊转待办').replace(/\s+/g, ' ').slice(0, 48);
+                const chName = activeChannel?.name ? localizeText(activeChannel.name) : l('会话', 'Chat');
+                const sender = localizeText(msg.senderName);
+                const body = localizeText(cleanText);
+                const title = (body || l('群聊转待办', 'Task from Chat')).replace(/\s+/g, ' ').slice(0, 48);
                 void invokePluginAction('official.tasks', 'create_task', {
                   title,
-                  description: `来自「${activeChannel?.name ?? '会话'}」${msg.senderName} 的消息：\n${cleanText}`,
+                  description: l(
+                    `来自「${chName}」${sender} 的消息：\n${body}`,
+                    `From "${chName}" by ${sender}:\n${body}`
+                  ),
                   priority: 'p1',
                   channelId: activeChannelId,
                   sourceUri,
@@ -3711,12 +3788,18 @@ export function ImView({
                 setContextMenu(null);
                 const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
                 const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
-                const title = (cleanText || '团队同步会议').replace(/\s+/g, ' ').slice(0, 40);
+                const chName = activeChannel?.name ? localizeText(activeChannel.name) : l('会话', 'Chat');
+                const sender = localizeText(msg.senderName);
+                const body = localizeText(cleanText);
+                const title = (body || l('团队同步会议', 'Team Sync Meeting')).replace(/\s+/g, ' ').slice(0, 40);
                 const startAt = new Date(Date.now() + 3600_000).toISOString();
                 const endAt = new Date(Date.now() + 5400_000).toISOString();
                 void invokePluginAction('official.calendar', 'create_event', {
                   title,
-                  description: `由「${activeChannel?.name ?? '会话'}」${msg.senderName} 的消息发起：\n${cleanText}`,
+                  description: l(
+                    `由「${chName}」${sender} 的消息发起：\n${body}`,
+                    `Scheduled from "${chName}" message by ${sender}:\n${body}`
+                  ),
                   startAt,
                   endAt,
                   channelId: activeChannelId,
@@ -3741,11 +3824,18 @@ export function ImView({
                 setContextMenu(null);
                 const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
                 const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
-                const title = `会话沉淀 · ${(cleanText || '讨论记录').replace(/\s+/g, ' ').slice(0, 28)}`;
+                const chName = activeChannel?.name ? localizeText(activeChannel.name) : l('会话', 'Chat');
+                const sender = localizeText(msg.senderName);
+                const body = localizeText(cleanText);
+                const snippet = (body || l('讨论记录', 'Discussion Notes')).replace(/\s+/g, ' ').slice(0, 28);
+                const title = l(`会话沉淀 · ${snippet}`, `Chat Notes · ${snippet}`);
                 void invokePluginAction('official.docs', 'create_doc', {
                   title,
                   docType: 'richtext',
-                  contentMd: `# ${title}\n\n- **来源会话**：${activeChannel?.name ?? '会话'}\n- **原发送人**：${msg.senderName}\n\n## 原文内容\n\n${cleanText}\n`,
+                  contentMd: l(
+                    `# ${title}\n\n- **来源会话**：${chName}\n- **原发送人**：${sender}\n\n## 原文内容\n\n${body}\n`,
+                    `# ${title}\n\n- **Source Chat**: ${chName}\n- **Author**: ${sender}\n\n## Original Message\n\n${body}\n`
+                  ),
                   sourceUri,
                 })
                   .then(() => onToast(l('已沉淀为知识库文档并建立双向关联', 'Saved message as KB document')))
@@ -3769,7 +3859,10 @@ export function ImView({
               >
                 <AtSign className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                 <span className="truncate">
-                  {l(`@提及 ${contextMenu.msg.senderName}`, `Mention @${contextMenu.msg.senderName}`)}
+                  {l(
+                    `@提及 ${localizeText(contextMenu.msg.senderName)}`,
+                    `Mention @${localizeText(contextMenu.msg.senderName)}`
+                  )}
                 </span>
               </button>
             )}
@@ -3791,7 +3884,10 @@ export function ImView({
             >
               <Users className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
               <span className="truncate">
-                {l(`查看 ${contextMenu.msg.senderName} 资料`, `View ${contextMenu.msg.senderName}'s Profile`)}
+                {l(
+                  `查看 ${localizeText(contextMenu.msg.senderName)} 资料`,
+                  `View ${localizeText(contextMenu.msg.senderName)}'s Profile`
+                )}
               </span>
             </button>
 
@@ -3866,8 +3962,11 @@ export function ImView({
             </div>
             <div className="p-4 space-y-3">
               <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-300 line-clamp-3">
-                <span className="font-semibold text-indigo-300">{forwardTarget.msg.senderName}：</span>
-                {forwardTarget.cleanText ||
+                <span className="font-semibold text-indigo-300">
+                  {localizeText(forwardTarget.msg.senderName)}
+                  {l('：', ': ')}
+                </span>
+                {(forwardTarget.cleanText ? localizeText(forwardTarget.cleanText) : '') ||
                   forwardTarget.msg.card?.header.title ||
                   forwardTarget.msg.attachments?.[0]?.filename ||
                   '...'}
@@ -3886,14 +3985,17 @@ export function ImView({
                   .filter(
                     (c) =>
                       !forwardQuery.trim() ||
-                      c.name.toLowerCase().includes(forwardQuery.trim().toLowerCase())
+                      c.name.toLowerCase().includes(forwardQuery.trim().toLowerCase()) ||
+                      localizeText(c.name).toLowerCase().includes(forwardQuery.trim().toLowerCase())
                   )
                   .map((c) => (
                     <button
                       key={c.id}
                       type="button"
                       disabled={Boolean(forwardingId)}
-                      onClick={() => void handleForwardMessage({ channelId: c.id, label: c.name })}
+                      onClick={() =>
+                        void handleForwardMessage({ channelId: c.id, label: localizeText(c.name) })
+                      }
                       className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-slate-800 text-left text-xs cursor-pointer disabled:opacity-50"
                     >
                       <span className="inline-flex items-center gap-2 min-w-0">
@@ -3902,7 +4004,7 @@ export function ImView({
                         ) : (
                           <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         )}
-                        <span className="text-slate-200 truncate">{c.name}</span>
+                        <span className="text-slate-200 truncate">{localizeText(c.name)}</span>
                       </span>
                       <span className="text-[10px] text-indigo-400 shrink-0">
                         {forwardingId === c.id ? l('发送中...', 'Sending...') : l('发送', 'Send')}
@@ -3948,7 +4050,7 @@ export function ImView({
         </div>
       )}
 
-      {/* Anchored Member Profile Card Popover (DingTalk / Feishu style) */}
+      {/* Anchored Member Profile Card Popover */}
       {profilePopover && (
         <UserProfileCard
           user={profilePopover.user}

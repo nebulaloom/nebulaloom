@@ -38,7 +38,7 @@ export function WorkspaceSwitcherModal({
   onRefreshBootstrap: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [tab, setTab] = useState<'list' | 'create' | 'join'>('list');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -271,7 +271,7 @@ export function WorkspaceSwitcherModal({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-white truncate">
-                            {ws.name}
+                            {localizeText(ws.name)}
                           </span>
                           {isCurrent && (
                             <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
@@ -291,7 +291,7 @@ export function WorkspaceSwitcherModal({
                           {ws.description && (
                             <>
                               <span>·</span>
-                              <span className="truncate max-w-[190px]">{ws.description}</span>
+                              <span className="truncate max-w-[190px]">{localizeText(ws.description)}</span>
                             </>
                           )}
                         </div>
@@ -318,7 +318,10 @@ export function WorkspaceSwitcherModal({
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                       <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-                      {l(`「${activeWs.name}」团队邀请码`, `Invite Code for "${activeWs.name}"`)}
+                      {l(
+                        `「${activeWs.name}」团队邀请码`,
+                        `Invite Code for "${localizeText(activeWs.name)}"`
+                      )}
                     </div>
                     <button
                       type="button"
@@ -362,7 +365,7 @@ export function WorkspaceSwitcherModal({
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-sky-200 flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                      <span className="truncate">{bootstrap.publicLobby.name}</span>
+                      <span className="truncate">{localizeText(bootstrap.publicLobby.name)}</span>
                     </div>
                     <p className="text-[11px] text-slate-300/85 mt-0.5 leading-relaxed">
                       {l(

@@ -43,7 +43,7 @@ interface PublicDocData {
 }
 
 export function PublicSharedDocView({ token }: { token: string }) {
-  const { l } = useI18n();
+  const { l, locale, localizeText } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const [doc, setDoc] = useState<PublicDocData | null>(null);
   const [error, setError] = useState<string>('');
@@ -98,7 +98,7 @@ export function PublicSharedDocView({ token }: { token: string }) {
               <FileText className="w-4 h-4 text-indigo-400 shrink-0" />
             )}
             <span className="text-sm font-semibold text-white truncate">
-              {doc?.title ?? l('公开分享文档', 'Shared Document')}
+              {doc?.title ? localizeText(doc.title) : l('公开分享文档', 'Shared Document')}
             </span>
           </div>
         </div>
@@ -158,7 +158,7 @@ export function PublicSharedDocView({ token }: { token: string }) {
           <div className="flex-1 flex flex-col min-h-[75vh]">
             <div className="px-4 py-2 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between text-xs text-slate-400">
               <span>
-                v{doc.version} · {l('更新者：', 'Updated by ')}{doc.updatedByName}
+                v{doc.version} · {l('更新者：', 'Updated by ')}{localizeText(doc.updatedByName)}
               </span>
               {doc.previewUrl && (
                 <a
@@ -173,7 +173,7 @@ export function PublicSharedDocView({ token }: { token: string }) {
             </div>
             {doc.previewUrl ? (
               <iframe
-                title={doc.title}
+                title={localizeText(doc.title)}
                 src={resolveApiUrl(doc.previewUrl)}
                 className="flex-1 w-full min-h-[80vh] border-0 bg-slate-900"
               />
@@ -199,7 +199,7 @@ export function PublicSharedDocView({ token }: { token: string }) {
                 ))}
               </div>
               <span>
-                v{doc.version} · {doc.updatedByName} · {new Date(doc.updatedAt).toLocaleString()}
+                v{doc.version} · {localizeText(doc.updatedByName)} · {new Date(doc.updatedAt).toLocaleString()}
               </span>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 overflow-x-auto shadow-xl">
@@ -242,9 +242,9 @@ export function PublicSharedDocView({ token }: { token: string }) {
           <div className="max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10">
             <article className="rounded-2xl border border-slate-800 bg-slate-900/60 px-6 sm:px-10 py-8 shadow-xl space-y-6">
               <div className="border-b border-slate-800 pb-4 space-y-1.5">
-                <h1 className="text-2xl font-bold text-white">{doc.title}</h1>
+                <h1 className="text-2xl font-bold text-white">{localizeText(doc.title)}</h1>
                 <div className="text-xs text-slate-400">
-                  v{doc.version} · {l('最后更新：', 'Updated by ')}{doc.updatedByName} ·{' '}
+                  v{doc.version} · {l('最后更新：', 'Updated by ')}{localizeText(doc.updatedByName)} ·{' '}
                   {new Date(doc.updatedAt).toLocaleString()}
                 </div>
               </div>
@@ -260,14 +260,14 @@ export function PublicSharedDocView({ token }: { token: string }) {
                   {doc.creator && (
                     <span>
                       {l('创建者：', 'Author: ')}
-                      <strong className="text-slate-200 font-medium">{doc.creator.name}</strong> (
-                      {formatDocTimestamp(doc.creator.createdAt, 'zh-CN')})
+                      <strong className="text-slate-200 font-medium">{localizeText(doc.creator.name)}</strong> (
+                      {formatDocTimestamp(doc.creator.createdAt, locale)})
                     </span>
                   )}
                   <span>
                     {l('最后更新：', 'Updated: ')}
-                    <strong className="text-slate-200 font-medium">{doc.updatedByName}</strong> (
-                    {formatDocTimestamp(doc.updatedAt, 'zh-CN')})
+                    <strong className="text-slate-200 font-medium">{localizeText(doc.updatedByName)}</strong> (
+                    {formatDocTimestamp(doc.updatedAt, locale)})
                   </span>
                   {doc.stats && doc.stats.charCount > 0 && (
                     <span className="text-slate-500">
@@ -285,8 +285,10 @@ export function PublicSharedDocView({ token }: { token: string }) {
                         key={c.authorId}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-800 text-slate-300"
                       >
-                        <span>{c.authorName}</span>
-                        <span className="text-[10px] font-mono text-slate-500">{c.editCount}次</span>
+                        <span>{localizeText(c.authorName)}</span>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {l(`${c.editCount}次`, `${c.editCount} edits`)}
+                        </span>
                       </span>
                     ))}
                   </div>

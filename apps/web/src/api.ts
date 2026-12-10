@@ -205,6 +205,7 @@ import {
   setActiveServerId,
   setActiveServerToken,
 } from './lib/server-connection';
+import { getCurrentLocale, tl } from './i18n';
 
 export {
   getActiveServerToken,
@@ -230,7 +231,11 @@ export function setApiBaseUrl(url: string): void {
 }
 
 export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = {
+    'Accept-Language': getCurrentLocale(),
+    'X-NebulaLoom-Locale': getCurrentLocale(),
+    ...(extra ?? {}),
+  };
   const token = getActiveServerToken();
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -254,7 +259,7 @@ export async function apiRequest<T = unknown>(
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    throw new Error(data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`));
   }
   return data;
 }

@@ -82,7 +82,7 @@ export function MinutesView({
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, isEn, localizeText } = useI18n();
   const [minutes, setMinutes] = useState<MeetingMinute[]>([]);
   const [activeId, setActiveId] = useState<string>('');
   const [activeMinute, setActiveMinute] = useState<MeetingMinute | null>(null);
@@ -197,11 +197,11 @@ export function MinutesView({
       return;
     }
     const rec = new Rec();
-    rec.lang = 'zh-CN';
+    rec.lang = isEn ? 'en-US' : 'zh-CN';
     rec.continuous = true;
     rec.interimResults = false;
     rec.onresult = (ev) => {
-      const speaker = bootstrap.principal?.displayName || '发言人';
+      const speaker = bootstrap.principal?.displayName || l('发言人', 'Speaker');
       for (let i = 0; i < ev.results.length; i++) {
         const res = ev.results[i];
         if (res && res.isFinal && res[0]?.transcript) {
@@ -250,7 +250,7 @@ export function MinutesView({
     try {
       const res = await invokePluginAction<{ minute: MeetingMinute }>('official.minutes', 'append_segment', {
         minuteId: activeMinute.id,
-        speaker: appendSpeaker.trim() || bootstrap.principal?.displayName || '参会人',
+        speaker: appendSpeaker.trim() || bootstrap.principal?.displayName || l('参会人', 'Participant'),
         text: appendText.trim(),
       });
       setActiveMinute(res.result.minute);
@@ -406,7 +406,7 @@ export function MinutesView({
                   : 'border-slate-800/70 bg-slate-900/40 hover:bg-slate-800/60'
               }`}
             >
-              <div className="text-xs font-semibold text-slate-100 truncate">{m.title}</div>
+              <div className="text-xs font-semibold text-slate-100 truncate">{localizeText(m.title)}</div>
               <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400">
                 <span className="inline-flex items-center gap-0.5">
                   <Clock className="h-2.5 w-2.5" />
@@ -439,10 +439,10 @@ export function MinutesView({
             {/* Top action bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/35">
               <div className="min-w-0">
-                <h1 className="text-sm font-semibold text-white truncate">{activeMinute.title}</h1>
+                <h1 className="text-sm font-semibold text-white truncate">{localizeText(activeMinute.title)}</h1>
                 <div className="flex flex-wrap items-center gap-1.5 mt-1">
                   <span className="text-[11px] text-slate-400">
-                    {activeMinute.createdByName} · {new Date(activeMinute.createdAt).toLocaleString()}
+                    {localizeText(activeMinute.createdByName)} · {new Date(activeMinute.createdAt).toLocaleString()}
                   </span>
                   {activeMinute.keywords.map((kw) => (
                     <span
@@ -489,7 +489,7 @@ export function MinutesView({
                     >
                       {channels.map((c) => (
                         <option key={c.id} value={c.id}>
-                          #{c.name}
+                          #{localizeText(c.name)}
                         </option>
                       ))}
                     </select>
@@ -624,7 +624,7 @@ export function MinutesView({
                           onClick={() => lk.preview?.route && onNavigate(lk.preview.route)}
                           className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-left text-xs text-indigo-200 hover:border-indigo-400"
                         >
-                          {lk.preview?.title || lk.relation}
+                          {lk.preview?.title ? localizeText(lk.preview.title) : lk.relation}
                         </button>
                       ))}
                     </div>

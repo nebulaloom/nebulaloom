@@ -123,6 +123,11 @@ interface ChatLog {
   }>;
 }
 
+const DEFAULT_STUDIO_PROMPT_ZH =
+  '帮我做一个 IT 故障报修工单插件，支持填写标题和详细故障说明，并在群聊输入框挂载快捷创建按钮';
+const DEFAULT_STUDIO_PROMPT_EN =
+  'Build an IT incident & helpdesk ticket plugin with title and detailed issue description fields, plus a quick-create composer slot button in team chat';
+
 export function HarnessAndStudioView({
   bootstrap,
   onRefresh,
@@ -134,7 +139,7 @@ export function HarnessAndStudioView({
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, locale } = useI18n();
   const isServerAdmin = bootstrap.principal?.isServerAdmin !== false;
   const [tab, setTab] = useState<'agent' | 'studio' | 'models'>('agent');
 
@@ -151,8 +156,8 @@ export function HarnessAndStudioView({
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Plugin Studio Coding-Agent state
-  const [studioPrompt, setStudioPrompt] = useState(
-    '帮我做一个 IT 故障报修工单插件，支持填写标题和详细故障说明，并在群聊输入框挂载快捷创建按钮'
+  const [studioPrompt, setStudioPrompt] = useState(() =>
+    l(DEFAULT_STUDIO_PROMPT_ZH, DEFAULT_STUDIO_PROMPT_EN)
   );
   const [studioRefineInput, setStudioRefineInput] = useState('');
   const [studioDrafts, setStudioDrafts] = useState<Draft[]>([]);
@@ -164,6 +169,14 @@ export function HarnessAndStudioView({
   const [liveStudioText, setLiveStudioText] = useState('');
   const studioAbortRef = useRef<AbortController | null>(null);
   const studioLogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setStudioPrompt((cur) =>
+      cur === DEFAULT_STUDIO_PROMPT_ZH || cur === DEFAULT_STUDIO_PROMPT_EN
+        ? l(DEFAULT_STUDIO_PROMPT_ZH, DEFAULT_STUDIO_PROMPT_EN)
+        : cur
+    );
+  }, [locale]);
 
   // Model Gateway state
   const [modelForm, setModelForm] = useState({
@@ -272,7 +285,7 @@ export function HarnessAndStudioView({
 
       if (!res.ok || !res.body) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || `请求失败 (${res.status})`);
+        throw new Error(errData.error || l(`请求失败 (${res.status})`, `Request failed (${res.status})`));
       }
 
       const reader = res.body.getReader();
@@ -433,12 +446,22 @@ export function HarnessAndStudioView({
           role: 'assistant',
           content:
             decision === 'approve'
-              ? `✅ 已通过人类安全确认，高危工具执行结果：\n\`\`\`json\n${JSON.stringify(res.result, null, 2)}\n\`\`\``
-              : '⛔ 你已拒绝该高危 AI 操作（已记录至审计链）。',
+              ? l(
+                  `✅ 已通过人类安全确认，高危工具执行结果：\n\`\`\`json\n${JSON.stringify(res.result, null, 2)}\n\`\`\``,
+                  `✅ Approved by human confirmation. Critical tool result:\n\`\`\`json\n${JSON.stringify(res.result, null, 2)}\n\`\`\``
+                )
+              : l(
+                  '⛔ 你已拒绝该高危 AI 操作（已记录至审计链）。',
+                  '⛔ You rejected this critical AI action (logged to the audit chain).'
+                ),
         },
       ]);
       onRefresh();
-      onToast(decision === 'approve' ? '高危 AI 动作已放行执行' : '已拒绝该 AI 操作');
+      onToast(
+        decision === 'approve'
+          ? l('高危 AI 动作已放行执行', 'Critical AI action approved & executed')
+          : l('已拒绝该 AI 操作', 'AI action rejected')
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -573,8 +596,14 @@ export function HarnessAndStudioView({
         setStudioPaneTab(draft.sandboxCompileOk && draft.dryRunReport?.renderPageOk ? 'preview' : 'code');
         onToast(
           draft.status === 'validated'
-            ? `✅ 「${draft.name}」已通过 VM 编译、Dry-Run 与安全扫描（${draft.scanReport?.score ?? 100} 分）`
-            : '草稿已生成，请检查沙箱诊断报告或点击「AI 自动修复」',
+            ? l(
+                `✅ 「${draft.name}」已通过 VM 编译、Dry-Run 与安全扫描（${draft.scanReport?.score ?? 100} 分）`,
+                `✅ "${draft.name}" passed VM compile, Dry-Run & security scan (${draft.scanReport?.score ?? 100}/100)`
+              )
+            : l(
+                '草稿已生成，请检查沙箱诊断报告或点击「AI 自动修复」',
+                'Draft generated. Inspect sandbox diagnostics or click "AI Auto-Fix".'
+              ),
           draft.status === 'validated' ? 'info' : 'error'
         );
       }
@@ -598,8 +627,14 @@ export function HarnessAndStudioView({
         setLiveStudioReasoning('');
         onToast(
           draft.status === 'validated'
-            ? `✅ 迭代修改已通过全链路沙箱校验（v${draft.revisions?.length ?? 1}）`
-            : '迭代已写入源码，但仍有待修复的校验错误',
+            ? l(
+                `✅ 迭代修改已通过全链路沙箱校验（v${draft.revisions?.length ?? 1}）`,
+                `✅ Refinement passed full sandbox verification (v${draft.revisions?.length ?? 1})`
+              )
+            : l(
+                '迭代已写入源码，但仍有待修复的校验错误',
+                'Changes written to source code, but validation errors remain'
+              ),
           draft.status === 'validated' ? 'info' : 'error'
         );
       }
@@ -616,7 +651,12 @@ export function HarnessAndStudioView({
       );
       setActiveDraft(res.draft);
       upsertDraftInList(res.draft);
-      onToast(`已回退至版本 v${version} 并重新完成沙箱校验`);
+      onToast(
+        l(
+          `已回退至版本 v${version} 并重新完成沙箱校验`,
+          `Reverted to v${version} and re-verified in sandbox`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -636,8 +676,14 @@ export function HarnessAndStudioView({
       upsertDraftInList(res.draft);
       onToast(
         res.draft.status === 'validated'
-          ? '✅ VM 编译、运行时 Dry-Run 与安全扫描全部通过'
-          : '发现语法、运行时或安全问题，可点击「AI 自动修复」',
+          ? l(
+              '✅ VM 编译、运行时 Dry-Run 与安全扫描全部通过',
+              '✅ VM compile, runtime Dry-Run & security scan all passed'
+            )
+          : l(
+              '发现语法、运行时或安全问题，可点击「AI 自动修复」',
+              'Found syntax, runtime, or security issues — try "AI Auto-Fix"'
+            ),
         res.draft.status === 'validated' ? 'info' : 'error'
       );
     } catch (err) {
@@ -660,7 +706,12 @@ export function HarnessAndStudioView({
       });
       setActiveDraft(res.draft);
       onRefresh();
-      onToast(`新插件「${res.record.manifest.name}」已热安装上线！正在跳转...`);
+      onToast(
+        l(
+          `新插件「${res.record.manifest.name}」已热安装上线！正在跳转...`,
+          `Plugin "${res.record.manifest.name}" hot-installed! Redirecting...`
+        )
+      );
       const route = res.record.manifest.ui.navItems[0]?.route;
       if (route) {
         setTimeout(() => onNavigate(route), 350);
@@ -680,7 +731,12 @@ export function HarnessAndStudioView({
         method: 'POST',
         body: { visibility: 'public-free' },
       });
-      onToast('🎉 插件已通过 Hub 安全扫描并完成 Ed25519 签名公开发布！');
+      onToast(
+        l(
+          '🎉 插件已通过 Hub 安全扫描并完成 Ed25519 签名公开发布！',
+          '🎉 Plugin passed Hub security scan and published with Ed25519 signature!'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -706,8 +762,14 @@ export function HarnessAndStudioView({
       setTestResults((prev) => ({ ...prev, [modelId]: res }));
       onToast(
         res.ok
-          ? `✅ 连通测试成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`
-          : `❌ 连通失败：${res.error ?? '未知错误'}`,
+          ? l(
+              `✅ 连通测试成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`,
+              `✅ Connection test passed (${res.latencyMs}ms): ${res.reply ?? 'OK'}`
+            )
+          : l(
+              `❌ 连通失败：${res.error ?? '未知错误'}`,
+              `❌ Connection failed: ${res.error ?? 'Unknown error'}`
+            ),
         res.ok ? 'info' : 'error'
       );
     } catch (err) {
@@ -721,7 +783,7 @@ export function HarnessAndStudioView({
     try {
       await apiRequest(`/api/harness/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' });
       onRefresh();
-      onToast(`已删除模型配置 ${modelId}`);
+      onToast(l(`已删除模型配置 ${modelId}`, `Deleted model config ${modelId}`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -743,7 +805,12 @@ export function HarnessAndStudioView({
         }
       );
       setDiscoveredModels(res.models);
-      onToast(`已从 ${res.endpoint} 拉取到 ${res.models.length} 个可用模型`);
+      onToast(
+        l(
+          `已从 ${res.endpoint} 拉取到 ${res.models.length} 个可用模型`,
+          `Discovered ${res.models.length} model(s) from ${res.endpoint}`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -757,7 +824,12 @@ export function HarnessAndStudioView({
       await apiRequest('/api/harness/models', { method: 'POST', body: modelForm });
       setSelectedModelId(modelForm.id);
       onRefresh();
-      onToast('模型配置已保存（API Key 已通过 AES-256-GCM 加密存入内核 Secret Vault）');
+      onToast(
+        l(
+          '模型配置已保存（API Key 已通过 AES-256-GCM 加密存入内核 Secret Vault）',
+          'Model configuration saved (API key encrypted with AES-256-GCM in Secret Vault)'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -813,10 +885,16 @@ export function HarnessAndStudioView({
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {[
-                      '帮我发起一笔 4800 元的研发测试服务器采购报销审批',
-                      '查一下当前待审批列表',
-                      '批准审批单 latest',
-                      '在群里发消息提醒大家今天下午 3 点架构评审',
+                      l(
+                        '帮我发起一笔 4800 元的研发测试服务器采购报销审批',
+                        'Submit a $4,800 expense approval for R&D test server procurement'
+                      ),
+                      l('查一下当前待审批列表', 'List my current pending approvals'),
+                      l('批准审批单 latest', 'Approve approval ticket latest'),
+                      l(
+                        '在群里发消息提醒大家今天下午 3 点架构评审',
+                        'Post a reminder in team chat about the 3 PM architecture review today'
+                      ),
                     ].map((prompt) => (
                       <button
                         key={prompt}
@@ -946,7 +1024,10 @@ export function HarnessAndStudioView({
                 >
                   <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs">
                     <ShieldAlert className="w-4 h-4" />
-                    Layer 5 安全护栏：高危 AI 操作等待你的人工确认
+                    {l(
+                      'Layer 5 安全护栏：高危 AI 操作等待你的人工确认',
+                      'Layer 5 Safety Guardrail: Critical AI Action Awaits Your Approval'
+                    )}
                   </div>
                   <div className="text-xs text-slate-200">{tk.summary}</div>
                   <pre className="text-[11px] bg-slate-950/80 rounded-lg p-2.5 text-slate-300 overflow-x-auto">
@@ -957,13 +1038,13 @@ export function HarnessAndStudioView({
                       onClick={() => void resolveTicket(tk.ticketId, 'approve')}
                       className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
                     >
-                      确认放行执行（一次性票据）
+                      {l('确认放行执行（一次性票据）', 'Approve & Execute (One-Time Ticket)')}
                     </button>
                     <button
                       onClick={() => void resolveTicket(tk.ticketId, 'reject')}
                       className="px-3.5 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
                     >
-                      拒绝拦截
+                      {l('拒绝拦截', 'Reject & Block')}
                     </button>
                   </div>
                 </div>
@@ -1013,7 +1094,7 @@ export function HarnessAndStudioView({
                   }
                 }}
                 disabled={chatBusy}
-                placeholder="向 AI 助手下达跨插件业务指令..."
+                placeholder={l('向 AI 助手下达跨插件业务指令...', 'Give the AI assistant a cross-plugin instruction...')}
                 className="flex-1 min-w-[160px] rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-xs text-white"
               />
               {chatBusy ? (
@@ -1038,7 +1119,7 @@ export function HarnessAndStudioView({
           {/* Discovered Tools Panel */}
           <div className="w-68 border-l border-slate-800 bg-slate-900/40 p-4 overflow-y-auto space-y-3 hidden xl:block shrink-0">
             <div className="text-xs font-semibold text-slate-300">
-              当前角色已发现的插件工具 ({bootstrap.tools.length})
+              {l('当前角色已发现的插件工具', 'Discovered Plugin Tools')} ({bootstrap.tools.length})
             </div>
             {bootstrap.tools.map((t) => (
               <div
@@ -1081,7 +1162,7 @@ export function HarnessAndStudioView({
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
                 disabled={studioBusy}
-                title="选择用于编写与自动修复插件代码的模型"
+                title={l('选择用于编写与自动修复插件代码的模型', 'Select model for plugin authoring and auto-repair')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 max-w-[200px]"
               >
                 {bootstrap.models.map((m) => (
@@ -1103,10 +1184,18 @@ export function HarnessAndStudioView({
                   disabled={studioBusy}
                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 max-w-[180px]"
                 >
-                  <option value="">切换已有草稿 ({studioDrafts.length})</option>
+                  <option value="">
+                    {l('切换已有草稿', 'Switch Existing Draft')} ({studioDrafts.length})
+                  </option>
                   {studioDrafts.map((d) => (
                     <option key={d.draftId} value={d.draftId}>
-                      {d.name} ({d.status === 'published' ? '已上线' : d.status === 'validated' ? '通过' : '草稿'})
+                      {d.name} (
+                      {d.status === 'published'
+                        ? l('已上线', 'Published')
+                        : d.status === 'validated'
+                          ? l('通过', 'Validated')
+                          : l('草稿', 'Draft')}
+                      )
                     </option>
                   ))}
                 </select>
@@ -1122,7 +1211,7 @@ export function HarnessAndStudioView({
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer disabled:opacity-40"
               >
-                <Plus className="w-3 h-3" /> 新建插件
+                <Plus className="w-3 h-3" /> {l('新建插件', 'New Plugin')}
               </button>
             </div>
 
@@ -1133,7 +1222,7 @@ export function HarnessAndStudioView({
                   onClick={stopStudioStream}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-medium text-white cursor-pointer"
                 >
-                  <Square className="w-3 h-3 fill-current" /> 停止生成
+                  <Square className="w-3 h-3 fill-current" /> {l('停止生成', 'Stop')}
                 </button>
               )}
               {activeDraft && (
@@ -1149,7 +1238,7 @@ export function HarnessAndStudioView({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
                   >
                     <Rocket className="w-3.5 h-3.5" />
-                    审核并热安装
+                    {l('审核并热安装', 'Review & Hot-Install')}
                   </button>
                   <button
                     type="button"
@@ -1161,7 +1250,7 @@ export function HarnessAndStudioView({
                     onClick={() => void handlePublishToHub()}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-[11px] font-medium text-indigo-300 cursor-pointer disabled:opacity-40"
                   >
-                    推送 Hub
+                    {l('推送 Hub', 'Publish to Hub')}
                   </button>
                 </>
               )}
@@ -1180,19 +1269,34 @@ export function HarnessAndStudioView({
                   <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-4 space-y-3">
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Terminal className="w-4 h-4 text-indigo-400" />
-                      像 Coding Agent 一样对话式研发 NebulaLoom 插件
+                      {l(
+                        '像 Coding Agent 一样对话式研发 NebulaLoom 插件',
+                        'Build NebulaLoom Plugins Conversationally with a Coding Agent'
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-300 leading-relaxed">
-                      描述业务需求后，Agent 将自动完成：架构拆解 → 编写隔离沙箱 JS → VM 编译与
-                      Manifest 校验 → 运行时 Dry-Run 冒烟测试 → 静态安全扫描 →
-                      若出错自动多轮自愈修复，并支持持续对话迭代改写。
+                      {l(
+                        '描述业务需求后，Agent 将自动完成：架构拆解 → 编写隔离沙箱 JS → VM 编译与 Manifest 校验 → 运行时 Dry-Run 冒烟测试 → 静态安全扫描 → 若出错自动多轮自愈修复，并支持持续对话迭代改写。',
+                        'Describe your workflow and the Agent will automatically plan architecture → write isolated sandbox JS → compile & verify manifest → run in-memory Dry-Run smoke test → run static security scan → auto-repair errors across turns, with iterative refinement.'
+                      )}
                     </p>
                     <div className="space-y-1.5">
-                      <div className="text-[10px] font-medium text-slate-400">快速试一试：</div>
+                      <div className="text-[10px] font-medium text-slate-400">
+                        {l('快速试一试：', 'Try an example:')}
+                      </div>
                       {[
-                        '写一个插件用于归档本机微信推送来的新消息（文字、图片、视频、文件），支持按类型与发送人检索、生成 AI 摘要汇总并设置业务提醒',
-                        '帮我做一个会议室预订与群聊卡片提醒插件，支持按日期、人数筛选和审批状态流转',
-                        '帮我做一个固定资产设备领用与归还管理插件，含资产编号、责任人、状态看板和 AI 查询工具',
+                        l(
+                          '写一个插件用于归档本机微信推送来的新消息（文字、图片、视频、文件），支持按类型与发送人检索、生成 AI 摘要汇总并设置业务提醒',
+                          'Build a plugin to archive incoming local messages (text, images, videos, files), supporting filtering by type and sender, AI summary digests, and follow-up reminders'
+                        ),
+                        l(
+                          '帮我做一个会议室预订与群聊卡片提醒插件，支持按日期、人数筛选和审批状态流转',
+                          'Create a meeting room booking plugin with chat card reminders, date/capacity filtering, and approval status workflow'
+                        ),
+                        l(
+                          '帮我做一个固定资产设备领用与归还管理插件，含资产编号、责任人、状态看板和 AI 查询工具',
+                          'Create a fixed asset checkout & return tracker plugin with asset tags, assignees, Kanban board, and AI query tools'
+                        ),
                       ].map((ex) => (
                         <button
                           key={ex}
@@ -1223,7 +1327,8 @@ export function HarnessAndStudioView({
                       {msg.reasoning && (
                         <details className="rounded-lg border border-slate-700/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px]">
                           <summary className="cursor-pointer select-none text-indigo-300 font-medium inline-flex items-center gap-1">
-                            <Brain className="w-3 h-3" /> 查看模型思考过程（已与源码隔离）
+                            <Brain className="w-3 h-3" />{' '}
+                            {l('查看模型思考过程（已与源码隔离）', 'View Model Reasoning (Isolated from Source Code)')}
                           </summary>
                           <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-slate-400 whitespace-pre-wrap max-h-40 overflow-y-auto font-mono text-[10px]">
                             {msg.reasoning}
@@ -1241,7 +1346,10 @@ export function HarnessAndStudioView({
                     <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between">
                       <span className="inline-flex items-center gap-1.5">
                         <Terminal className="w-3.5 h-3.5 text-indigo-400" />
-                        Agent 执行轨迹（编译 · Dry-Run · 安全 · 自愈）
+                        {l(
+                          'Agent 执行轨迹（编译 · Dry-Run · 安全 · 自愈）',
+                          'Agent Execution Trace (Compile · Dry-Run · Security · Auto-Heal)'
+                        )}
                       </span>
                       {studioBusy && <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />}
                     </div>
@@ -1282,7 +1390,8 @@ export function HarnessAndStudioView({
                     {liveStudioReasoning && (
                       <details open={!liveStudioText} className="rounded-lg bg-slate-950/70 p-2 border border-slate-800">
                         <summary className="cursor-pointer text-indigo-300 font-medium inline-flex items-center gap-1">
-                          <Brain className="w-3 h-3" /> 模型实时思考链（不会混入源码）
+                          <Brain className="w-3 h-3" />{' '}
+                          {l('模型实时思考链（不会混入源码）', 'Live Reasoning Chain (Isolated from Source Code)')}
                         </summary>
                         <div className="mt-1.5 text-[10px] font-mono text-slate-400 whitespace-pre-wrap max-h-36 overflow-y-auto">
                           {liveStudioReasoning.slice(-1600)}
@@ -1309,17 +1418,32 @@ export function HarnessAndStudioView({
                         disabled={studioBusy}
                         onClick={() =>
                           void handleRefineDraft(
-                            '请根据当前 VM 编译 / Dry-Run / 安全扫描报错自动修复所有问题，并确保 render_page 与所有 AI 工具均可正常运行。'
+                            l(
+                              '请根据当前 VM 编译 / Dry-Run / 安全扫描报错自动修复所有问题，并确保 render_page 与所有 AI 工具均可正常运行。',
+                              'Automatically fix all VM compilation, Dry-Run, and security scan errors, ensuring render_page and all AI tools run cleanly.'
+                            )
                           )
                         }
                         className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
                       >
-                        🔧 AI 一键修复报错
+                        {l('🔧 AI 一键修复报错', '🔧 AI Auto-Fix Errors')}
                       </button>
                     )}
                     {[
-                      { label: '✨ 丰富字段与筛选标签', prompt: '请为当前插件增加更贴合实际业务的结构化字段、按状态/类型分类的 tabs 筛选和统计卡片。' },
-                      { label: '🤖 增强 AI 分析与汇总工具', prompt: '请新增或增强一个 AI 统计汇总与业务提醒工具（在 manifest.ai.tools 与 ctx.tools 中同步注册），并支持一键推送汇总卡片到群聊。' },
+                      {
+                        label: l('✨ 丰富字段与筛选标签', '✨ Enrich Fields & Filter Tabs'),
+                        prompt: l(
+                          '请为当前插件增加更贴合实际业务的结构化字段、按状态/类型分类的 tabs 筛选和统计卡片。',
+                          'Add richer domain-specific structured fields, status/category filter tabs, and KPI stat cards to this plugin.'
+                        ),
+                      },
+                      {
+                        label: l('🤖 增强 AI 分析与汇总工具', '🤖 Enhance AI Analytics & Summary Tool'),
+                        prompt: l(
+                          '请新增或增强一个 AI 统计汇总与业务提醒工具（在 manifest.ai.tools 与 ctx.tools 中同步注册），并支持一键推送汇总卡片到群聊。',
+                          'Add or enhance an AI analytics summary and reminder tool (registered in both manifest.ai.tools and ctx.tools) with 1-click chat summary card publishing.'
+                        ),
+                      },
                     ].map((chip) => (
                       <button
                         key={chip.label}
@@ -1341,7 +1465,10 @@ export function HarnessAndStudioView({
                       value={studioPrompt}
                       onChange={(e) => setStudioPrompt(e.target.value)}
                       disabled={studioBusy}
-                      placeholder="详细描述你要构建的插件业务场景、字段、筛选维度和 AI 分析/提醒能力..."
+                      placeholder={l(
+                        '详细描述你要构建的插件业务场景、字段、筛选维度和 AI 分析/提醒能力...',
+                        'Describe the plugin use case, fields, filter tabs, and AI analytics or reminder capabilities...'
+                      )}
                       className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white resize-none focus:outline-none focus:border-indigo-500"
                     />
                     <button
@@ -1352,12 +1479,12 @@ export function HarnessAndStudioView({
                       {studioBusy ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Coding Agent 正在生成并验证...
+                          {l('Coding Agent 正在生成并验证...', 'Coding Agent generating & verifying...')}
                         </>
                       ) : (
                         <>
                           <Sparkles className="w-3.5 h-3.5" />
-                          生成插件并自动沙箱验证
+                          {l('生成插件并自动沙箱验证', 'Generate Plugin & Verify in Sandbox')}
                         </>
                       )}
                     </button>
@@ -1398,7 +1525,10 @@ export function HarnessAndStudioView({
                         }
                       }}
                       disabled={studioBusy}
-                      placeholder="继续告诉 Coding Agent 要怎么改（Enter 发送，Shift+Enter 换行）..."
+                      placeholder={l(
+                        '继续告诉 Coding Agent 要怎么改（Enter 发送，Shift+Enter 换行）...',
+                        'Tell the Coding Agent how to refine it (Enter to send, Shift+Enter for newline)...'
+                      )}
                       className="flex-1 rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white resize-none focus:outline-none focus:border-indigo-500"
                     />
                     <button
@@ -1406,7 +1536,7 @@ export function HarnessAndStudioView({
                       disabled={studioBusy || !studioRefineInput.trim()}
                       className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
                     >
-                      <Send className="w-3.5 h-3.5" /> 迭代
+                      <Send className="w-3.5 h-3.5" /> {l('迭代', 'Refine')}
                     </button>
                   </form>
                 )}
@@ -1419,11 +1549,13 @@ export function HarnessAndStudioView({
                 <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-3">
                   <Code2 className="w-10 h-10 text-indigo-500/50" />
                   <div className="text-sm font-medium text-slate-300">
-                    在左侧输入需求，启动 Coding Agent 编写插件
+                    {l('在左侧输入需求，启动 Coding Agent 编写插件', 'Enter requirements on the left to launch the Coding Agent')}
                   </div>
                   <p className="text-xs max-w-md text-slate-400">
-                    生成的插件将自动经过 3 道门禁：① VM 沙箱编译与 Manifest 校验 ② 实时内存
-                    Dry-Run 冒烟测试 ③ 静态安全扫描与权限 Diff 审计；出错时自动多轮自愈修复。
+                    {l(
+                      '生成的插件将自动经过 3 道门禁：① VM 沙箱编译与 Manifest 校验 ② 实时内存 Dry-Run 冒烟测试 ③ 静态安全扫描与权限 Diff 审计；出错时自动多轮自愈修复。',
+                      'Generated plugins pass 3 automated gates: (1) VM sandbox compile & manifest check, (2) in-memory Dry-Run smoke test, and (3) static security scan & permission diff audit — with multi-turn auto-repair on failure.'
+                    )}
                   </p>
                 </div>
               ) : (
@@ -1432,9 +1564,9 @@ export function HarnessAndStudioView({
                   <div className="px-4 py-2 border-b border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <div className="flex items-center gap-1">
                       {[
-                        { id: 'code' as const, label: '源码编辑器', icon: Code2 },
-                        { id: 'preview' as const, label: '页面实时预览', icon: Eye },
-                        { id: 'audit' as const, label: '安全与 Dry-Run 报告', icon: ShieldCheck },
+                        { id: 'code' as const, label: l('源码编辑器', 'Source Code'), icon: Code2 },
+                        { id: 'preview' as const, label: l('页面实时预览', 'Live Preview'), icon: Eye },
+                        { id: 'audit' as const, label: l('安全与 Dry-Run 报告', 'Security & Dry-Run'), icon: ShieldCheck },
                       ].map((t) => (
                         <button
                           key={t.id}
@@ -1461,20 +1593,26 @@ export function HarnessAndStudioView({
                         }`}
                       >
                         {activeDraft.status === 'published'
-                          ? '已热安装上线'
+                          ? l('已热安装上线', 'Hot-Installed')
                           : activeDraft.status === 'validated'
-                            ? `3 项门禁全部通过 · ${activeDraft.scanReport?.score ?? 100}分`
-                            : '校验未通过'}
+                            ? l(
+                                `3 项门禁全部通过 · ${activeDraft.scanReport?.score ?? 100}分`,
+                                `All 3 Gates Passed · ${activeDraft.scanReport?.score ?? 100}/100`
+                              )
+                            : l('校验未通过', 'Validation Failed')}
                       </span>
                       {activeDraft.generationMode && (
                         <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono">
                           {activeDraft.generationMode === 'ai'
-                            ? 'AI 原生编写'
+                            ? l('AI 原生编写', 'AI Authored')
                             : activeDraft.generationMode === 'ai-repaired'
-                              ? `AI 自愈修复 (${activeDraft.repairAttempts ?? 1}次)`
+                              ? l(
+                                  `AI 自愈修复 (${activeDraft.repairAttempts ?? 1}次)`,
+                                  `AI Auto-Repaired (${activeDraft.repairAttempts ?? 1}x)`
+                                )
                               : activeDraft.generationMode === 'template-fallback'
-                                ? '领域模板兜底'
-                                : '手动编辑'}
+                                ? l('领域模板兜底', 'Template Fallback')
+                                : l('手动编辑', 'Manual Edit')}
                         </span>
                       )}
                     </div>
@@ -1486,7 +1624,9 @@ export function HarnessAndStudioView({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
                         <div className="flex flex-wrap items-center gap-2 text-slate-400 font-mono">
                           <span>{activeDraft.pluginId}.js</span>
-                          <span>· {activeDraft.sourceCode.split('\n').length} 行</span>
+                          <span>
+                            · {activeDraft.sourceCode.split('\n').length} {l('行', 'lines')}
+                          </span>
                           {(activeDraft.revisions?.length ?? 0) > 1 && (
                             <span className="inline-flex items-center gap-1">
                               <History className="w-3 h-3 text-indigo-400" />
@@ -1510,11 +1650,11 @@ export function HarnessAndStudioView({
                             type="button"
                             onClick={() => {
                               void navigator.clipboard.writeText(activeDraft.sourceCode);
-                              onToast('已复制插件源码');
+                              onToast(l('已复制插件源码', 'Copied plugin source code'));
                             }}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
                           >
-                            <Copy className="w-3 h-3" /> 复制
+                            <Copy className="w-3 h-3" /> {l('复制', 'Copy')}
                           </button>
                           <button
                             type="button"
@@ -1522,7 +1662,7 @@ export function HarnessAndStudioView({
                             onClick={() => void handleRevalidateDraft()}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-40"
                           >
-                            <RefreshCw className="w-3 h-3" /> 重新编译 & Dry-Run
+                            <RefreshCw className="w-3 h-3" /> {l('重新编译 & Dry-Run', 'Recompile & Dry-Run')}
                           </button>
                           {(!activeDraft.sandboxCompileOk || !activeDraft.scanReport?.passed) && (
                             <button
@@ -1530,12 +1670,15 @@ export function HarnessAndStudioView({
                               disabled={studioBusy}
                               onClick={() =>
                                 void handleRefineDraft(
-                                  '请精确修复当前源码中的 VM 编译、Dry-Run 运行时或安全扫描错误，输出修复后的完整代码。'
+                                  l(
+                                    '请精确修复当前源码中的 VM 编译、Dry-Run 运行时或安全扫描错误，输出修复后的完整代码。',
+                                    'Precisely fix the VM compilation, Dry-Run runtime, or security scan errors in the current source code and output the complete fixed code.'
+                                  )
                                 )
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40"
                             >
-                              <RotateCcw className="w-3 h-3" /> AI 自动修复
+                              <RotateCcw className="w-3 h-3" /> {l('AI 自动修复', 'AI Auto-Fix')}
                             </button>
                           )}
                         </div>
@@ -1582,7 +1725,7 @@ export function HarnessAndStudioView({
                               )}
                             </div>
                             <span className="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
-                              Dry-Run 实时渲染预览
+                              {l('Dry-Run 实时渲染预览', 'Dry-Run Live Preview')}
                             </span>
                           </div>
 
@@ -1621,7 +1764,7 @@ export function HarnessAndStudioView({
                             </div>
                             {activeDraft.dryRunReport.renderPagePreview.searchable && (
                               <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
-                                🔍 {activeDraft.dryRunReport.renderPagePreview.searchPlaceholder || '全文搜索...'}
+                                🔍 {activeDraft.dryRunReport.renderPagePreview.searchPlaceholder || l('全文搜索...', 'Search...')}
                               </span>
                             )}
                           </div>
@@ -1630,7 +1773,8 @@ export function HarnessAndStudioView({
                           {activeDraft.dryRunReport.renderPagePreview.createForm && (
                             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
                               <div className="text-xs font-semibold text-white">
-                                📝 内置新建表单：{activeDraft.dryRunReport.renderPagePreview.createForm.title}
+                                {l('📝 内置新建表单：', '📝 Built-In Create Form: ')}
+                                {activeDraft.dryRunReport.renderPagePreview.createForm.title}
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 {(activeDraft.dryRunReport.renderPagePreview.createForm.fields ?? []).map(
@@ -1654,16 +1798,16 @@ export function HarnessAndStudioView({
                           {/* Registered Capabilities Summary */}
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
                             <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
-                              <div className="text-slate-400 font-medium">隔离数据库表</div>
+                              <div className="text-slate-400 font-medium">{l('隔离数据库表', 'Isolated DB Tables')}</div>
                               <div className="font-mono text-emerald-300 break-all">
                                 {activeDraft.dryRunReport.tablesCreated.length > 0
                                   ? activeDraft.dryRunReport.tablesCreated.join(', ')
-                                  : '无建表 DDL'}
+                                  : l('无建表 DDL', 'No DDL tables')}
                               </div>
                             </div>
                             <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
                               <div className="text-slate-400 font-medium">
-                                已注册 Actions ({activeDraft.dryRunReport.registeredActions.length})
+                                {l('已注册 Actions', 'Registered Actions')} ({activeDraft.dryRunReport.registeredActions.length})
                               </div>
                               <div className="font-mono text-indigo-300 break-all">
                                 {activeDraft.dryRunReport.registeredActions.join(', ') || '—'}
@@ -1671,7 +1815,7 @@ export function HarnessAndStudioView({
                             </div>
                             <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
                               <div className="text-slate-400 font-medium">
-                                已注册 AI 工具 ({activeDraft.dryRunReport.registeredTools.length})
+                                {l('已注册 AI 工具', 'Registered AI Tools')} ({activeDraft.dryRunReport.registeredTools.length})
                               </div>
                               <div className="font-mono text-amber-300 break-all">
                                 {activeDraft.dryRunReport.registeredTools.join(', ') || '—'}
@@ -1682,10 +1826,16 @@ export function HarnessAndStudioView({
                       ) : (
                         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-center space-y-2">
                           <div className="text-xs font-semibold text-slate-300">
-                            当前插件尚未通过 render_page Dry-Run 预览
+                            {l(
+                              '当前插件尚未通过 render_page Dry-Run 预览',
+                              'This plugin has not passed render_page Dry-Run preview yet'
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-400">
-                            请先在「源码编辑器」中点击「重新编译 & Dry-Run」或让 Coding Agent 自动修复。
+                            {l(
+                              '请先在「源码编辑器」中点击「重新编译 & Dry-Run」或让 Coding Agent 自动修复。',
+                              'Open "Source Code" and click "Recompile & Dry-Run", or let the Coding Agent auto-fix it.'
+                            )}
                           </p>
                         </div>
                       )}
@@ -1697,22 +1847,26 @@ export function HarnessAndStudioView({
                     <div className="flex-1 overflow-y-auto p-4 space-y-4">
                       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
                         <div className="text-xs font-semibold text-white">
-                          三道安全与运行时门禁报告
+                          {l('三道安全与运行时门禁报告', '3-Gate Security & Runtime Report')}
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                           <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                            <div className="text-[11px] text-slate-400">1. VM 沙箱编译</div>
+                            <div className="text-[11px] text-slate-400">
+                              {l('1. VM 沙箱编译', '1. VM Sandbox Compile')}
+                            </div>
                             <div
                               className={`font-semibold mt-1 ${
                                 activeDraft.sandboxCompileOk ? 'text-emerald-400' : 'text-rose-400'
                               }`}
                             >
-                              {activeDraft.sandboxCompileOk ? '✅ 通过' : '❌ 失败'}
+                              {activeDraft.sandboxCompileOk ? l('✅ 通过', '✅ Passed') : l('❌ 失败', '❌ Failed')}
                             </div>
                           </div>
                           <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                            <div className="text-[11px] text-slate-400">2. 运行时 Dry-Run</div>
+                            <div className="text-[11px] text-slate-400">
+                              {l('2. 运行时 Dry-Run', '2. Runtime Dry-Run')}
+                            </div>
                             <div
                               className={`font-semibold mt-1 ${
                                 activeDraft.dryRunReport?.ok ? 'text-emerald-400' : 'text-rose-400'
@@ -1720,11 +1874,13 @@ export function HarnessAndStudioView({
                             >
                               {activeDraft.dryRunReport?.ok
                                 ? `✅ ${activeDraft.dryRunReport.registeredActions.length} Actions`
-                                : '❌ 未通过'}
+                                : l('❌ 未通过', '❌ Failed')}
                             </div>
                           </div>
                           <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                            <div className="text-[11px] text-slate-400">3. 静态安全评分</div>
+                            <div className="text-[11px] text-slate-400">
+                              {l('3. 静态安全评分', '3. Static Security Score')}
+                            </div>
                             <div
                               className={`font-bold mt-1 ${
                                 activeDraft.scanReport?.passed ? 'text-emerald-300' : 'text-rose-400'
@@ -1757,7 +1913,11 @@ export function HarnessAndStudioView({
                         {activeDraft.scanReport &&
                           (activeDraft.scanReport.findings.length === 0 ? (
                             <div className="flex items-center gap-1.5 text-xs text-emerald-400">
-                              <ShieldCheck className="w-4 h-4" /> 未发现高危越权或危险代码模式
+                              <ShieldCheck className="w-4 h-4" />{' '}
+                              {l(
+                                '未发现高危越权或危险代码模式',
+                                'No high-risk privilege escalation or unsafe code patterns detected'
+                              )}
                             </div>
                           ) : (
                             <div className="space-y-1">
@@ -1775,19 +1935,19 @@ export function HarnessAndStudioView({
                         {activeDraft.permissionDiff && (
                           <div className="pt-2 border-t border-slate-800 space-y-1 text-[11px]">
                             <div className="text-slate-400 font-semibold">
-                              权限变更 Diff（需管理员审批）：
+                              {l('权限变更 Diff（需管理员审批）：', 'Permission Diff (Admin Approval Required):')}
                             </div>
                             <div className="text-slate-300">
-                              申请权限：
+                              {l('申请权限：', 'Requested Permissions: ')}
                               {activeDraft.permissionDiff.addedPermissions.length > 0
                                 ? activeDraft.permissionDiff.addedPermissions.join(', ')
-                                : '无额外敏感权限'}
+                                : l('无额外敏感权限', 'No extra sensitive permissions')}
                             </div>
                             <div className="text-slate-300">
-                              外网域名：
+                              {l('外网域名：', 'Outbound Hosts: ')}
                               {activeDraft.permissionDiff.addedHosts.length > 0
                                 ? activeDraft.permissionDiff.addedHosts.join(', ')
-                                : '完全断网（零出站域名）'}
+                                : l('完全断网（零出站域名）', 'Air-gapped (zero outbound hosts)')}
                             </div>
                           </div>
                         )}
@@ -1825,8 +1985,8 @@ export function HarnessAndStudioView({
                           >
                             <Rocket className="w-4 h-4" />
                             {isServerAdmin
-                              ? '审核通过并热安装到当前工作台'
-                              : '热安装到工作台（私有部署可用）'}
+                              ? l('审核通过并热安装到当前工作台', 'Approve & Hot-Install to Workspace')
+                              : l('热安装到工作台（私有部署可用）', 'Hot-Install (Self-Hosted Only)')}
                           </button>
                           <button
                             type="button"
@@ -1840,8 +2000,8 @@ export function HarnessAndStudioView({
                             className="py-2.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             {isServerAdmin
-                              ? '一键推送发布到中心插件市场 (Hub)'
-                              : '推送至中心市场（私有部署可用）'}
+                              ? l('一键推送发布到中心插件市场 (Hub)', 'Publish to Central Plugin Hub')
+                              : l('推送至中心市场（私有部署可用）', 'Publish to Hub (Self-Hosted Only)')}
                           </button>
                         </div>
                       </div>
@@ -1866,7 +2026,9 @@ export function HarnessAndStudioView({
             </div>
           )}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-            <div className="text-sm font-semibold text-white">已配置的模型列表（模型中立网关）</div>
+            <div className="text-sm font-semibold text-white">
+              {l('已配置的模型列表（模型中立网关）', 'Configured Models (Model-Agnostic Gateway)')}
+            </div>
             <div className="space-y-2">
               {bootstrap.models.map((m) => {
                 const tr = testResults[m.id];
@@ -1881,7 +2043,7 @@ export function HarnessAndStudioView({
                           {m.name}{' '}
                           {m.isDefault && (
                             <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
-                              默认
+                              {l('默认', 'Default')}
                             </span>
                           )}
                         </div>
@@ -1893,7 +2055,7 @@ export function HarnessAndStudioView({
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] text-emerald-400 inline-flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          {m.hasApiKey ? '密钥已加密' : '无需密钥'}
+                          {m.hasApiKey ? l('密钥已加密', 'Key Encrypted') : l('无需密钥', 'No Key Needed')}
                         </span>
                         {isServerAdmin && (
                           <button
@@ -1902,7 +2064,7 @@ export function HarnessAndStudioView({
                             onClick={() => void handleTestModel(m.id)}
                             className="px-2.5 py-1 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] cursor-pointer disabled:opacity-50"
                           >
-                            {testingModelId === m.id ? '测试中...' : '测试连接'}
+                            {testingModelId === m.id ? l('测试中...', 'Testing...') : l('测试连接', 'Test')}
                           </button>
                         )}
                         {isServerAdmin && m.id !== 'builtin-demo' && (
@@ -1923,14 +2085,14 @@ export function HarnessAndStudioView({
                               }
                               className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
                             >
-                              编辑
+                              {l('编辑', 'Edit')}
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDeleteModel(m.id)}
                               className="px-2 py-1 rounded bg-rose-950/70 hover:bg-rose-900/70 text-rose-300 text-[11px] cursor-pointer"
                             >
-                              删除
+                              {l('删除', 'Delete')}
                             </button>
                           </>
                         )}
@@ -1945,8 +2107,14 @@ export function HarnessAndStudioView({
                         }`}
                       >
                         {tr.ok
-                          ? `✅ 连通成功 (${tr.latencyMs}ms) · ${tr.endpoint} · 响应：${tr.reply}`
-                          : `❌ 连接失败 (${tr.latencyMs}ms) · ${tr.error}`}
+                          ? l(
+                              `✅ 连通成功 (${tr.latencyMs}ms) · ${tr.endpoint} · 响应：${tr.reply}`,
+                              `✅ Connected (${tr.latencyMs}ms) · ${tr.endpoint} · Reply: ${tr.reply}`
+                            )
+                          : l(
+                              `❌ 连接失败 (${tr.latencyMs}ms) · ${tr.error}`,
+                              `❌ Failed (${tr.latencyMs}ms) · ${tr.error}`
+                            )}
                       </div>
                     )}
                   </div>
@@ -1960,7 +2128,9 @@ export function HarnessAndStudioView({
             className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-white">接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama</div>
+              <div className="text-sm font-semibold text-white">
+                {l('接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama', 'Connect DeepSeek / OpenAI / Anthropic / Local Ollama')}
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -1976,7 +2146,7 @@ export function HarnessAndStudioView({
                   }
                   className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-[11px] text-indigo-200 cursor-pointer"
                 >
-                  预设：DeepSeek V4 Pro
+                  {l('预设：DeepSeek V4 Pro', 'Preset: DeepSeek V4 Pro')}
                 </button>
                 <button
                   type="button"
@@ -1992,7 +2162,7 @@ export function HarnessAndStudioView({
                   }
                   className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-[11px] text-indigo-200 cursor-pointer"
                 >
-                  预设：DeepSeek Flash
+                  {l('预设：DeepSeek Flash', 'Preset: DeepSeek Flash')}
                 </button>
               </div>
             </div>
@@ -2001,14 +2171,14 @@ export function HarnessAndStudioView({
                 required
                 value={modelForm.id}
                 onChange={(e) => setModelForm({ ...modelForm, id: e.target.value })}
-                placeholder="配置 ID (如 deepseek-v4-pro / deepseek-flash)"
+                placeholder={l('配置 ID (如 deepseek-v4-pro / deepseek-flash)', 'Config ID (e.g. deepseek-v4-pro / deepseek-flash)')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
               <input
                 required
                 value={modelForm.name}
                 onChange={(e) => setModelForm({ ...modelForm, name: e.target.value })}
-                placeholder="展示名称"
+                placeholder={l('展示名称', 'Display Name')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
               <select
@@ -2036,7 +2206,7 @@ export function HarnessAndStudioView({
                     },
                     ollama: {
                       id: 'ollama-local',
-                      name: '本地 Ollama',
+                      name: l('本地 Ollama', 'Local Ollama'),
                       baseUrl: 'http://127.0.0.1:11434/v1',
                       model: 'qwen2.5-coder',
                     },
@@ -2049,35 +2219,42 @@ export function HarnessAndStudioView({
                 }}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               >
-                <option value="deepseek">DeepSeek (OpenAI 兼容)</option>
-                <option value="openai-compatible">OpenAI / vLLM / 通用兼容接口</option>
+                <option value="deepseek">{l('DeepSeek (OpenAI 兼容)', 'DeepSeek (OpenAI-Compatible)')}</option>
+                <option value="openai-compatible">
+                  {l('OpenAI / vLLM / 通用兼容接口', 'OpenAI / vLLM / Generic Compatible API')}
+                </option>
                 <option value="anthropic">Anthropic Claude</option>
-                <option value="ollama">本地 Ollama（隐私零出网）</option>
+                <option value="ollama">{l('本地 Ollama（隐私零出网）', 'Local Ollama (Zero Cloud Egress)')}</option>
               </select>
               <input
                 required
                 value={modelForm.model}
                 onChange={(e) => setModelForm({ ...modelForm, model: e.target.value })}
-                placeholder="模型名 (如 deepseek-v4-pro / deepseek-flash)"
+                placeholder={l('模型名 (如 deepseek-v4-pro / deepseek-flash)', 'Model ID (e.g. deepseek-v4-pro / deepseek-flash)')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
               <input
                 value={modelForm.baseUrl}
                 onChange={(e) => setModelForm({ ...modelForm, baseUrl: e.target.value })}
-                placeholder="Base URL (如 https://api.deepseek.com/v1)"
+                placeholder={l('Base URL (如 https://api.deepseek.com/v1)', 'Base URL (e.g. https://api.deepseek.com/v1)')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
               <input
                 type="password"
                 value={modelForm.apiKey}
                 onChange={(e) => setModelForm({ ...modelForm, apiKey: e.target.value })}
-                placeholder="API Key（留空则保留原已加密密钥，前端永不明文回显）"
+                placeholder={l(
+                  'API Key（留空则保留原已加密密钥，前端永不明文回显）',
+                  'API Key (leave blank to keep encrypted key; never shown in plaintext)'
+                )}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
             </div>
             {discoveredModels.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] text-slate-400">从接口实时拉取到的可用模型（点击直接填入）：</div>
+                <div className="text-[11px] text-slate-400">
+                  {l('从接口实时拉取到的可用模型（点击直接填入）：', 'Available models discovered from endpoint (click to fill):')}
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {discoveredModels.map((mid) => (
                     <button
@@ -2098,7 +2275,10 @@ export function HarnessAndStudioView({
                 checked={modelForm.allowSensitiveData}
                 onChange={(e) => setModelForm({ ...modelForm, allowSensitiveData: e.target.checked })}
               />
-              允许该模型接收标记为涉密的企业数据（建议仅对私有/本地 Ollama 模型开启）
+              {l(
+                '允许该模型接收标记为涉密的企业数据（建议仅对私有/本地 Ollama 模型开启）',
+                'Allow this model to receive sensitive enterprise data (recommended only for private / local Ollama models)'
+              )}
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2111,7 +2291,9 @@ export function HarnessAndStudioView({
                 }
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {isServerAdmin ? '保存并加密存储密钥' : '保存配置（私有部署可用）'}
+                {isServerAdmin
+                  ? l('保存并加密存储密钥', 'Save & Encrypt Key')
+                  : l('保存配置（私有部署可用）', 'Save Config (Self-Hosted Only)')}
               </button>
               <button
                 type="button"
@@ -2119,7 +2301,7 @@ export function HarnessAndStudioView({
                 onClick={() => void handleDiscoverModels()}
                 className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
               >
-                {discoverBusy ? '拉取中...' : '拉取远程可用模型 (/v1/models)'}
+                {discoverBusy ? l('拉取中...', 'Discovering...') : l('拉取远程可用模型 (/v1/models)', 'Discover Remote Models (/v1/models)')}
               </button>
             </div>
           </form>

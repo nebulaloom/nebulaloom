@@ -249,13 +249,42 @@ function detectPromptScheduleHint(prompt: string, isEn: boolean): string | null 
     }
   }
   const zhWeekly = p.match(/每(?:个)?(?:周|星期)([一二三四五六日天])/);
-  if (zhWeekly) return `每周${zhWeekly[1]} ${timeLabel || '09:00'}`;
+  if (zhWeekly) {
+    const zhDayEn: Record<string, string> = {
+      '一': 'Mon',
+      '二': 'Tue',
+      '三': 'Wed',
+      '四': 'Thu',
+      '五': 'Fri',
+      '六': 'Sat',
+      '日': 'Sun',
+      '天': 'Sun',
+    };
+    return isEn
+      ? `Every ${zhDayEn[zhWeekly[1]!] ?? zhWeekly[1]} ${timeLabel || '09:00'}`
+      : `每周${zhWeekly[1]} ${timeLabel || '09:00'}`;
+  }
   if (/工作日|weekday/i.test(p)) return isEn ? `Weekdays ${timeLabel || '09:00'}` : `工作日 ${timeLabel || '09:00'}`;
   const monthly = p.match(/每月\s*(\d{1,2})\s*[号日]/);
   if (monthly) return isEn ? `Monthly Day ${monthly[1]} ${timeLabel || '09:00'}` : `每月 ${monthly[1]} 日 ${timeLabel || '09:00'}`;
   if (/每天|每日|daily|every\s*day/i.test(p)) return isEn ? `Daily ${timeLabel || '09:00'}` : `每天 ${timeLabel || '09:00'}`;
   const enWeekly = p.match(/every\s+(mon|tue|wed|thu|fri|sat|sun)\w*/i);
-  if (enWeekly) return `Every ${enWeekly[1]} ${timeLabel || '09:00'}`;
+  if (enWeekly) {
+    const enDayKey = enWeekly[1]!.toLowerCase();
+    const enDayZh: Record<string, string> = {
+      sun: '周日',
+      mon: '周一',
+      tue: '周二',
+      wed: '周三',
+      thu: '周四',
+      fri: '周五',
+      sat: '周六',
+    };
+    const enDayCap = enDayKey.charAt(0).toUpperCase() + enDayKey.slice(1);
+    return isEn
+      ? `Every ${enDayCap} ${timeLabel || '09:00'}`
+      : `每${enDayZh[enDayKey] ?? enDayCap} ${timeLabel || '09:00'}`;
+  }
   if (/定时|周报|早报|晚报|日报/i.test(p)) return isEn ? `Scheduled ${timeLabel || '09:00'}` : `定时 ${timeLabel || '09:00'}`;
   return null;
 }
@@ -338,7 +367,7 @@ export function AutomationTaskHub({
   onFlowCreated: (flow: HubAutomationFlow) => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l, isEn } = useI18n();
+  const { l, isEn, localizeText } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [section, setSection] = useState<HubSection>('scheduled');
   const [viewingFlowId, setViewingFlowId] = useState<string | null>(null);
@@ -516,12 +545,14 @@ export function AutomationTaskHub({
         setViewingFlowId(created.id);
         setSection('scheduled');
         const schedText = res.result.parsedSchedule
-          ? `（${isEn ? res.result.parsedSchedule.en : res.result.parsedSchedule.zh}）`
+          ? isEn
+            ? ` (${res.result.parsedSchedule.en || res.result.parsedSchedule.zh || ''})`
+            : `（${res.result.parsedSchedule.zh || res.result.parsedSchedule.en || ''}）`
           : '';
         onToast(
           l(
             `已创建并启用任务「${created.name}」${schedText}`,
-            `Created & enabled "${created.name}" ${schedText}`
+            `Created & enabled "${created.name}"${schedText}`
           )
         );
       }
@@ -584,7 +615,7 @@ export function AutomationTaskHub({
 
   return (
     <div className="h-full flex overflow-hidden bg-slate-950/30 relative">
-      {/* Left Navigation Sidebar (Lark Work Tasks style) */}
+      {/* Left Navigation Sidebar */}
       {sidebarOpen && (
         <aside className="w-64 xl:w-72 border-r border-slate-800/80 bg-slate-950/70 flex flex-col shrink-0">
           {/* Sidebar Header */}
@@ -1358,7 +1389,7 @@ export function AutomationTaskHub({
                   </section>
                 )}
 
-                {/* "为你推荐" 2-Column Card Grid (Matches Lark screenshot aesthetic) */}
+                {/* Recommended 2-Column Card Grid */}
                 <section className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-medium text-slate-400">
@@ -1425,7 +1456,7 @@ export function AutomationTaskHub({
           </div>
         </div>
 
-        {/* Bottom Floating Conversational Task Composer (Signature Lark-inspired Box) */}
+        {/* Bottom Floating Conversational Task Composer */}
         <div className="px-4 md:px-8 pb-4 pt-2 shrink-0 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-transparent">
           <div className="max-w-4xl mx-auto relative">
             {/* Popovers anchored above composer */}
@@ -1497,7 +1528,7 @@ export function AutomationTaskHub({
                     >
                       {channels.map((ch) => (
                         <option key={ch.id} value={ch.id}>
-                          #{ch.name}
+                          #{localizeText(ch.name)}
                         </option>
                       ))}
                     </select>

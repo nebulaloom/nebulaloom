@@ -1234,7 +1234,10 @@ export function SettingsView({
                       onChange={(e) => setFcmSaJson(e.target.value)}
                       placeholder={
                         pushConfig?.fcmConfigured
-                          ? `已配置项目 ${pushConfig.fcmProjectId}（留空则保持不变）`
+                          ? l(
+                              `已配置项目 ${pushConfig.fcmProjectId}（留空则保持不变）`,
+                              `Configured for project ${pushConfig.fcmProjectId} (leave blank to keep current)`
+                            )
                           : '{"type":"service_account","project_id":"...","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----..."}'
                       }
                       className="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
@@ -1294,7 +1297,10 @@ export function SettingsView({
                       onChange={(e) => setApnsPrivateKey(e.target.value)}
                       placeholder={
                         pushConfig?.apnsConfigured
-                          ? '已配置 APNs 私钥（留空则保持不变）'
+                          ? l(
+                              '已配置 APNs 私钥（留空则保持不变）',
+                              'APNs private key configured (leave blank to keep current)'
+                            )
                           : '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'
                       }
                       className="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs font-mono text-slate-200"
@@ -1322,7 +1328,11 @@ export function SettingsView({
                         type="password"
                         value={webhookSecret}
                         onChange={(e) => setWebhookSecret(e.target.value)}
-                        placeholder={pushConfig?.hasWebhookSecret ? '已配置（留空保持不变）' : 'secret...'}
+                        placeholder={
+                          pushConfig?.hasWebhookSecret
+                            ? l('已配置（留空保持不变）', 'Configured (leave blank to keep current)')
+                            : 'secret...'
+                        }
                         className="mt-1 w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs font-mono text-slate-200"
                       />
                     </div>

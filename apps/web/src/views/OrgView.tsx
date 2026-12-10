@@ -100,8 +100,8 @@ function userInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-function formatDateTime(iso?: string | null): string {
-  if (!iso) return '从未登录';
+function formatDateTime(iso: string | null | undefined, neverText: string): string {
+  if (!iso) return neverText;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -124,7 +124,7 @@ export function OrgView({
   onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, locale, localizeText } = useI18n();
   const currentUserId = bootstrap.principal?.id ?? '';
 
   // Core org state
@@ -366,13 +366,17 @@ export function OrgView({
     const out: Array<{ id: string; label: string; depth: number }> = [];
     const walk = (parentKey: string, depth: number) => {
       for (const d of deptChildrenMap.get(parentKey) ?? []) {
-        out.push({ id: d.id, label: `${'　'.repeat(depth)}${depth > 0 ? '└ ' : ''}${d.name}`, depth });
+        out.push({
+          id: d.id,
+          label: `${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '└ ' : ''}${localizeText(d.name)}`,
+          depth,
+        });
         walk(d.id, depth + 1);
       }
     };
     walk('__root__', 0);
     return out;
-  }, [deptChildrenMap]);
+  }, [deptChildrenMap, locale]);
 
   // Filtered member list
   const filteredUsers = useMemo(() => {
@@ -890,7 +894,7 @@ export function OrgView({
               )}
               <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
               <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">{dept.name}</div>
+                <div className="truncate font-medium">{localizeText(dept.name)}</div>
                 {leader && (
                   <div className="text-[10px] text-slate-500 truncate">
                     {l('负责人', 'Lead')}: {leader.displayName}
@@ -1212,7 +1216,7 @@ export function OrgView({
                 <option value="ALL">{l('全部角色', 'All Roles')}</option>
                 {roles.map((r) => (
                   <option key={r.key} value={r.key}>
-                    {r.name}
+                    {localizeText(r.name)}
                   </option>
                 ))}
               </select>
@@ -1233,7 +1237,7 @@ export function OrgView({
                 <div className="flex items-center gap-2 min-w-0">
                   <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <span className="font-semibold text-white truncate">
-                    {deptMap.get(selectedDeptId)?.name}
+                    {localizeText(deptMap.get(selectedDeptId)?.name)}
                   </span>
                   {deptMap.get(selectedDeptId)?.description && (
                     <span className="text-slate-400 truncate">
@@ -1383,7 +1387,7 @@ export function OrgView({
               {filteredUsers.map((u) => {
                 const isSelf = u.id === currentUserId;
                 const deptName = u.departmentId
-                  ? deptMap.get(u.departmentId)?.name ?? l('未分配', 'Unassigned')
+                  ? localizeText(deptMap.get(u.departmentId)?.name) || l('未分配', 'Unassigned')
                   : l('未分配', 'Unassigned');
                 const grantCount = u.directGrants?.length ?? 0;
                 const denyCount = u.directDenies?.length ?? 0;
@@ -1499,7 +1503,7 @@ export function OrgView({
                                     : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
                               }`}
                             >
-                              {roleObj?.name ?? rk}
+                              {roleObj ? localizeText(roleObj.name) : rk}
                             </span>
                           );
                         })}
@@ -1603,7 +1607,7 @@ export function OrgView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold truncate">{r.name}</span>
+                      <span className="text-xs font-semibold truncate">{localizeText(r.name)}</span>
                       <span
                         className={`text-[10px] px-1.5 py-0.2 rounded shrink-0 ${
                           r.isSystem
@@ -1899,7 +1903,9 @@ export function OrgView({
                               <span className="font-mono text-slate-500 font-normal">@{u.username}</span>
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              {u.departmentId ? deptMap.get(u.departmentId)?.name ?? '未分配' : '未分配'}
+                              {u.departmentId
+                                ? localizeText(deptMap.get(u.departmentId)?.name) || l('未分配', 'Unassigned')
+                                : l('未分配', 'Unassigned')}
                               {u.jobTitle ? ` · ${u.jobTitle}` : ''}
                             </div>
                           </div>
@@ -1972,7 +1978,7 @@ export function OrgView({
                       key={r.key}
                       className="text-center px-3 py-2.5 font-semibold text-slate-200 min-w-[104px]"
                     >
-                      <div className="truncate">{r.name}</div>
+                      <div className="truncate">{localizeText(r.name)}</div>
                       <div className="text-[10px] font-mono text-slate-500 font-normal">{r.key}</div>
                     </th>
                   ))}
@@ -2229,10 +2235,10 @@ export function OrgView({
 
                   <div className="rounded-xl bg-slate-950/60 border border-slate-800 px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap justify-between gap-2">
                     <span>
-                      {l('创建时间', 'Created')}: {formatDateTime(editingUser.createdAt)}
+                      {l('创建时间', 'Created')}: {formatDateTime(editingUser.createdAt, l('从未登录', 'Never signed in'))}
                     </span>
                     <span>
-                      {l('最近登录', 'Last Login')}: {formatDateTime(editingUser.lastLoginAt)}
+                      {l('最近登录', 'Last Login')}: {formatDateTime(editingUser.lastLoginAt, l('从未登录', 'Never signed in'))}
                     </span>
                   </div>
 
@@ -2497,8 +2503,8 @@ export function OrgView({
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         {l(
-                          `当前有效会话：${editingUser.activeSessionCount ?? 0} 台设备 · 最近登录：${formatDateTime(editingUser.lastLoginAt)}`,
-                          `Active sessions: ${editingUser.activeSessionCount ?? 0} · Last login: ${formatDateTime(editingUser.lastLoginAt)}`
+                          `当前有效会话：${editingUser.activeSessionCount ?? 0} 台设备 · 最近登录：${formatDateTime(editingUser.lastLoginAt, '从未登录')}`,
+                          `Active sessions: ${editingUser.activeSessionCount ?? 0} · Last login: ${formatDateTime(editingUser.lastLoginAt, 'Never signed in')}`
                         )}
                       </div>
                     </div>

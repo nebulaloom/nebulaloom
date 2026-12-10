@@ -1,4 +1,5 @@
 import { createPcmAudioStream, type PcmAudioStreamHandle } from './pcm-audio-stream';
+import { tl } from '../i18n';
 
 /**
  * Pro Native Android Screen Share bridge for NebulaLoom Capacitor client:
@@ -90,7 +91,10 @@ export async function startAndroidNativeScreenShare(opts?: {
   const plugin = getAndroidScreenSharePlugin();
   if (!plugin) {
     throw new Error(
-      '当前 Android 客户端版本过旧，尚未包含原生屏幕共享模块，请在「设置 → 检查更新」升级至最新版本后重试'
+      tl(
+        '当前 Android 客户端版本过旧，尚未包含原生屏幕共享模块，请在「设置 → 检查更新」升级至最新版本后重试',
+        'This Android client version does not include the native screen-share module yet. Please update via Settings → Check for Updates and retry.'
+      )
     );
   }
 
@@ -113,7 +117,7 @@ export async function startAndroidNativeScreenShare(opts?: {
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     await plugin.stopCapture().catch(() => {});
-    throw new Error('无法初始化屏幕共享画布');
+    throw new Error(tl('无法初始化屏幕共享画布', 'Failed to initialize screen-share canvas'));
   }
 
   ctx.fillStyle = '#0b0f19';
@@ -121,7 +125,12 @@ export async function startAndroidNativeScreenShare(opts?: {
 
   if (typeof canvas.captureStream !== 'function') {
     await plugin.stopCapture().catch(() => {});
-    throw new Error('当前 WebView 不支持 canvas.captureStream，请更新系统 Android System WebView');
+    throw new Error(
+      tl(
+        '当前 WebView 不支持 canvas.captureStream，请更新系统 Android System WebView',
+        'Current WebView does not support canvas.captureStream. Please update Android System WebView.'
+      )
+    );
   }
 
   // Prefer demand-driven captureStream(0) + requestFrame() so WebRTC NEVER captures a mid-clear

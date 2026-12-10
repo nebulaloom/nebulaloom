@@ -128,7 +128,7 @@ export function CustomPluginView({
   realtimeTick?: number;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { locale, l } = useI18n();
+  const { locale, l, localizeText } = useI18n();
   const [pageDoc, setPageDoc] = useState<A2UiPageDocument | null>(null);
   const [activeTab, setActiveTab] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -250,7 +250,12 @@ export function CustomPluginView({
       setShowCreateForm(false);
       setFormValues({});
       await loadPage();
-      onToast('已创建并写入该插件独立 PostgreSQL Schema');
+      onToast(
+        l(
+          '已创建并写入该插件独立 PostgreSQL Schema',
+          "Created and saved to this plugin's isolated PostgreSQL schema"
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -259,13 +264,13 @@ export function CustomPluginView({
   };
 
   const handleItemAction = async (itemId: string, act: A2UiPageItemAction) => {
-    if (act.confirmText && !window.confirm(act.confirmText)) return;
+    if (act.confirmText && !window.confirm(localizeText(act.confirmText))) return;
     const key = `${itemId}:${act.id}`;
     setBusyKey(key);
     try {
       await invokePluginAction(pluginId, act.action, act.payload ?? {});
       await loadPage();
-      onToast(`操作「${act.label}」已完成`);
+      onToast(l(`操作「${act.label}」已完成`, `Action "${localizeText(act.label)}" completed`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -285,7 +290,12 @@ export function CustomPluginView({
       setLegacyTitle('');
       setLegacyDetails('');
       await loadPage();
-      onToast('已创建记录并写入该插件独立的 PostgreSQL Schema');
+      onToast(
+        l(
+          '已创建记录并写入该插件独立的 PostgreSQL Schema',
+          "Record created and saved to this plugin's isolated PostgreSQL schema"
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -316,7 +326,7 @@ export function CustomPluginView({
                   compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1 text-xs'
                 } rounded-md font-medium transition cursor-pointer disabled:opacity-50 ${cls}`}
               >
-                {busyKey === k ? '...' : act.label}
+                {busyKey === k ? '...' : localizeText(act.label)}
               </button>
             );
           })}
@@ -331,9 +341,9 @@ export function CustomPluginView({
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-white leading-snug">{item.title}</div>
+            <div className="text-sm font-semibold text-white leading-snug">{localizeText(item.title)}</div>
             {item.subtitle && (
-              <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">{item.subtitle}</div>
+              <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">{localizeText(item.subtitle)}</div>
             )}
           </div>
           {item.statusLabel && (
@@ -342,19 +352,19 @@ export function CustomPluginView({
                 TONE_BADGE[item.statusTone ?? 'neutral']
               }`}
             >
-              {item.statusLabel}
+              {localizeText(item.statusLabel)}
             </span>
           )}
         </div>
 
         {item.description && (
-          <p className="text-xs text-slate-300 leading-relaxed line-clamp-3">{item.description}</p>
+          <p className="text-xs text-slate-300 leading-relaxed line-clamp-3">{localizeText(item.description)}</p>
         )}
 
         {typeof item.progress === 'number' && (
           <div className="space-y-1">
             <div className="flex justify-between text-[10px] text-slate-400">
-              <span>完成进度</span>
+              <span>{l('完成进度', 'Progress')}</span>
               <span className="font-mono">{item.progress}%</span>
             </div>
             <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
@@ -377,7 +387,7 @@ export function CustomPluginView({
                   TONE_BADGE[t.tone ?? 'neutral']
                 }`}
               >
-                {t.label}
+                {localizeText(t.label)}
               </span>
             ))}
             {item.meta?.map((m, idx) => (
@@ -385,7 +395,7 @@ export function CustomPluginView({
                 key={idx}
                 className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-400"
               >
-                {m.label}: <span className="text-slate-200">{m.value}</span>
+                {localizeText(m.label)}: <span className="text-slate-200">{localizeText(m.value)}</span>
               </span>
             ))}
           </div>
@@ -403,10 +413,10 @@ export function CustomPluginView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-1.5 text-xs text-indigo-400 font-mono mb-1">
-              <Sparkles className="w-3.5 h-3.5" /> {pageDoc.badge ?? `A2UI Page · ${pluginId}`}
+              <Sparkles className="w-3.5 h-3.5" /> {pageDoc.badge ? localizeText(pageDoc.badge) : `A2UI Page · ${pluginId}`}
             </div>
-            <h2 className="text-xl font-bold text-white">{pageDoc.title}</h2>
-            {pageDoc.subtitle && <p className="text-xs text-slate-400 mt-1 max-w-3xl">{pageDoc.subtitle}</p>}
+            <h2 className="text-xl font-bold text-white">{localizeText(pageDoc.title)}</h2>
+            {pageDoc.subtitle && <p className="text-xs text-slate-400 mt-1 max-w-3xl">{localizeText(pageDoc.subtitle)}</p>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -415,7 +425,7 @@ export function CustomPluginView({
                 {allowedModes.includes('kanban') && (
                   <button
                     onClick={() => setViewMode('kanban')}
-                    title="看板视图"
+                    title={l('看板视图', 'Kanban View')}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs cursor-pointer ${
                       viewMode === 'kanban'
                         ? 'bg-indigo-600 text-white'
@@ -456,7 +466,7 @@ export function CustomPluginView({
 
             <button
               onClick={() => void loadPage()}
-              title="刷新数据"
+              title={l('刷新数据', 'Refresh')}
               className="p-2 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -467,7 +477,7 @@ export function CustomPluginView({
                 onClick={openCreateForm}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer shadow"
               >
-                <Plus className="w-3.5 h-3.5" /> {pageDoc.createForm.title}
+                <Plus className="w-3.5 h-3.5" /> {localizeText(pageDoc.createForm.title)}
               </button>
             )}
           </div>
@@ -481,11 +491,11 @@ export function CustomPluginView({
                 key={idx}
                 className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3"
               >
-                <div className="text-[11px] text-slate-400">{st.label}</div>
+                <div className="text-[11px] text-slate-400">{localizeText(st.label)}</div>
                 <div className={`text-2xl font-bold mt-1 ${TONE_STAT_ACCENT[st.tone ?? 'neutral']}`}>
                   {st.value}
                 </div>
-                {st.hint && <div className="text-[10px] text-slate-500 mt-0.5">{st.hint}</div>}
+                {st.hint && <div className="text-[10px] text-slate-500 mt-0.5">{localizeText(st.hint)}</div>}
               </div>
             ))}
           </div>
@@ -548,7 +558,9 @@ export function CustomPluginView({
                         onChange={(e) => onChange(e.target.value)}
                         className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
                       >
-                        <option value="">{field.placeholder || '不指派 / 稍后认领'}</option>
+                        <option value="">
+                          {field.placeholder ? localizeText(field.placeholder) : l('不指派 / 稍后认领', 'Unassigned / Claim later')}
+                        </option>
                         {directoryUsers.map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.displayName} (@{u.username})
@@ -562,11 +574,13 @@ export function CustomPluginView({
                         onChange={(e) => onChange(e.target.value)}
                         className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
                       >
-                        <option value="">{field.placeholder || '不发送群聊卡片'}</option>
+                        <option value="">
+                          {field.placeholder ? localizeText(field.placeholder) : l('不发送群聊卡片', 'Do not post chat card')}
+                        </option>
                         {imChannels.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.type === 'direct' ? '💬 ' : '# '}
-                            {c.name}
+                            {localizeText(c.name)}
                           </option>
                         ))}
                       </select>
@@ -590,14 +604,14 @@ export function CustomPluginView({
                 onClick={() => setShowCreateForm(false)}
                 className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
               >
-                取消
+                {l('取消', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busyKey === 'create_form'}
                 className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
               >
-                {busyKey === 'create_form' ? '提交中...' : pageDoc.createForm.submitLabel}
+                {busyKey === 'create_form' ? l('提交中...', 'Submitting...') : localizeText(pageDoc.createForm.submitLabel)}
               </button>
             </div>
           </form>
@@ -654,7 +668,7 @@ export function CustomPluginView({
                     setSearchQuery(next);
                     void loadPage(activeTab, next);
                   }}
-                  placeholder={pageDoc.searchPlaceholder ?? '关键字筛选...'}
+                  placeholder={pageDoc.searchPlaceholder ? localizeText(pageDoc.searchPlaceholder) : l('关键字筛选...', 'Filter by keyword...')}
                   className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
                 />
               </form>
@@ -673,7 +687,7 @@ export function CustomPluginView({
                   className={`rounded-xl border ${TONE_COL_BORDER[col.tone ?? 'neutral']} bg-slate-900/40 p-3 flex flex-col gap-3 min-h-[260px]`}
                 >
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-xs font-semibold text-slate-200">{col.label}</span>
+                    <span className="text-xs font-semibold text-slate-200">{localizeText(col.label)}</span>
                     <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] font-mono text-slate-400">
                       {colItems.length}
                     </span>
@@ -681,7 +695,7 @@ export function CustomPluginView({
                   <div className="space-y-2.5 flex-1">
                     {colItems.length === 0 ? (
                       <div className="text-center py-8 text-[11px] text-slate-600 border border-dashed border-slate-800 rounded-lg">
-                        暂无记录
+                        {l('暂无记录', 'No records')}
                       </div>
                     ) : (
                       colItems.map((item) => renderItemCard(item, true))
@@ -696,26 +710,26 @@ export function CustomPluginView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
                 <tr>
-                  <th className="px-4 py-3 font-medium">标题与说明</th>
-                  <th className="px-4 py-3 font-medium">状态</th>
-                  <th className="px-4 py-3 font-medium">标签与属性</th>
-                  <th className="px-4 py-3 font-medium text-right">操作</th>
+                  <th className="px-4 py-3 font-medium">{l('标题与说明', 'Title & Description')}</th>
+                  <th className="px-4 py-3 font-medium">{l('状态', 'Status')}</th>
+                  <th className="px-4 py-3 font-medium">{l('标签与属性', 'Tags & Properties')}</th>
+                  <th className="px-4 py-3 font-medium text-right">{l('操作', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
                 {pageDoc.items.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
-                      {pageDoc.emptyText ?? '暂无数据'}
+                      {pageDoc.emptyText ? localizeText(pageDoc.emptyText) : l('暂无数据', 'No data')}
                     </td>
                   </tr>
                 )}
                 {pageDoc.items.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-800/30">
                     <td className="px-4 py-3 max-w-md">
-                      <div className="font-semibold text-white">{item.title}</div>
+                      <div className="font-semibold text-white">{localizeText(item.title)}</div>
                       {item.description && (
-                        <div className="text-slate-400 text-[11px] mt-0.5 truncate">{item.description}</div>
+                        <div className="text-slate-400 text-[11px] mt-0.5 truncate">{localizeText(item.description)}</div>
                       )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
@@ -725,7 +739,7 @@ export function CustomPluginView({
                             TONE_BADGE[item.statusTone ?? 'neutral']
                           }`}
                         >
-                          {item.statusLabel}
+                          {localizeText(item.statusLabel)}
                         </span>
                       )}
                     </td>
@@ -738,12 +752,12 @@ export function CustomPluginView({
                               TONE_BADGE[t.tone ?? 'neutral']
                             }`}
                           >
-                            {t.label}
+                            {localizeText(t.label)}
                           </span>
                         ))}
                         {item.meta?.map((m, i) => (
                           <span key={i} className="text-[11px] text-slate-400 mr-2">
-                            {m.label}: <span className="text-slate-200">{m.value}</span>
+                            {localizeText(m.label)}: <span className="text-slate-200">{localizeText(m.value)}</span>
                           </span>
                         ))}
                       </div>
@@ -760,7 +774,7 @@ export function CustomPluginView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {pageDoc.items.length === 0 && (
               <div className="md:col-span-2 text-center py-12 text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-                {pageDoc.emptyText ?? '暂无数据'}
+                {pageDoc.emptyText ? localizeText(pageDoc.emptyText) : l('暂无数据', 'No data')}
               </div>
             )}
             {pageDoc.items.map((item) => renderItemCard(item, false))}
@@ -776,10 +790,10 @@ export function CustomPluginView({
       <div className="flex items-start justify-between">
         <div>
           <div className="inline-flex items-center gap-1.5 text-xs text-indigo-400 font-mono mb-1">
-            <Sparkles className="w-3.5 h-3.5" /> Plugin Studio 动态沙箱插件 · {pluginId}
+            <Sparkles className="w-3.5 h-3.5" /> {l('Plugin Studio 动态沙箱插件', 'Plugin Studio Sandbox Plugin')} · {pluginId}
           </div>
-          <h2 className="text-xl font-bold text-white">{legacySchema?.name ?? pluginId}</h2>
-          <p className="text-xs text-slate-400 mt-1">{legacySchema?.description}</p>
+          <h2 className="text-xl font-bold text-white">{localizeText(legacySchema?.name) || pluginId}</h2>
+          <p className="text-xs text-slate-400 mt-1">{localizeText(legacySchema?.description)}</p>
         </div>
       </div>
 
@@ -791,21 +805,24 @@ export function CustomPluginView({
           required
           value={legacyTitle}
           onChange={(e) => setLegacyTitle(e.target.value)}
-          placeholder="输入业务单标题..."
+          placeholder={l('输入业务单标题...', 'Enter record title...')}
           className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
         />
         <div className="flex gap-2">
           <input
             value={legacyDetails}
             onChange={(e) => setLegacyDetails(e.target.value)}
-            placeholder="补充详细说明（提交后会同步发卡片到全员协同群）..."
+            placeholder={l(
+              '补充详细说明（提交后会同步发卡片到全员协同群）...',
+              'Add details (posts a summary card to the team lobby on submit)...'
+            )}
             className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
           />
           <button
             type="submit"
             className="inline-flex items-center gap-1 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> 新建记录
+            <Plus className="w-3.5 h-3.5" /> {l('新建记录', 'New Record')}
           </button>
         </div>
       </form>
@@ -813,7 +830,10 @@ export function CustomPluginView({
       <div className="space-y-2.5">
         {legacyRecords.length === 0 && (
           <div className="text-center py-8 text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-            该插件独立 Schema 下暂无记录，试着创建第一条业务单。
+            {l(
+              '该插件独立 Schema 下暂无记录，试着创建第一条业务单。',
+              "No records in this plugin's isolated schema yet. Create the first record above."
+            )}
           </div>
         )}
         {legacyRecords.map((r) => (
@@ -822,8 +842,10 @@ export function CustomPluginView({
             className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 flex items-center justify-between"
           >
             <div>
-              <div className="text-sm font-semibold text-white">{r.title}</div>
-              <div className="text-xs text-slate-400 mt-0.5">{r.details || '无详细说明'}</div>
+              <div className="text-sm font-semibold text-white">{localizeText(r.title)}</div>
+              <div className="text-xs text-slate-400 mt-0.5">
+                {r.details ? localizeText(r.details) : l('无详细说明', 'No description')}
+              </div>
             </div>
             <span className="text-[11px] font-mono text-slate-500">{r.id}</span>
           </div>

@@ -108,7 +108,7 @@ export function WorkspaceCopilotDrawer({
   const handleSaveAsDoc = async (turn: CopilotTurn) => {
     try {
       await invokePluginAction('official.docs', 'create_doc', {
-        title: `AI 汇总：${turn.question.slice(0, 40)}`,
+        title: l(`AI 汇总：${turn.question.slice(0, 40)}`, `AI Summary: ${turn.question.slice(0, 40)}`),
         content: `# ${turn.question}\n\n${turn.answer}`,
         docType: 'doc',
       });

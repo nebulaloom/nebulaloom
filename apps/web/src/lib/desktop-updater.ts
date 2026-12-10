@@ -6,6 +6,7 @@ import {
   checkLatestClientRelease,
   type AndroidApkAsset,
 } from './app-version';
+import { tl } from '../i18n';
 
 export type DesktopUpdaterStatus =
   | 'idle'
@@ -309,7 +310,10 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
       if (!apk?.url) {
         return setState({
           status: 'error',
-          error: '当前最新 Release 中未找到 Android APK 安装包，请稍后重试',
+          error: tl(
+            '当前最新 Release 中未找到 Android APK 安装包，请稍后重试',
+            'No Android APK asset found in the latest Release. Please try again later.'
+          ),
         });
       }
     }

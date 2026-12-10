@@ -88,7 +88,7 @@ export function TytalkView({
   onJoinSession: (session: TytalkJoinSession) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [config, setConfig] = useState<TytalkConfigState>({
     mode: 'auto_cloud',
     baseUrl: 'https://api.tytalk.cc',
@@ -164,7 +164,12 @@ export function TytalkView({
       );
       setConfig(res.result);
       setAppSecretInput('');
-      onToast('TyTalk 服务配置已保存（App Secret 已通过 AES-256-GCM 加密托管）');
+      onToast(
+        l(
+          'TyTalk 服务配置已保存（App Secret 已通过 AES-256-GCM 加密托管）',
+          'TyTalk settings saved (App Secret encrypted with AES-256-GCM)'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -222,7 +227,9 @@ export function TytalkView({
       }>('official.rtc-tytalk', 'test_connection');
       setTestResult(res.result);
       onToast(
-        res.result.ok ? res.result.message || 'TyTalk 连接正常' : res.result.error || '连接失败',
+        res.result.ok
+          ? res.result.message || l('TyTalk 连接正常', 'TyTalk connection OK')
+          : res.result.error || l('连接失败', 'Connection failed'),
         res.result.ok ? 'info' : 'error'
       );
     } catch (err) {
@@ -247,7 +254,7 @@ export function TytalkView({
       setRoomName('');
       await loadAll();
       onJoinSession(res.result.session);
-      onToast('会议已发起，入会邀请卡片已同步发送至群聊');
+      onToast(l('会议已发起，入会邀请卡片已同步发送至群聊', 'Meeting started and invite card sent to chat'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -298,7 +305,7 @@ export function TytalkView({
         meetingId: m.id,
       });
       await loadAll();
-      onToast(`会议「${m.roomName}」已结束`);
+      onToast(l(`会议「${m.roomName}」已结束`, `Meeting "${m.roomName}" ended`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -401,7 +408,12 @@ export function TytalkView({
                   </span>
                   <span>
                     {l('单房上限：', 'Room Cap: ')}
-                    <strong className="text-slate-200">{config.entitlement.max_participants_per_room} 人</strong>
+                    <strong className="text-slate-200">
+                      {l(
+                        `${config.entitlement.max_participants_per_room} 人`,
+                        `${config.entitlement.max_participants_per_room} users`
+                      )}
+                    </strong>
                   </span>
                   {config.entitlement.plan_code === 'free' && config.groupLimitEnabled !== false && (
                     <span className="text-amber-300/90">
@@ -532,7 +544,9 @@ export function TytalkView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">TyTalk 控制面地址</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {l('TyTalk 控制面地址', 'TyTalk Control Plane URL')}
+              </label>
               <input
                 required
                 readOnly={!canConfigure}
@@ -543,7 +557,9 @@ export function TytalkView({
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">默认语音麦位数 (Slot Count)</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {l('默认语音麦位数 (Slot Count)', 'Default Voice Slots (Slot Count)')}
+              </label>
               <input
                 type="number"
                 min={2}
@@ -560,18 +576,24 @@ export function TytalkView({
                 readOnly={!canConfigure}
                 value={config.appId}
                 onChange={(e) => setConfig({ ...config, appId: e.target.value })}
-                placeholder="输入 TyTalk App ID"
+                placeholder={l('输入 TyTalk App ID', 'Enter TyTalk App ID')}
                 className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">X-App-Secret（留空保留原密钥）</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {l('X-App-Secret（留空保留原密钥）', 'X-App-Secret (leave blank to keep existing)')}
+              </label>
               <input
                 type="password"
                 readOnly={!canConfigure}
                 value={appSecretInput}
                 onChange={(e) => setAppSecretInput(e.target.value)}
-                placeholder={config.hasAppSecret ? '已通过 AES-256 加密托管' : '输入 App Secret'}
+                placeholder={
+                  config.hasAppSecret
+                    ? l('已通过 AES-256 加密托管', 'Encrypted with AES-256')
+                    : l('输入 App Secret', 'Enter App Secret')
+                }
                 className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
@@ -623,7 +645,7 @@ export function TytalkView({
               onClick={() => void handleTest()}
               className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
             >
-              测试集群连通性
+              {l('测试集群连通性', 'Test Cluster Connectivity')}
             </button>
             <a
               href={config.claimUrl || config.consoleUrl || 'https://console.tytalk.cc'}
@@ -631,7 +653,7 @@ export function TytalkView({
               rel="noreferrer"
               className="text-xs text-indigo-400 hover:underline ml-auto"
             >
-              打开 TyTalk Cloud 控制台 ↗
+              {l('打开 TyTalk Cloud 控制台 ↗', 'Open TyTalk Cloud Console ↗')}
             </a>
           </div>
 
@@ -651,7 +673,7 @@ export function TytalkView({
         </form>
       )}
 
-      {/* Hero Action Cards (Feishu / DingTalk Meeting Launcher) */}
+      {/* Hero Action Cards (Meeting Launcher) */}
       <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
         <form
           onSubmit={handleStartMeeting}
@@ -685,7 +707,7 @@ export function TytalkView({
               {channels.length === 0 && <option value="chn_general"># General</option>}
               {channels.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {l('通知：', 'Notify: ')}{c.name}
+                  {l('通知：', 'Notify: ')}{localizeText(c.name)}
                 </option>
               ))}
             </select>
@@ -741,7 +763,8 @@ export function TytalkView({
       {activeMeetings.length > 0 && (
         <div className="space-y-2.5">
           <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> 进行中的会议（{activeMeetings.length}）
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{' '}
+            {l(`进行中的会议（${activeMeetings.length}）`, `Active Meetings (${activeMeetings.length})`)}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeMeetings.map((m) => (
@@ -750,9 +773,9 @@ export function TytalkView({
                 className="rounded-2xl border border-emerald-500/30 bg-emerald-950/15 p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-white truncate">{m.roomName}</div>
+                  <div className="text-sm font-semibold text-white truncate">{localizeText(m.roomName)}</div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
-                    {l('发起人：', 'Host: ')}{m.hostName}
+                    {l('发起人：', 'Host: ')}{localizeText(m.hostName)}
                     {typeof m.activeCount === 'number' && (
                       <span className="ml-1.5 text-emerald-300">
                         · {l(`${m.activeCount} 人在线`, `${m.activeCount} online`)}
@@ -789,24 +812,27 @@ export function TytalkView({
       {/* Meeting History */}
       <div className="space-y-2.5">
         <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          历史会议记录（{historyMeetings.length}）
+          {l(`历史会议记录（${historyMeetings.length}）`, `Meeting History (${historyMeetings.length})`)}
         </div>
         {historyMeetings.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
-            暂无历史会议记录。点击上方「发起快速会议」或在群聊顶栏点击「TyTalk 音视频」即可体验。
+            {l(
+              '暂无历史会议记录。点击上方「发起快速会议」或在群聊顶栏点击「TyTalk 音视频」即可体验。',
+              'No past meetings yet. Click "New Instant Meeting" above or start a call from a chat header.'
+            )}
           </div>
         ) : (
           <div className="divide-y divide-slate-800/80 rounded-2xl border border-slate-800 bg-slate-900/50 overflow-hidden">
             {historyMeetings.map((m) => (
               <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
                 <div className="min-w-0">
-                  <div className="font-medium text-slate-200 truncate">{m.roomName}</div>
+                  <div className="font-medium text-slate-200 truncate">{localizeText(m.roomName)}</div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    发起人：{m.hostName} · {new Date(m.createdAt).toLocaleString()}
+                    {l('发起人：', 'Host: ')}{localizeText(m.hostName)} · {new Date(m.createdAt).toLocaleString()}
                   </div>
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 shrink-0">
-                  已结束
+                  {l('已结束', 'Ended')}
                 </span>
               </div>
             ))}

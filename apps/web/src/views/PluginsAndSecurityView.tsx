@@ -174,10 +174,10 @@ export function PluginsAndSecurityView({
       };
       if (!res.ok) {
         setImportError({
-          message: json.error || `导入失败 (HTTP ${res.status})`,
+          message: json.error || l(`导入失败 (HTTP ${res.status})`, `Import failed (HTTP ${res.status})`),
           findings: json.scanReport?.findings,
         });
-        onToast(json.error || '本地插件包导入失败', 'error');
+        onToast(json.error || l('本地插件包导入失败', 'Failed to import local plugin bundle'), 'error');
         return;
       }
       onRefresh();
@@ -419,7 +419,12 @@ export function PluginsAndSecurityView({
         },
       });
       await loadHub();
-      onToast('已连接 NebulaLoom Hub 并拉取 Ed25519 信任公钥！');
+      onToast(
+        l(
+          '已连接 NebulaLoom Hub 并拉取 Ed25519 信任公钥！',
+          'Connected to NebulaLoom Hub and synced Ed25519 trust public key!'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -459,7 +464,12 @@ export function PluginsAndSecurityView({
         return;
       }
       onRefresh();
-      onToast(`已从 Hub 下载并完成 Ed25519 验签安装：${p.name}`);
+      onToast(
+        l(
+          `已从 Hub 下载并完成 Ed25519 验签安装：${p.name}`,
+          `Downloaded, Ed25519-verified, and installed from Hub: ${p.name}`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -501,8 +511,14 @@ export function PluginsAndSecurityView({
       onRefresh();
       onToast(
         p.status === 'enabled'
-          ? `插件「${p.manifest.name}」已停用并回收全部资源`
-          : `插件「${p.manifest.name}」已启用并分配独立数据库 Schema`
+          ? l(
+              `插件「${p.manifest.name}」已停用并回收全部资源`,
+              `Plugin "${p.manifest.name}" disabled and resources reclaimed`
+            )
+          : l(
+              `插件「${p.manifest.name}」已启用并分配独立数据库 Schema`,
+              `Plugin "${p.manifest.name}" enabled with isolated database schema`
+            )
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
@@ -518,9 +534,16 @@ export function PluginsAndSecurityView({
         p.status === 'quarantined'
           ? `/api/plugins/${encodeURIComponent(p.manifest.id)}/unquarantine`
           : `/api/plugins/${encodeURIComponent(p.manifest.id)}/quarantine`;
-      await apiRequest(path, { method: 'POST', body: { reason: '管理员手动安全熔断隔离' } });
+      await apiRequest(path, {
+        method: 'POST',
+        body: { reason: l('管理员手动安全熔断隔离', 'Manually quarantined by administrator') },
+      });
       onRefresh();
-      onToast(p.status === 'quarantined' ? '已解除安全隔离' : `已对 ${p.manifest.name} 执行一键安全熔断`);
+      onToast(
+        p.status === 'quarantined'
+          ? l('已解除安全隔离', 'Plugin unquarantined')
+          : l(`已对 ${p.manifest.name} 执行一键安全熔断`, `Quarantined "${p.manifest.name}"`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -536,7 +559,12 @@ export function PluginsAndSecurityView({
         body: { orgId: 'my-self-hosted-org', maxSeats: 200, days: 365 },
       });
       onRefresh();
-      onToast('已签发 Ed25519 离线商业许可证并通过本地验签，现在可以启用该插件！');
+      onToast(
+        l(
+          '已签发 Ed25519 离线商业许可证并通过本地验签，现在可以启用该插件！',
+          'Issued & locally verified Ed25519 offline commercial license. You can now enable this plugin!'
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -554,7 +582,12 @@ export function PluginsAndSecurityView({
       a.download = `${p.manifest.id}-export.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onToast(`已导出 ${p.manifest.id} 业务数据（零数据锁定承诺）`);
+      onToast(
+        l(
+          `已导出 ${p.manifest.id} 业务数据（零数据锁定承诺）`,
+          `Exported business data for ${p.manifest.id} (zero lock-in guarantee)`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -765,7 +798,8 @@ export function PluginsAndSecurityView({
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                        {p.manifest.id} · 运行层级：{p.manifest.runtime}
+                        {p.manifest.id} · {l('运行层级：', 'Runtime: ')}
+                        {p.manifest.runtime}
                       </div>
                     </div>
 
@@ -792,7 +826,7 @@ export function PluginsAndSecurityView({
                     )}
                     {p.signatureValid && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/20">
-                        <ShieldCheck className="w-3 h-3" /> 签名可信
+                        <ShieldCheck className="w-3 h-3" /> {l('签名可信', 'Signed & Trusted')}
                       </span>
                     )}
                     {isCommercial && (
@@ -805,15 +839,18 @@ export function PluginsAndSecurityView({
                       >
                         <KeyRound className="w-3 h-3" />
                         {p.licenseStatus === 'valid'
-                          ? `离线授权有效 (${p.licenseDetails?.maxSeats}席位)`
-                          : '商业插件 · 需 Ed25519 离线许可证'}
+                          ? l(
+                              `离线授权有效 (${p.licenseDetails?.maxSeats}席位)`,
+                              `Offline License Valid (${p.licenseDetails?.maxSeats} seats)`
+                            )
+                          : l('商业插件 · 需 Ed25519 离线许可证', 'Commercial · Ed25519 Offline License Required')}
                       </span>
                     )}
                   </div>
 
                   {p.manifest.provides.length > 0 && (
                     <div className="text-[11px] text-slate-400">
-                      提供能力：
+                      {l('提供能力：', 'Provides: ')}
                       <span className="font-mono text-indigo-300">
                         {p.manifest.provides.map((c) => c.capability).join(', ')}
                       </span>
@@ -837,7 +874,7 @@ export function PluginsAndSecurityView({
                     }`}
                   >
                     <Power className="w-3.5 h-3.5" />
-                    {isEnabled ? '停用插件' : '启用插件'}
+                    {isEnabled ? l('停用插件', 'Disable') : l('启用插件', 'Enable')}
                   </button>
 
                   {isServerAdmin && isCommercial && p.licenseStatus !== 'valid' && bootstrap.devLicenseHelperAvailable && (
@@ -846,7 +883,7 @@ export function PluginsAndSecurityView({
                       onClick={() => void handleIssueDevLicense(p)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-xs cursor-pointer"
                     >
-                      <KeyRound className="w-3.5 h-3.5" /> 签发演示离线 License
+                      <KeyRound className="w-3.5 h-3.5" /> {l('签发演示离线 License', 'Issue Demo License')}
                     </button>
                   )}
 
@@ -855,7 +892,7 @@ export function PluginsAndSecurityView({
                       onClick={() => void handleExport(p)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
                     >
-                      <Download className="w-3.5 h-3.5" /> 导出数据
+                      <Download className="w-3.5 h-3.5" /> {l('导出数据', 'Export Data')}
                     </button>
                   )}
 
@@ -881,7 +918,7 @@ export function PluginsAndSecurityView({
                     className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ShieldAlert className="w-3.5 h-3.5" />
-                    {p.status === 'quarantined' ? '解除隔离' : '安全熔断'}
+                    {p.status === 'quarantined' ? l('解除隔离', 'Unquarantine') : l('安全熔断', 'Quarantine')}
                   </button>
                 </div>
               </div>
@@ -897,7 +934,8 @@ export function PluginsAndSecurityView({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-white flex items-center gap-2">
-                <Globe className="w-4 h-4 text-indigo-400 shrink-0" /> 连接中心插件平台 / 企业私有源
+                <Globe className="w-4 h-4 text-indigo-400 shrink-0" />{' '}
+                {l('连接中心插件平台 / 企业私有源', 'Connect Central Plugin Hub / Private Registry')}
               </div>
               <span
                 className={`text-[11px] px-2 py-0.5 rounded-full ${
@@ -906,28 +944,31 @@ export function PluginsAndSecurityView({
                     : 'bg-slate-800 text-slate-400'
                 }`}
               >
-                {hubConnected ? '已信任 Hub Ed25519 公钥' : '未同步公钥'}
+                {hubConnected ? l('已信任 Hub Ed25519 公钥', 'Hub Ed25519 Key Trusted') : l('未同步公钥', 'Key Not Synced')}
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               <input
                 value={hubUrl}
                 onChange={(e) => setHubUrl(e.target.value)}
-                placeholder="Hub 地址（如 https://hub.nebulaloom.com 或自建私有源）"
+                placeholder={l(
+                  'Hub 地址（如 https://hub.nebulaloom.com 或自建私有源）',
+                  'Hub URL (e.g. https://hub.nebulaloom.com or private registry)'
+                )}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white font-mono"
               />
               <input
                 type="password"
                 value={hubApiToken}
                 onChange={(e) => setHubApiToken(e.target.value)}
-                placeholder="可选：开发者 API Token（发布/私有插件）"
+                placeholder={l('可选：开发者 API Token（发布/私有插件）', 'Optional: Developer API Token (publish / private)')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
               <input
                 type="password"
                 value={hubOrgToken}
                 onChange={(e) => setHubOrgToken(e.target.value)}
-                placeholder="可选：企业组织私有源 Token"
+                placeholder={l('可选：企业组织私有源 Token', 'Optional: Enterprise Private Registry Token')}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
             </div>
@@ -937,7 +978,7 @@ export function PluginsAndSecurityView({
                 disabled={hubBusy}
                 className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
               >
-                {hubBusy ? '连接验签中...' : '同步公钥并拉取插件目录'}
+                {hubBusy ? l('连接验签中...', 'Connecting & verifying...') : l('同步公钥并拉取插件目录', 'Sync Key & Fetch Catalog')}
               </button>
               <button
                 type="button"
@@ -968,7 +1009,7 @@ export function PluginsAndSecurityView({
                 rel="noreferrer"
                 className="text-xs text-indigo-400 hover:underline ml-auto"
               >
-                打开中心开发者平台官网 ↗
+                {l('打开中心开发者平台官网 ↗', 'Open Developer Hub Portal ↗')}
               </a>
             </div>
           </form>
@@ -1109,9 +1150,12 @@ export function PluginsAndSecurityView({
 
           {hubPlugins.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400 space-y-1.5">
-              <div>未拉取到远程插件目录。</div>
+              <div>{l('未拉取到远程插件目录。', 'No remote plugin catalog loaded yet.')}</div>
               <div className="text-slate-500 font-mono">
-                可点击上方「官方 Hub」连接 https://hub.nebulaloom.com，或运行 pnpm run hub 启动本地/私有中心平台后同步。
+                {l(
+                  '可点击上方「官方 Hub」连接 https://hub.nebulaloom.com，或运行 pnpm run hub 启动本地/私有中心平台后同步。',
+                  'Click "Official Hub" above to connect to https://hub.nebulaloom.com, or run `pnpm run hub` to launch a local/private hub and sync.'
+                )}
               </div>
             </div>
           ) : (
@@ -1125,7 +1169,7 @@ export function PluginsAndSecurityView({
                     <div>
                       <div className="text-sm font-bold text-white">{hp.name}</div>
                       <div className="text-[11px] font-mono text-slate-400">
-                        {hp.id} · v{hp.latestVersion} · 安全评分 {hp.securityScore}/100
+                        {hp.id} · v{hp.latestVersion} · {l('安全评分', 'Security Score')} {hp.securityScore}/100
                       </div>
                     </div>
                     <span
@@ -1138,10 +1182,10 @@ export function PluginsAndSecurityView({
                       }`}
                     >
                       {hp.visibility === 'commercial'
-                        ? `¥${(hp.priceCents / 100).toFixed(0)}/年`
+                        ? l(`¥${(hp.priceCents / 100).toFixed(0)}/年`, `¥${(hp.priceCents / 100).toFixed(0)}/yr`)
                         : hp.visibility === 'private'
-                          ? '组织私有'
-                          : '免费开源'}
+                          ? l('组织私有', 'Org Private')
+                          : l('免费开源', 'Free & Open')}
                     </span>
                   </div>
                   <p className="text-xs text-slate-300">{hp.description}</p>
@@ -1151,7 +1195,10 @@ export function PluginsAndSecurityView({
                       onChange={(e) =>
                         setLicenseInputs({ ...licenseInputs, [hp.id]: e.target.value })
                       }
-                      placeholder="可选：粘贴从中心平台购买的 OL1.xxx 离线商业许可证"
+                      placeholder={l(
+                        '可选：粘贴从中心平台购买的 OL1.xxx 离线商业许可证',
+                        'Optional: Paste OL1.xxx offline commercial license from Hub'
+                      )}
                       className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-white"
                     />
                   )}
@@ -1167,10 +1214,10 @@ export function PluginsAndSecurityView({
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
                     {!isServerAdmin
-                      ? '安装至本实例（私有部署可用）'
+                      ? l('安装至本实例（私有部署可用）', 'Install to Instance (Self-Hosted)')
                       : busyPluginId === hp.id
-                        ? '下载验签安装中...'
-                        : '下载、Ed25519 验签并安装'}
+                        ? l('下载验签安装中...', 'Downloading & verifying...')
+                        : l('下载、Ed25519 验签并安装', 'Download, Verify (Ed25519) & Install')}
                   </button>
                 </div>
               ))}
@@ -1182,11 +1229,17 @@ export function PluginsAndSecurityView({
           {/* SSRF Egress Firewall Live Tester */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
             <div className="text-sm font-semibold text-white">
-              Layer 2 出站网络防火墙（SSRF / 内网探测防御实测）
+              {l(
+                'Layer 2 出站网络防火墙（SSRF / 内网探测防御实测）',
+                'Layer 2 Outbound Network Firewall (Live SSRF / Private-IP Defense Test)'
+              )}
             </div>
             <p className="text-xs text-slate-400">
-              假设某插件的 Manifest 仅获批访问 <code className="text-indigo-300">api.deepseek.com</code> 与{' '}
-              <code className="text-indigo-300">api.openai.com</code>，测试以下 URL 是否放行：
+              {l('假设某插件的 Manifest 仅获批访问 ', 'Suppose a plugin manifest is only allowed to reach ')}
+              <code className="text-indigo-300">api.deepseek.com</code>
+              {l(' 与 ', ' and ')}
+              <code className="text-indigo-300">api.openai.com</code>
+              {l('，测试以下 URL 是否放行：', '; test whether the URL below is allowed:')}
             </p>
             <form onSubmit={handleTestEgress} className="flex flex-wrap sm:flex-nowrap gap-2">
               <input
@@ -1198,7 +1251,7 @@ export function PluginsAndSecurityView({
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer shrink-0 whitespace-nowrap"
               >
-                检测防火墙策略
+                {l('检测防火墙策略', 'Test Firewall Policy')}
               </button>
             </form>
             <div className="flex flex-wrap gap-2 text-[11px]">
@@ -1227,7 +1280,7 @@ export function PluginsAndSecurityView({
                     : 'bg-rose-950/60 border-rose-500/40 text-rose-300'
                 }`}
               >
-                {egressRes.allowed ? '✅ 放行：' : '🛡️ 已阻断：'}
+                {egressRes.allowed ? l('✅ 放行：', '✅ Allowed: ') : l('🛡️ 已阻断：', '🛡️ Blocked: ')}
                 {egressRes.reason}
               </div>
             )}
@@ -1237,9 +1290,11 @@ export function PluginsAndSecurityView({
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-sm font-semibold text-white flex items-center gap-2">
-                Layer 7 不可篡改 SHA-256 哈希链审计日志
+                {l('Layer 7 不可篡改 SHA-256 哈希链审计日志', 'Layer 7 Tamper-Evident SHA-256 Hash-Chain Audit Log')}
                 <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                  {auditScope === 'sandbox' ? '仅本人 / 本沙箱记录' : '全实例审计视图'}
+                  {auditScope === 'sandbox'
+                    ? l('仅本人 / 本沙箱记录', 'Current User / Sandbox Only')
+                    : l('全实例审计视图', 'Instance-Wide Audit View')}
                 </span>
               </div>
               <span
@@ -1251,11 +1306,12 @@ export function PluginsAndSecurityView({
               >
                 {chainValid.valid ? (
                   <>
-                    <CheckCircle2 className="w-3.5 h-3.5" /> 哈希链完整性校验通过
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {l('哈希链完整性校验通过', 'Hash Chain Integrity Verified')}
                   </>
                 ) : (
                   <>
-                    <AlertTriangle className="w-3.5 h-3.5" /> 检测到篡改：{chainValid.reason}
+                    <AlertTriangle className="w-3.5 h-3.5" /> {l('检测到篡改：', 'Tampering Detected: ')}
+                    {chainValid.reason}
                   </>
                 )}
               </span>

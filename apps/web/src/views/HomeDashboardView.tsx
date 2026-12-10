@@ -138,7 +138,7 @@ export function HomeDashboardView({
   onNavigate: (route: string) => void;
   onOpenSearch: () => void;
 }) {
-  const { locale, l, localizeNavLabel } = useI18n();
+  const { locale, l, localizeNavLabel, localizeText } = useI18n();
   const [tasks, setTasks] = useState<TaskLite[]>([]);
   const [approvals, setApprovals] = useState<ApprovalLite[]>([]);
   const [docs, setDocs] = useState<DocLite[]>([]);
@@ -541,14 +541,16 @@ export function HomeDashboardView({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-white truncate">{ch.name}</span>
+                        <span className="text-xs font-semibold text-white truncate">
+                          {localizeText(ch.name)}
+                        </span>
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 shrink-0">
                           {ch.type === 'direct' ? l('单聊', 'DM') : l('群聊', 'Group')}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400 truncate mt-0.5">
                         {ch.lastMessage
-                          ? `${ch.lastMessage.senderName}: ${ch.lastMessage.preview}`
+                          ? `${localizeText(ch.lastMessage.senderName)}: ${localizeText(ch.lastMessage.preview)}`
                           : l('暂无消息', 'No messages yet')}
                       </div>
                     </div>
@@ -577,10 +579,12 @@ export function HomeDashboardView({
                     className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800/80 text-left transition cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-white truncate">{t.title}</div>
+                      <div className="text-xs font-medium text-white truncate">
+                        {localizeText(t.title)}
+                      </div>
                       <div className="text-[11px] text-slate-400">
                         {(t.priority || 'normal').toUpperCase()} · {t.status}
-                        {t.assigneeName ? ` · ${t.assigneeName}` : ''}
+                        {t.assigneeName ? ` · ${localizeText(t.assigneeName)}` : ''}
                       </div>
                     </div>
                     <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -698,9 +702,11 @@ export function HomeDashboardView({
                           <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="text-xs font-medium text-white truncate">{d.title}</div>
+                          <div className="text-xs font-medium text-white truncate">
+                            {localizeText(d.title)}
+                          </div>
                           <div className="text-[10px] text-slate-400">
-                            v{d.version} · {d.updatedByName}
+                            v{d.version} · {localizeText(d.updatedByName)}
                           </div>
                         </div>
                       </div>

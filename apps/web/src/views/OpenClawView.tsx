@@ -69,7 +69,7 @@ export function OpenClawView({
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [bots, setBots] = useState<OpenClawBotItem[]>([]);
   const [events, setEvents] = useState<OpenClawEventItem[]>([]);
   const [groups, setGroups] = useState<GroupChannelLite[]>([]);
@@ -416,7 +416,7 @@ export function OpenClawView({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="如：OpenClaw 研发助手"
+                  placeholder={l('如：OpenClaw 研发助手', 'e.g. OpenClaw Dev Assistant')}
                   className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
                 />
               </div>
@@ -525,7 +525,7 @@ export function OpenClawView({
                           }
                           className="accent-indigo-500"
                         />
-                        <span>{g.name}</span>
+                        <span>{localizeText(g.name)}</span>
                       </label>
                     );
                   })}
@@ -658,7 +658,7 @@ export function OpenClawView({
                             key={g.id}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-[11px] text-indigo-300"
                           >
-                            <span># {g.name}</span>
+                            <span># {localizeText(g.name)}</span>
                             <button
                               type="button"
                               onClick={() => void handleLeaveGroup(bot.id, g.id)}
@@ -688,7 +688,7 @@ export function OpenClawView({
                             <option value="">{l('选择要加入的群聊...', 'Select group to join...')}</option>
                             {availableGroups.map((g) => (
                               <option key={g.id} value={g.id}>
-                                {g.name}
+                                {localizeText(g.name)}
                               </option>
                             ))}
                           </select>
@@ -707,7 +707,7 @@ export function OpenClawView({
                     {snippetOpen && (
                       <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-2 text-[11px]">
                         <div className="flex items-center justify-between text-slate-300 font-medium">
-                          <span>OpenClaw Channel 接入信息</span>
+                          <span>{l('OpenClaw Channel 接入信息', 'OpenClaw Channel Connection Info')}</span>
                           <button
                             type="button"
                             onClick={() =>

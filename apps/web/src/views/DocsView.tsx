@@ -161,7 +161,7 @@ export function DocsView({
   lastRealtimeEvent?: { topic: string; payload: unknown; seq: number } | null;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, locale, isEn, localizeText } = useI18n();
   const [spaces, setSpaces] = useState<DocSpace[]>(
     () =>
       readHotCache<{ spaces: DocSpace[]; docs: DocRecord[] }>('docs:workspace', currentUserId)
@@ -284,7 +284,7 @@ export function DocsView({
       setDirty(false);
       setChangeSummary('');
     }
-    setCommentAnchor(d.docType === 'pdf' ? '第 1 页' : '');
+    setCommentAnchor(d.docType === 'pdf' ? l('第 1 页', 'Page 1') : '');
     setMobileShowTree(false);
   };
 
@@ -406,8 +406,8 @@ export function DocsView({
       data.docId === activeDoc.id &&
       data.senderId !== currentUserId
     ) {
-      const senderName = String(data.senderName ?? '协作者');
-      setLiveSyncNotice(`🟢 ${senderName} 正在实时协同编辑`);
+      const senderName = String(data.senderName ?? l('协作者', 'Collaborator'));
+      setLiveSyncNotice(l(`🟢 ${senderName} 正在实时协同编辑`, `🟢 ${senderName} is editing live`));
       window.setTimeout(() => setLiveSyncNotice(''), 3500);
 
       if (data.patchType === 'richtext') {
@@ -475,7 +475,7 @@ export function DocsView({
       const payload: Record<string, unknown> = {
         docId: activeDoc.id,
         title: editTitle.trim(),
-        changeSummary: changeSummary.trim() || '在线协同编辑保存',
+        changeSummary: changeSummary.trim() || l('在线协同编辑保存', 'Saved online edit'),
       };
       if (activeDoc.docType === 'sheet') {
         payload.contentJson = editWorkbook;
@@ -507,7 +507,12 @@ export function DocsView({
       setDirty(false);
       setChangeSummary('');
       await loadWorkspace();
-      onToast(`已保存至 v${res.result.doc.version}（历史快照已归档）`);
+      onToast(
+        l(
+          `已保存至 v${res.result.doc.version}（历史快照已归档）`,
+          `Saved v${res.result.doc.version} (revision archived)`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -539,7 +544,12 @@ export function DocsView({
       setShowNewMenu(false);
       await loadWorkspace();
       await loadDocDetail(res.result.doc.id);
-      onToast(`已创建${newDocType === 'sheet' ? '在线表格' : '协同文档'}「${res.result.doc.title}」`);
+      const createdTitle = localizeText(res.result.doc.title);
+      onToast(
+        newDocType === 'sheet'
+          ? l(`已创建在线表格「${createdTitle}」`, `Created spreadsheet "${createdTitle}"`)
+          : l(`已创建协同文档「${createdTitle}」`, `Created document "${createdTitle}"`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -573,7 +583,14 @@ export function DocsView({
       setShowNewMenu(false);
       await loadWorkspace();
       await loadDocDetail(res.result.doc.id);
-      onToast(`已导入「${file.name}」${parentDoc ? `到「${parentDoc.title}」下` : ''}！`);
+      onToast(
+        parentDoc
+          ? l(
+              `已导入「${file.name}」到「${localizeText(parentDoc.title)}」下！`,
+              `Imported "${file.name}" under "${localizeText(parentDoc.title)}"!`
+            )
+          : l(`已导入「${file.name}」！`, `Imported "${file.name}"!`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -602,9 +619,10 @@ export function DocsView({
         await loadDocDetail(docId);
       }
       const targetTitle = nextParentId ? docs.find((d) => d.id === nextParentId)?.title : null;
+      const localizedTarget = targetTitle ? localizeText(targetTitle) : null;
       onToast(
-        targetTitle
-          ? l(`已移动为「${targetTitle}」的子文档`, `Moved under "${targetTitle}"`)
+        localizedTarget
+          ? l(`已移动为「${localizedTarget}」的子文档`, `Moved under "${localizedTarget}"`)
           : l('已移至顶层目录', 'Moved to root level')
       );
     } catch (err) {
@@ -643,7 +661,7 @@ export function DocsView({
         dataBase64: string;
       }>('official.docs', 'export_file', { docId: activeDoc.id, format });
       downloadBase64File(res.result.filename, res.result.mimeType, res.result.dataBase64);
-      onToast(`已导出标准文件：${res.result.filename}`);
+      onToast(l(`已导出标准文件：${res.result.filename}`, `Exported file: ${res.result.filename}`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -654,10 +672,11 @@ export function DocsView({
     setShowExportMenu(false);
     const win = window.open('', '_blank', 'width=900,height=720');
     if (!win) {
-      onToast('请允许浏览器弹出打印窗口以导出 PDF', 'error');
+      onToast(l('请允许浏览器弹出打印窗口以导出 PDF', 'Please allow pop-ups to print/export PDF'), 'error');
       return;
     }
-    win.document.write(`<!doctype html><html><head><meta charset="utf-8" /><title>${activeDoc.title}</title>
+    const printTitle = dirty ? editTitle : localizeText(activeDoc.title);
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8" /><title>${printTitle}</title>
       <style>
         body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; padding: 36px 48px; line-height: 1.7; max-width: 820px; margin: 0 auto; }
         h1 { font-size: 24px; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; }
@@ -667,7 +686,7 @@ export function DocsView({
         th { background: #f1f5f9; }
         blockquote { border-left: 3px solid #6366f1; background: #f8fafc; padding: 8px 14px; margin: 12px 0; }
         pre { background: #f1f5f9; padding: 12px; border-radius: 6px; overflow: auto; }
-      </style></head><body><h1>${editTitle}</h1>${editHtml}</body></html>`);
+      </style></head><body><h1>${printTitle}</h1>${editHtml}</body></html>`);
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 250);
@@ -684,7 +703,9 @@ export function DocsView({
       setShowNewSpace(false);
       setActiveSpaceId(res.result.space.id);
       await loadWorkspace(res.result.space.id);
-      onToast(`已创建知识库空间「${res.result.space.name}」`);
+      onToast(
+        l(`已创建知识库空间「${res.result.space.name}」`, `Created space "${res.result.space.name}"`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -701,7 +722,7 @@ export function DocsView({
       });
       setComments((prev) => [...prev, res.result.comment]);
       setCommentText('');
-      onToast('已添加协作批注');
+      onToast(l('已添加协作批注', 'Comment added'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -722,7 +743,15 @@ export function DocsView({
 
   const handleRestore = async (rev: DocRevision) => {
     if (!activeDoc) return;
-    if (!window.confirm(`确认回滚恢复至 v${rev.version} 的内容？（会创建新版本，历史不会丢失）`)) return;
+    if (
+      !window.confirm(
+        l(
+          `确认回滚恢复至 v${rev.version} 的内容？（会创建新版本，历史不会丢失）`,
+          `Restore content from v${rev.version}? (A new revision will be created; history is preserved.)`
+        )
+      )
+    )
+      return;
     try {
       const res = await invokePluginAction<{ doc: DocRecord; revisions: DocRevision[] }>(
         'official.docs',
@@ -731,7 +760,12 @@ export function DocsView({
       );
       await loadDocDetail(res.result.doc.id);
       await loadWorkspace();
-      onToast(`已回滚至 v${rev.version}（新版本 v${res.result.doc.version}）`);
+      onToast(
+        l(
+          `已回滚至 v${rev.version}（新版本 v${res.result.doc.version}）`,
+          `Restored to v${rev.version} (new version v${res.result.doc.version})`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -739,14 +773,22 @@ export function DocsView({
 
   const handleDeleteDoc = async () => {
     if (!activeDoc) return;
-    if (!window.confirm(`确认永久删除「${activeDoc.title}」及其历史快照吗？`)) return;
+    if (
+      !window.confirm(
+        l(
+          `确认永久删除「${localizeText(activeDoc.title)}」及其历史快照吗？`,
+          `Permanently delete "${localizeText(activeDoc.title)}" and all its revision history?`
+        )
+      )
+    )
+      return;
     try {
       await invokePluginAction('official.docs', 'delete_doc', { docId: activeDoc.id });
       setActiveDoc(null);
       setRevisions([]);
       setComments([]);
       await loadWorkspace();
-      onToast('已删除文档');
+      onToast(l('已删除文档', 'Document deleted'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -799,8 +841,8 @@ export function DocsView({
   );
 
   const activeSpaceName = useMemo(
-    () => spaces.find((s) => s.id === activeDoc?.spaceId)?.name ?? '',
-    [spaces, activeDoc?.spaceId]
+    () => localizeText(spaces.find((s) => s.id === activeDoc?.spaceId)?.name ?? ''),
+    [spaces, activeDoc?.spaceId, localizeText]
   );
 
   const newDocParentObj = newDocParentId ? docsById.get(newDocParentId) : undefined;
@@ -825,7 +867,8 @@ export function DocsView({
       setNewDocParentId(null);
       await loadWorkspace(activeSpaceId, searchQuery);
       await loadDocDetail(res.result.doc.id);
-      onToast(l(`已从模板创建「${res.result.doc.title}」`, `Created "${res.result.doc.title}"`));
+      const tplDocTitle = localizeText(res.result.doc.title);
+      onToast(l(`已从模板创建「${tplDocTitle}」`, `Created "${tplDocTitle}"`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -835,10 +878,14 @@ export function DocsView({
     if (!activeDoc) return;
     setQuickActionBusy('task');
     try {
-      const title = `跟进文档：${editTitle || activeDoc.title}`;
+      const docDisplayTitle = dirty ? editTitle : localizeText(activeDoc.title);
+      const title = l(`跟进文档：${docDisplayTitle}`, `Follow up on doc: ${docDisplayTitle}`);
       await invokePluginAction('official.tasks', 'create_task', {
         title,
-        description: `由知识库文档「${editTitle || activeDoc.title}」一键派发。`,
+        description: l(
+          `由知识库文档「${docDisplayTitle}」一键派发。`,
+          `Created from Knowledge Base doc "${docDisplayTitle}".`
+        ),
         priority: 'p1',
         sourceUri: docUri || undefined,
       });
@@ -857,9 +904,13 @@ export function DocsView({
     try {
       const startAt = new Date(Date.now() + 3600_000).toISOString();
       const endAt = new Date(Date.now() + 7200_000).toISOString();
+      const docDisplayTitle = dirty ? editTitle : localizeText(activeDoc.title);
       await invokePluginAction('official.calendar', 'create_event', {
-        title: `文档评审：${editTitle || activeDoc.title}`,
-        description: `围绕知识库文档「${editTitle || activeDoc.title}」进行评审讨论。`,
+        title: l(`文档评审：${docDisplayTitle}`, `Doc Review: ${docDisplayTitle}`),
+        description: l(
+          `围绕知识库文档「${docDisplayTitle}」进行评审讨论。`,
+          `Review and discussion for Knowledge Base doc "${docDisplayTitle}".`
+        ),
         startAt,
         endAt,
         sourceUri: docUri || undefined,
@@ -934,14 +985,14 @@ export function DocsView({
               required
               value={newSpaceName}
               onChange={(e) => setNewSpaceName(e.target.value)}
-              placeholder="输入知识库空间名称..."
+              placeholder={l('输入知识库空间名称...', 'Enter space name...')}
               className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
             />
             <button
               type="submit"
               className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
             >
-              创建知识空间
+              {l('创建知识空间', 'Create Space')}
             </button>
           </form>
         )}
@@ -954,7 +1005,10 @@ export function DocsView({
                 <span className="inline-flex items-center gap-1 text-indigo-300 font-medium truncate">
                   <CornerDownRight className="w-3 h-3 shrink-0" />
                   <span className="truncate">
-                    {l(`在「${newDocParentObj.title}」下新建子文档`, `Child of "${newDocParentObj.title}"`)}
+                    {l(
+                      `在「${localizeText(newDocParentObj.title)}」下新建子文档`,
+                      `Child of "${localizeText(newDocParentObj.title)}"`
+                    )}
                   </span>
                 </span>
               ) : (
@@ -1049,8 +1103,12 @@ export function DocsView({
                         onClick={() => void handleCreateFromTemplate(tpl.id)}
                         className="text-left px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-indigo-600/20 border border-slate-800 hover:border-indigo-500/40 transition cursor-pointer"
                       >
-                        <div className="text-[11px] font-semibold text-white">{tpl.name}</div>
-                        <div className="text-[10px] text-slate-400 truncate">{tpl.description}</div>
+                        <div className="text-[11px] font-semibold text-white">
+                          {isEn && tpl.nameEn ? tpl.nameEn : tpl.name}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {localizeText(tpl.description)}
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -1070,7 +1128,7 @@ export function DocsView({
                 setSearchQuery(e.target.value);
                 void loadWorkspace(activeSpaceId, e.target.value);
               }}
-              placeholder="搜文档、Excel 表格、PDF..."
+              placeholder={l('搜文档、Excel 表格、PDF...', 'Search docs, sheets, PDFs...')}
               className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
             />
           </div>
@@ -1086,7 +1144,7 @@ export function DocsView({
                   : 'bg-slate-800/80 text-slate-400 hover:text-white'
               }`}
             >
-              全部
+              {l('全部', 'All')}
             </button>
             {spaces.map((sp) => (
               <button
@@ -1101,7 +1159,7 @@ export function DocsView({
                     : 'bg-slate-800/80 text-slate-400 hover:text-white'
                 }`}
               >
-                {sp.name}
+                {localizeText(sp.name)}
               </button>
             ))}
           </div>
@@ -1204,7 +1262,7 @@ export function DocsView({
                   <DocTypeIcon type={doc.docType} />
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                      <span className="truncate">{doc.title}</span>
+                      <span className="truncate">{localizeText(doc.title)}</span>
                       {childCount > 0 && (
                         <span className="px-1 py-0.2 rounded bg-slate-800 text-[9px] font-mono text-slate-400 shrink-0">
                           {childCount}
@@ -1212,7 +1270,7 @@ export function DocsView({
                       )}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono truncate">
-                      v{doc.version} · {doc.updatedByName}
+                      v{doc.version} · {localizeText(doc.updatedByName)}
                     </div>
                   </div>
                 </button>
@@ -1220,7 +1278,10 @@ export function DocsView({
                 <button
                   type="button"
                   onClick={() => openCreateChildMenu(doc.id)}
-                  title={l(`在「${doc.title}」下新建子文档`, `New child doc under "${doc.title}"`)}
+                  title={l(
+                    `在「${localizeText(doc.title)}」下新建子文档`,
+                    `New child doc under "${localizeText(doc.title)}"`
+                  )}
                   className={`p-1 rounded hover:bg-indigo-600/25 text-slate-400 hover:text-indigo-300 cursor-pointer shrink-0 transition ${
                     isSelected ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
                   }`}
@@ -1248,7 +1309,10 @@ export function DocsView({
             <BookOpen className="w-10 h-10 text-slate-700" />
             <div className="text-sm text-slate-300 font-medium">{l('NebulaLoom 多格式协同知识库', 'NebulaLoom Collaborative Knowledge Base')}</div>
             <div className="text-xs text-slate-500">
-              选择左侧文档/表格，或点击左上角「新建」「导入」在线编辑 Word、Excel、PDF 与 Markdown
+              {l(
+                '选择左侧文档/表格，或点击左上角「新建」「导入」在线编辑 Word、Excel、PDF 与 Markdown',
+                'Select a document or sheet on the left, or click New / Import to edit Word, Excel, PDF, and Markdown online.'
+              )}
             </div>
           </div>
         ) : (
@@ -1298,7 +1362,7 @@ export function DocsView({
                       {idx > 0 && <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />}
                       {isLast ? (
                         <span className="text-slate-200 font-medium truncate max-w-[180px]">
-                          {crumb.title}
+                          {localizeText(crumb.title)}
                         </span>
                       ) : (
                         <button
@@ -1306,7 +1370,7 @@ export function DocsView({
                           onClick={() => void loadDocDetail(crumb.id)}
                           className="text-slate-400 hover:text-indigo-300 truncate max-w-[140px] cursor-pointer"
                         >
-                          {crumb.title}
+                          {localizeText(crumb.title)}
                         </button>
                       )}
                     </div>
@@ -1353,7 +1417,7 @@ export function DocsView({
               <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-full overflow-hidden">
                 <DocTypeIcon type={activeDoc.docType} />
                 <input
-                  value={editTitle}
+                  value={dirty ? editTitle : localizeText(editTitle)}
                   readOnly={activeDoc.canEdit === false}
                   onChange={(e) => {
                     if (activeDoc.canEdit === false) return;
@@ -1375,12 +1439,19 @@ export function DocsView({
                 {collaborators.length > 0 && (
                   <div
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-300 shrink-0"
-                    title={`${collaborators.length} 人协同：${collaborators.map((c) => `${c.displayName} (${c.mode})`).join('、')}`}
+                    title={l(
+                      `${collaborators.length} 人协同：${collaborators
+                        .map((c) => `${localizeText(c.displayName)} (${c.mode})`)
+                        .join('、')}`,
+                      `${collaborators.length} collaborating: ${collaborators
+                        .map((c) => `${localizeText(c.displayName)} (${c.mode})`)
+                        .join(', ')}`
+                    )}
                   >
                     <Users className="w-3 h-3 shrink-0" />
                     <span>{collaborators.length}</span>
                     <span className="hidden 2xl:inline text-emerald-200 font-medium truncate max-w-[110px]">
-                      · {collaborators.map((c) => c.displayName).join(', ')}
+                      · {collaborators.map((c) => localizeText(c.displayName)).join(', ')}
                     </span>
                   </div>
                 )}
@@ -1427,19 +1498,22 @@ export function DocsView({
                             onClick={() => void handleExport('docx')}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                           >
-                            <FileText className="w-3.5 h-3.5 text-indigo-400" /> 导出 Word (.docx)
+                            <FileText className="w-3.5 h-3.5 text-indigo-400" />{' '}
+                            {l('导出 Word (.docx)', 'Export Word (.docx)')}
                           </button>
                           <button
                             onClick={handlePrintPdf}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                           >
-                            <Printer className="w-3.5 h-3.5 text-rose-400" /> 打印 / 另存 PDF
+                            <Printer className="w-3.5 h-3.5 text-rose-400" />{' '}
+                            {l('打印 / 另存 PDF', 'Print / Save PDF')}
                           </button>
                           <button
                             onClick={() => void handleExport('md')}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                           >
-                            <Download className="w-3.5 h-3.5 text-slate-400" /> 导出 Markdown (.md)
+                            <Download className="w-3.5 h-3.5 text-slate-400" />{' '}
+                            {l('导出 Markdown (.md)', 'Export Markdown (.md)')}
                           </button>
                         </>
                       )}
@@ -1449,13 +1523,15 @@ export function DocsView({
                             onClick={() => void handleExport('xlsx')}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                           >
-                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" /> 导出 Excel (.xlsx)
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />{' '}
+                            {l('导出 Excel (.xlsx)', 'Export Excel (.xlsx)')}
                           </button>
                           <button
                             onClick={() => void handleExport('csv')}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                           >
-                            <Download className="w-3.5 h-3.5 text-slate-400" /> 导出 CSV (.csv)
+                            <Download className="w-3.5 h-3.5 text-slate-400" />{' '}
+                            {l('导出 CSV (.csv)', 'Export CSV (.csv)')}
                           </button>
                         </>
                       )}
@@ -1464,7 +1540,8 @@ export function DocsView({
                           onClick={() => void handleExport('pdf_source')}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
                         >
-                          <FileType2 className="w-3.5 h-3.5 text-rose-400" /> 下载原 PDF 文件
+                          <FileType2 className="w-3.5 h-3.5 text-rose-400" />{' '}
+                          {l('下载原 PDF 文件', 'Download Original PDF')}
                         </button>
                       )}
                     </div>
@@ -1588,7 +1665,7 @@ export function DocsView({
                         className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-200 transition cursor-pointer max-w-[240px]"
                       >
                         <DocTypeIcon type={child.docType} />
-                        <span className="truncate font-medium">{child.title}</span>
+                        <span className="truncate font-medium">{localizeText(child.title)}</span>
                         {grandCount > 0 && (
                           <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] font-mono text-slate-400 shrink-0">
                             +{grandCount}
@@ -1620,17 +1697,19 @@ export function DocsView({
                           <span>
                             {l('创建者：', 'Created by ')}
                             <strong className="text-slate-200 font-medium">
-                              {docCreator?.name ?? activeDoc.updatedByName}
+                              {localizeText(docCreator?.name ?? activeDoc.updatedByName)}
                             </strong>{' '}
                             <span className="text-slate-500">
-                              ({formatDocTimestamp(docCreator?.createdAt ?? activeDoc.createdAt, 'zh-CN')})
+                              ({formatDocTimestamp(docCreator?.createdAt ?? activeDoc.createdAt, locale)})
                             </span>
                           </span>
                           <span>
                             {l('最后更新：', 'Updated by ')}
-                            <strong className="text-slate-200 font-medium">{activeDoc.updatedByName}</strong>{' '}
+                            <strong className="text-slate-200 font-medium">
+                              {localizeText(activeDoc.updatedByName)}
+                            </strong>{' '}
                             <span className="text-slate-500">
-                              ({formatDocTimestamp(activeDoc.updatedAt, 'zh-CN')})
+                              ({formatDocTimestamp(activeDoc.updatedAt, locale)})
                             </span>
                           </span>
                         </div>
@@ -1651,12 +1730,12 @@ export function DocsView({
                           {docContributors.map((c) => (
                             <span
                               key={c.authorId}
-                              title={`${c.authorName} · ${l(`共修改 ${c.editCount} 次`, `${c.editCount} edit(s)`)} · ${formatDocTimestamp(c.lastEditedAt, 'zh-CN')}`}
+                              title={`${localizeText(c.authorName)} · ${l(`共修改 ${c.editCount} 次`, `${c.editCount} edit(s)`)} · ${formatDocTimestamp(c.lastEditedAt, locale)}`}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-800 text-slate-300"
                             >
-                              <span>{c.authorName}</span>
+                              <span>{localizeText(c.authorName)}</span>
                               <span className="text-[10px] font-mono text-slate-500">
-                                {c.editCount}次
+                                {l(`${c.editCount}次`, `${c.editCount} edits`)}
                               </span>
                             </span>
                           ))}
@@ -1677,7 +1756,7 @@ export function DocsView({
               {activeDoc.docType === 'sheet' && (
                 <SpreadsheetEditor
                   docId={activeDoc.id}
-                  docTitle={editTitle}
+                  docTitle={dirty ? editTitle : localizeText(activeDoc.title)}
                   workbook={editWorkbook}
                   remoteVersionTick={remoteVersionTick}
                   onChange={(nextWb) => {
@@ -1699,14 +1778,15 @@ export function DocsView({
                 <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-slate-950">
                   <div className="px-3 md:px-4 py-2 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-slate-300 truncate min-w-0 flex-1">
-                      📕 原生 PDF 协同阅览：{activeDoc.sourceFilename ?? activeDoc.title}
+                      {l('📕 原生 PDF 协同阅览：', '📕 PDF Viewer: ')}
+                      {activeDoc.sourceFilename ?? localizeText(activeDoc.title)}
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         onClick={() => setRightDrawer('comments')}
                         className="px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 cursor-pointer"
                       >
-                        添加页码批注
+                        {l('添加页码批注', 'Add Page Note')}
                       </button>
                       {activeDoc.previewUrl && (
                         <a
@@ -1715,20 +1795,23 @@ export function DocsView({
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200"
                         >
-                          <ExternalLink className="w-3 h-3" /> 新标签全屏
+                          <ExternalLink className="w-3 h-3" /> {l('新标签全屏', 'Open Fullscreen')}
                         </a>
                       )}
                     </div>
                   </div>
                   {activeDoc.previewUrl ? (
                     <iframe
-                      title={activeDoc.title}
+                      title={localizeText(activeDoc.title)}
                       src={activeDoc.previewUrl}
                       className="flex-1 w-full bg-slate-900 border-0"
                     />
                   ) : (
                     <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
-                      PDF 签名预览地址生成失败，请检查对象存储状态
+                      {l(
+                        'PDF 签名预览地址生成失败，请检查对象存储状态',
+                        'Failed to generate signed PDF preview URL. Check object storage status.'
+                      )}
                     </div>
                   )}
                 </div>
@@ -1739,7 +1822,8 @@ export function DocsView({
                 <aside className="absolute inset-y-0 right-0 z-20 w-72 max-w-[85vw] shadow-2xl xl:static xl:shadow-none xl:w-80 border-l border-slate-800 bg-slate-900/95 xl:bg-slate-900/75 backdrop-blur flex flex-col shrink-0">
                   <div className="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 truncate">
-                      <MessageSquare className="w-3.5 h-3.5 text-indigo-400 shrink-0" /> 协作评论与批注 ({comments.length})
+                      <MessageSquare className="w-3.5 h-3.5 text-indigo-400 shrink-0" />{' '}
+                      {l(`协作评论与批注 (${comments.length})`, `Comments & Annotations (${comments.length})`)}
                     </span>
                     <button
                       type="button"
@@ -1752,7 +1836,10 @@ export function DocsView({
                   <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
                     {comments.length === 0 && (
                       <div className="text-center py-8 text-xs text-slate-500">
-                        暂无批注。支持锚定 PDF 页码、Excel 单元格或段落内容实时讨论。
+                        {l(
+                          '暂无批注。支持锚定 PDF 页码、Excel 单元格或段落内容实时讨论。',
+                          'No comments yet. Anchor notes to PDF pages, Excel cells, or document sections.'
+                        )}
                       </div>
                     )}
                     {comments.map((c) => (
@@ -1765,7 +1852,7 @@ export function DocsView({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-white">{c.authorName}</span>
+                          <span className="font-semibold text-white">{localizeText(c.authorName)}</span>
                           {c.anchor && (
                             <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
                               {c.anchor}
@@ -1785,11 +1872,11 @@ export function DocsView({
                           >
                             {c.resolved ? (
                               <>
-                                <CheckCircle2 className="w-3 h-3" /> 已解决
+                                <CheckCircle2 className="w-3 h-3" /> {l('已解决', 'Resolved')}
                               </>
                             ) : (
                               <>
-                                <Check className="w-3 h-3" /> 标记已解决
+                                <Check className="w-3 h-3" /> {l('标记已解决', 'Resolve')}
                               </>
                             )}
                           </button>
@@ -1803,10 +1890,10 @@ export function DocsView({
                       onChange={(e) => setCommentAnchor(e.target.value)}
                       placeholder={
                         activeDoc.docType === 'pdf'
-                          ? '锚定位置（如：第 2 页）'
+                          ? l('锚定位置（如：第 2 页）', 'Anchor (e.g. Page 2)')
                           : activeDoc.docType === 'sheet'
-                            ? '锚定单元格（如：Sheet1!E6）'
-                            : '锚定章节（可选）'
+                            ? l('锚定单元格（如：Sheet1!E6）', 'Anchor cell (e.g. Sheet1!E6)')
+                            : l('锚定章节（可选）', 'Anchor section (optional)')
                       }
                       className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-indigo-300"
                     />
@@ -1815,14 +1902,14 @@ export function DocsView({
                       required
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
-                      placeholder="输入协作批注或修订建议..."
+                      placeholder={l('输入协作批注或修订建议...', 'Add a comment or suggestion...')}
                       className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white resize-none"
                     />
                     <button
                       type="submit"
                       className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                     >
-                      发送协作批注
+                      {l('发送协作批注', 'Post Comment')}
                     </button>
                   </form>
                 </aside>
@@ -1882,7 +1969,7 @@ export function DocsView({
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="text-xs font-medium text-white truncate">
                               {lk.preview?.icon ? `${lk.preview.icon} ` : ''}
-                              {lk.preview?.title || lk.label || lk.toUri}
+                              {lk.preview?.title ? localizeText(lk.preview.title) : lk.label || lk.toUri}
                             </span>
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
                               {lk.relation}
@@ -1890,7 +1977,7 @@ export function DocsView({
                           </div>
                           {lk.preview?.subtitle && (
                             <div className="text-[11px] text-slate-400 line-clamp-2">
-                              {lk.preview.subtitle}
+                              {localizeText(lk.preview.subtitle)}
                             </div>
                           )}
                           {lk.preview?.badge && (
@@ -1908,7 +1995,7 @@ export function DocsView({
                 <aside className="absolute inset-y-0 right-0 z-20 w-72 max-w-[85vw] shadow-2xl xl:static xl:shadow-none border-l border-slate-800 bg-slate-900/95 xl:bg-slate-900/75 backdrop-blur p-3.5 overflow-y-auto shrink-0 space-y-3">
                   <div className="text-xs font-semibold text-white flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-indigo-400" /> 历史版本快照
+                      <History className="w-3.5 h-3.5 text-indigo-400" /> {l('历史版本快照', 'Revision History')}
                     </span>
                     <button
                       type="button"
@@ -1931,14 +2018,19 @@ export function DocsView({
                           {new Date(rev.createdAt).toLocaleString()}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-200">{rev.changeSummary || '保存快照'}</div>
-                      <div className="text-[11px] text-slate-400">作者：{rev.authorName}</div>
+                      <div className="text-xs text-slate-200">
+                        {rev.changeSummary ? localizeText(rev.changeSummary) : l('保存快照', 'Saved snapshot')}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {l('作者：', 'Author: ')}
+                        {localizeText(rev.authorName)}
+                      </div>
                       {rev.version !== activeDoc.version && (
                         <button
                           onClick={() => void handleRestore(rev)}
                           className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[11px] text-slate-200 hover:text-white cursor-pointer"
                         >
-                          <RotateCcw className="w-3 h-3" /> 回滚到此版本
+                          <RotateCcw className="w-3 h-3" /> {l('回滚到此版本', 'Restore Version')}
                         </button>
                       )}
                     </div>
@@ -1954,12 +2046,12 @@ export function DocsView({
               dirty={dirty}
               createdAt={activeDoc.createdAt}
               updatedAt={activeDoc.updatedAt}
-              updatedByName={activeDoc.updatedByName}
+              updatedByName={localizeText(activeDoc.updatedByName)}
               spaceName={activeSpaceName}
               sourceFilename={activeDoc.sourceFilename}
               shareScope={activeDoc.shareScope}
-              creator={docCreator}
-              contributors={docContributors}
+              creator={docCreator ? { ...docCreator, name: localizeText(docCreator.name) } : null}
+              contributors={docContributors.map((c) => ({ ...c, authorName: localizeText(c.authorName) }))}
               stats={docStats}
               onOpenHistory={() => setRightDrawer((d) => (d === 'history' ? 'none' : 'history'))}
               onOpenShare={() => setShowShareModal(true)}
@@ -1973,7 +2065,7 @@ export function DocsView({
         <DocShareModal
           open={showShareModal}
           docId={activeDoc.id}
-          docTitle={editTitle || activeDoc.title}
+          docTitle={dirty ? editTitle : localizeText(activeDoc.title)}
           docVersion={activeDoc.version}
           currentUserId={currentUserId}
           onClose={() => setShowShareModal(false)}

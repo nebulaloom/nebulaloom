@@ -10,6 +10,8 @@
  * dedicated 128kbps stereo `music` audio track (bypassing mic AEC/NS/VAD).
  */
 
+import { tl } from '../i18n';
+
 export interface PcmAudioStreamHandle {
   stream: MediaStream;
   pushBase64Int16: (b64: string, sampleRate?: number, channels?: number) => void;
@@ -27,7 +29,7 @@ export function createPcmAudioStream(
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) {
-    throw new Error('当前环境不支持 Web Audio API');
+    throw new Error(tl('当前环境不支持 Web Audio API', 'Web Audio API is not supported in this browser'));
   }
 
   const audioCtx = new AudioCtx({ sampleRate });

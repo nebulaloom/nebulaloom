@@ -119,26 +119,34 @@ interface AutomationTemplate {
 
 const STEP_META: Record<
   StepKind,
-  { labelZh: string; labelEn: string; color: string; defaultConfig: () => Record<string, unknown> }
+  {
+    labelZh: string;
+    labelEn: string;
+    color: string;
+    defaultConfig: (l: (zh: string, en: string) => string) => Record<string, unknown>;
+  }
 > = {
   script: {
     labelZh: 'JS 沙箱脚本',
     labelEn: 'JS Script',
     color: 'border-amber-500/40 bg-amber-950/20 text-amber-300',
-    defaultConfig: () => ({
-      code: `function run({ trigger, prev, state, utils }) {\n  const n = Number(state.get('runs') || 0) + 1;\n  state.set('runs', n);\n  console.log('Custom business logic run #' + n);\n  return {\n    runNumber: n,\n    date: utils.formatDate(),\n    summary: '已处理输入数据：' + JSON.stringify(prev || trigger).slice(0, 180),\n  };\n}`,
+    defaultConfig: (l) => ({
+      code: l(
+        `function run({ trigger, prev, state, utils }) {\n  const n = Number(state.get('runs') || 0) + 1;\n  state.set('runs', n);\n  console.log('Custom business logic run #' + n);\n  return {\n    runNumber: n,\n    date: utils.formatDate(),\n    summary: '已处理输入数据：' + JSON.stringify(prev || trigger).slice(0, 180),\n  };\n}`,
+        `function run({ trigger, prev, state, utils }) {\n  const n = Number(state.get('runs') || 0) + 1;\n  state.set('runs', n);\n  console.log('Custom business logic run #' + n);\n  return {\n    runNumber: n,\n    date: utils.formatDate(),\n    summary: 'Processed input data: ' + JSON.stringify(prev || trigger).slice(0, 180),\n  };\n}`
+      ),
     }),
   },
   plugin_action: {
     labelZh: '跨插件动作',
     labelEn: 'Plugin Action',
     color: 'border-indigo-500/40 bg-indigo-950/25 text-indigo-300',
-    defaultConfig: () => ({
+    defaultConfig: (l) => ({
       preset: 'im.send_card',
       channelId: 'chn_general',
-      title: '自动化流执行播报',
+      title: l('自动化流执行播报', 'Automation Flow Digest'),
       summary: '{{prev.summary}}',
-      badge: '自动化',
+      badge: l('自动化', 'Automation'),
       tone: 'info',
     }),
   },
@@ -146,9 +154,15 @@ const STEP_META: Record<
     labelZh: 'AI 智能处理',
     labelEn: 'AI Process',
     color: 'border-violet-500/40 bg-violet-950/25 text-violet-300',
-    defaultConfig: () => ({
-      systemPrompt: '你是企业效率助手，请用简洁中文输出要点总结。',
-      prompt: '请总结以下数据并给出 3 条行动建议：\n{{prev}}',
+    defaultConfig: (l) => ({
+      systemPrompt: l(
+        '你是企业效率助手，请用简洁中文输出要点总结。',
+        'You are an enterprise productivity assistant. Output a concise summary of key takeaways in English.'
+      ),
+      prompt: l(
+        '请总结以下数据并给出 3 条行动建议：\n{{prev}}',
+        'Summarize the following data and provide 3 actionable recommendations:\n{{prev}}'
+      ),
       containsSensitiveData: false,
     }),
   },
@@ -176,9 +190,9 @@ const STEP_META: Record<
     labelZh: '人工审批门禁',
     labelEn: 'Approval Gate',
     color: 'border-rose-500/40 bg-rose-950/20 text-rose-300',
-    defaultConfig: () => ({
+    defaultConfig: (l) => ({
       channelId: 'chn_general',
-      title: '请确认是否继续执行自动化任务',
+      title: l('请确认是否继续执行自动化任务', 'Confirm to continue automation task'),
       summary: '{{prev.summary}}',
     }),
   },
@@ -192,6 +206,11 @@ const STEP_META: Record<
     }),
   },
 };
+
+const DEFAULT_AI_PROMPT_ZH =
+  '每天早上9点拉取团队未完成待办，用自定义脚本按优先级汇总并统计增量变化，再用AI提炼3条重点建议，发到全员群并归档到知识库。';
+const DEFAULT_AI_PROMPT_EN =
+  'Every morning at 9 AM, fetch open team tasks, aggregate by priority and compute deltas with a custom script, use AI to distill 3 key recommendations, post to the team lobby, and archive to the Knowledge Base.';
 
 function triggerLabel(t: TriggerType, l: (zh: string, en: string) => string): string {
   switch (t) {
@@ -232,7 +251,7 @@ export function AutomationView({
   realtimeTick: number;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, locale, localizeText } = useI18n();
   const canManage = Boolean(
     (bootstrap.principal?.permissions ?? []).includes('*') ||
       (bootstrap.principal?.permissions ?? []).includes('automation.flow.manage')
@@ -263,10 +282,16 @@ export function AutomationView({
   // Modals: Templates & AI Flow Generator
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState(
-    '每天早上9点拉取团队未完成待办，用自定义脚本按优先级汇总并统计增量变化，再用AI提炼3条重点建议，发到全员群并归档到知识库。'
-  );
+  const [aiPrompt, setAiPrompt] = useState(() => l(DEFAULT_AI_PROMPT_ZH, DEFAULT_AI_PROMPT_EN));
   const [aiGenerating, setAiGenerating] = useState(false);
+
+  useEffect(() => {
+    setAiPrompt((cur) =>
+      cur === DEFAULT_AI_PROMPT_ZH || cur === DEFAULT_AI_PROMPT_EN
+        ? l(DEFAULT_AI_PROMPT_ZH, DEFAULT_AI_PROMPT_EN)
+        : cur
+    );
+  }, [locale]);
 
   const serverOrigin =
     getActiveServerUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
@@ -354,13 +379,13 @@ export function AutomationView({
         name: l('新自定义业务处理流', 'New Automation Flow'),
         description: l('自定义数据处理脚本 + 跨插件自动化流', 'Custom data transform & workflow'),
         triggerType: 'manual',
-        triggerConfig: { samplePayload: { title: '示例业务记录', amount: 1200 } },
+        triggerConfig: { samplePayload: { title: l('示例业务记录', 'Sample Business Record'), amount: 1200 } },
         steps: [
           {
             id: 'transform_1',
             name: l('沙箱脚本：处理业务数据', 'JS Transform'),
             kind: 'script',
-            config: STEP_META.script.defaultConfig(),
+            config: STEP_META.script.defaultConfig(l),
           },
         ],
       });
@@ -687,7 +712,7 @@ export function AutomationView({
       id: `${kind}_${nextIdx}`,
       name: l(meta.labelZh, meta.labelEn),
       kind,
-      config: meta.defaultConfig(),
+      config: meta.defaultConfig(l),
     };
     setEditorFlow({ ...editorFlow, steps: [...editorFlow.steps, newStep] });
   };
@@ -1002,7 +1027,10 @@ export function AutomationView({
                       <input
                         disabled={!canManage}
                         value={editorFlow.triggerConfig.cronExpr ?? ''}
-                        placeholder="5 字段 UTC Cron，如 0 1 * * 1-5 (北京时间 09:00)"
+                        placeholder={l(
+                          '5 字段 UTC Cron，如 0 1 * * 1-5 (北京时间 09:00)',
+                          '5-field UTC Cron, e.g. 0 1 * * 1-5 (09:00 UTC+8)'
+                        )}
                         onChange={(e) =>
                           setEditorFlow({
                             ...editorFlow,
@@ -1041,7 +1069,10 @@ export function AutomationView({
                     <input
                       disabled={!canManage}
                       value={editorFlow.triggerConfig.eventPattern ?? ''}
-                      placeholder="领域事件通配符，例如 oa.approval.* / tasks.task.created / rtc.*.ended"
+                      placeholder={l(
+                        '领域事件通配符，例如 oa.approval.* / tasks.task.created / rtc.*.ended',
+                        'Domain event pattern, e.g. oa.approval.* / tasks.task.created / rtc.*.ended'
+                      )}
                       onChange={(e) =>
                         setEditorFlow({
                           ...editorFlow,
@@ -1233,7 +1264,7 @@ export function AutomationView({
                               >
                                 {testOut.ok ? (
                                   <div className="space-y-1">
-                                    <div className="font-semibold">✅ 沙箱输出：</div>
+                                    <div className="font-semibold">{l('✅ 沙箱输出：', '✅ Sandbox Output:')}</div>
                                     <pre className="whitespace-pre-wrap break-all">
                                       {JSON.stringify(testOut.output, null, 2)}
                                     </pre>
@@ -1259,13 +1290,27 @@ export function AutomationView({
                               onChange={(e) => updateStepConfig(idx, 'preset', e.target.value)}
                               className="w-full sm:w-72 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
                             >
-                              <option value="im.send_card">💬 IM：发送交互卡片到群聊</option>
-                              <option value="im.send_message">💬 IM：发送文本消息到群聊</option>
-                              <option value="docs.create_document">📄 知识库：自动创建 Markdown 文档</option>
-                              <option value="docs.search_documents">🔍 知识库：检索文档作为数据输入</option>
-                              <option value="tasks.list_tasks">📋 待办：拉取任务列表作为数据输入</option>
-                              <option value="tasks.create_task">✅ 待办：自动创建新任务</option>
-                              <option value="plugin.invoke">🧩 通用：调用任意已装插件 Action</option>
+                              <option value="im.send_card">
+                                {l('💬 IM：发送交互卡片到群聊', '💬 IM: Send Interactive Card to Channel')}
+                              </option>
+                              <option value="im.send_message">
+                                {l('💬 IM：发送文本消息到群聊', '💬 IM: Send Text Message to Channel')}
+                              </option>
+                              <option value="docs.create_document">
+                                {l('📄 知识库：自动创建 Markdown 文档', '📄 Docs: Create Markdown Document')}
+                              </option>
+                              <option value="docs.search_documents">
+                                {l('🔍 知识库：检索文档作为数据输入', '🔍 Docs: Search Documents as Input')}
+                              </option>
+                              <option value="tasks.list_tasks">
+                                {l('📋 待办：拉取任务列表作为数据输入', '📋 Tasks: Fetch Task List as Input')}
+                              </option>
+                              <option value="tasks.create_task">
+                                {l('✅ 待办：自动创建新任务', '✅ Tasks: Create New Task')}
+                              </option>
+                              <option value="plugin.invoke">
+                                {l('🧩 通用：调用任意已装插件 Action', '🧩 Generic: Invoke Any Plugin Action')}
+                              </option>
                             </select>
 
                             {(step.config.preset === 'im.send_card' ||
@@ -1277,12 +1322,14 @@ export function AutomationView({
                                   onChange={(e) => updateStepConfig(idx, 'channelId', e.target.value)}
                                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 >
-                                  <option value="chn_general">全员协同群 (chn_general)</option>
+                                  <option value="chn_general">
+                                    {l('全员协同群 (chn_general)', 'Team Lobby (chn_general)')}
+                                  </option>
                                   {channels
                                     .filter((c) => c.id !== 'chn_general')
                                     .map((c) => (
                                       <option key={c.id} value={c.id}>
-                                        {c.name}
+                                        {localizeText(c.name)}
                                       </option>
                                     ))}
                                 </select>
@@ -1290,7 +1337,10 @@ export function AutomationView({
                                   <input
                                     disabled={!canManage}
                                     value={String(step.config.title ?? '')}
-                                    placeholder="卡片标题（支持 {{steps.xxx.output.xxx}}）"
+                                    placeholder={l(
+                                      '卡片标题（支持 {{steps.xxx.output.xxx}}）',
+                                      'Card title (supports {{steps.xxx.output.xxx}})'
+                                    )}
                                     onChange={(e) => updateStepConfig(idx, 'title', e.target.value)}
                                     className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                   />
@@ -1303,7 +1353,10 @@ export function AutomationView({
                                       ? step.config.summary ?? ''
                                       : step.config.text ?? ''
                                   )}
-                                  placeholder="消息 / 卡片正文（支持 {{prev.summary}} 插值）"
+                                  placeholder={l(
+                                    '消息 / 卡片正文（支持 {{prev.summary}} 插值）',
+                                    'Message / card body (supports {{prev.summary}})'
+                                  )}
                                   onChange={(e) =>
                                     updateStepConfig(
                                       idx,
@@ -1321,7 +1374,10 @@ export function AutomationView({
                                 <input
                                   disabled={!canManage}
                                   value={String(step.config.title ?? '')}
-                                  placeholder="文档标题（支持 {{steps.xxx.output.date}}）"
+                                  placeholder={l(
+                                    '文档标题（支持 {{steps.xxx.output.date}}）',
+                                    'Document title (supports {{steps.xxx.output.date}})'
+                                  )}
                                   onChange={(e) => updateStepConfig(idx, 'title', e.target.value)}
                                   className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 />
@@ -1329,7 +1385,10 @@ export function AutomationView({
                                   rows={3}
                                   disabled={!canManage}
                                   value={String(step.config.contentMarkdown ?? '')}
-                                  placeholder="文档 Markdown 正文（支持 {{steps.xxx.output.markdown}}）"
+                                  placeholder={l(
+                                    '文档 Markdown 正文（支持 {{steps.xxx.output.markdown}}）',
+                                    'Document Markdown body (supports {{steps.xxx.output.markdown}})'
+                                  )}
                                   onChange={(e) =>
                                     updateStepConfig(idx, 'contentMarkdown', e.target.value)
                                   }
@@ -1343,7 +1402,7 @@ export function AutomationView({
                                 <input
                                   disabled={!canManage}
                                   value={String(step.config.title ?? '')}
-                                  placeholder="任务标题"
+                                  placeholder={l('任务标题', 'Task title')}
                                   onChange={(e) => updateStepConfig(idx, 'title', e.target.value)}
                                   className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 />
@@ -1353,16 +1412,19 @@ export function AutomationView({
                                   onChange={(e) => updateStepConfig(idx, 'priority', e.target.value)}
                                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 >
-                                  <option value="low">低优先级</option>
-                                  <option value="medium">中优先级</option>
-                                  <option value="high">高优先级</option>
-                                  <option value="urgent">紧急</option>
+                                  <option value="low">{l('低优先级', 'Low Priority')}</option>
+                                  <option value="medium">{l('中优先级', 'Medium Priority')}</option>
+                                  <option value="high">{l('高优先级', 'High Priority')}</option>
+                                  <option value="urgent">{l('紧急', 'Urgent')}</option>
                                 </select>
                                 <textarea
                                   rows={2}
                                   disabled={!canManage}
                                   value={String(step.config.description ?? '')}
-                                  placeholder="任务详情描述（支持模板插值）"
+                                  placeholder={l(
+                                    '任务详情描述（支持模板插值）',
+                                    'Task description (supports template interpolation)'
+                                  )}
                                   onChange={(e) =>
                                     updateStepConfig(idx, 'description', e.target.value)
                                   }
@@ -1379,10 +1441,10 @@ export function AutomationView({
                                   onChange={(e) => updateStepConfig(idx, 'status', e.target.value)}
                                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 >
-                                  <option value="">全部状态</option>
-                                  <option value="todo">待处理 (todo)</option>
-                                  <option value="in_progress">进行中 (in_progress)</option>
-                                  <option value="done">已完成 (done)</option>
+                                  <option value="">{l('全部状态', 'All Statuses')}</option>
+                                  <option value="todo">{l('待处理 (todo)', 'To Do (todo)')}</option>
+                                  <option value="in_progress">{l('进行中 (in_progress)', 'In Progress (in_progress)')}</option>
+                                  <option value="done">{l('已完成 (done)', 'Done (done)')}</option>
                                 </select>
                                 <input
                                   type="number"
@@ -1402,7 +1464,7 @@ export function AutomationView({
                               <input
                                 disabled={!canManage}
                                 value={String(step.config.query ?? '')}
-                                placeholder="检索关键词（支持 {{trigger.query}}）"
+                                placeholder={l('检索关键词（支持 {{trigger.query}}）', 'Search keywords (supports {{trigger.query}})')}
                                 onChange={(e) => updateStepConfig(idx, 'query', e.target.value)}
                                 className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                               />
@@ -1413,7 +1475,10 @@ export function AutomationView({
                                 <input
                                   disabled={!canManage}
                                   value={String(step.config.targetPluginId ?? '')}
-                                  placeholder="目标插件 ID（如 official.oa-approval 或自研插件 ID）"
+                                  placeholder={l(
+                                    '目标插件 ID（如 official.oa-approval 或自研插件 ID）',
+                                    'Target Plugin ID (e.g. official.oa-approval or custom plugin ID)'
+                                  )}
                                   onChange={(e) =>
                                     updateStepConfig(idx, 'targetPluginId', e.target.value)
                                   }
@@ -1422,7 +1487,7 @@ export function AutomationView({
                                 <input
                                   disabled={!canManage}
                                   value={String(step.config.targetAction ?? '')}
-                                  placeholder="目标 Action 名称（如 list_approvals）"
+                                  placeholder={l('目标 Action 名称（如 list_approvals）', 'Target Action name (e.g. list_approvals)')}
                                   onChange={(e) =>
                                     updateStepConfig(idx, 'targetAction', e.target.value)
                                   }
@@ -1439,7 +1504,7 @@ export function AutomationView({
                               <input
                                 disabled={!canManage}
                                 value={String(step.config.systemPrompt ?? '')}
-                                placeholder="系统角色提示词 (System Prompt)"
+                                placeholder={l('系统角色提示词 (System Prompt)', 'System Prompt')}
                                 onChange={(e) =>
                                   updateStepConfig(idx, 'systemPrompt', e.target.value)
                                 }
@@ -1451,7 +1516,7 @@ export function AutomationView({
                                 onChange={(e) => updateStepConfig(idx, 'modelId', e.target.value)}
                                 className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                               >
-                                <option value="">使用工作区默认模型</option>
+                                <option value="">{l('使用工作区默认模型', 'Use Workspace Default Model')}</option>
                                 {bootstrap.models.map((m) => (
                                   <option key={m.id} value={m.id}>
                                     {m.name} ({m.model})
@@ -1463,7 +1528,10 @@ export function AutomationView({
                               rows={3}
                               disabled={!canManage}
                               value={String(step.config.prompt ?? '')}
-                              placeholder="AI 提示词（可用 {{prev}} / {{steps.xxx.output.xxx}} 引用前置数据）"
+                              placeholder={l(
+                                'AI 提示词（可用 {{prev}} / {{steps.xxx.output.xxx}} 引用前置数据）',
+                                'AI Prompt (reference prior data via {{prev}} / {{steps.xxx.output.xxx}})'
+                              )}
                               onChange={(e) => updateStepConfig(idx, 'prompt', e.target.value)}
                               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             />
@@ -1488,7 +1556,7 @@ export function AutomationView({
                             <input
                               disabled={!canManage}
                               value={String(step.config.path ?? '')}
-                              placeholder="字段路径，如 steps.calc.output.isCritical"
+                              placeholder={l('字段路径，如 steps.calc.output.isCritical', 'Field path, e.g. steps.calc.output.isCritical')}
                               onChange={(e) => updateStepConfig(idx, 'path', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
@@ -1498,20 +1566,20 @@ export function AutomationView({
                               onChange={(e) => updateStepConfig(idx, 'operator', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             >
-                              <option value="eq">等于 (==)</option>
-                              <option value="neq">不等于 (!=)</option>
-                              <option value="gt">大于 (&gt;)</option>
-                              <option value="gte">大于等于 (&gt;=)</option>
-                              <option value="lt">小于 (&lt;)</option>
-                              <option value="lte">小于等于 (&lt;=)</option>
-                              <option value="contains">包含 (contains)</option>
-                              <option value="not_empty">非空 (not_empty)</option>
-                              <option value="exists">存在 (exists)</option>
+                              <option value="eq">{l('等于 (==)', 'Equals (==)')}</option>
+                              <option value="neq">{l('不等于 (!=)', 'Not Equals (!=)')}</option>
+                              <option value="gt">{l('大于 (>)', 'Greater Than (>)')}</option>
+                              <option value="gte">{l('大于等于 (>=)', 'Greater or Equal (>=)')}</option>
+                              <option value="lt">{l('小于 (<)', 'Less Than (<)')}</option>
+                              <option value="lte">{l('小于等于 (<=)', 'Less or Equal (<=)')}</option>
+                              <option value="contains">{l('包含 (contains)', 'Contains')}</option>
+                              <option value="not_empty">{l('非空 (not_empty)', 'Not Empty')}</option>
+                              <option value="exists">{l('存在 (exists)', 'Exists')}</option>
                             </select>
                             <input
                               disabled={!canManage}
                               value={String(step.config.value ?? '')}
-                              placeholder="期望值，如 true / 5000 / critical"
+                              placeholder={l('期望值，如 true / 5000 / critical', 'Expected value, e.g. true / 5000 / critical')}
                               onChange={(e) => updateStepConfig(idx, 'value', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
@@ -1535,7 +1603,10 @@ export function AutomationView({
                               <input
                                 disabled={!canManage}
                                 value={String(step.config.url ?? '')}
-                                placeholder="https://api.example.com/webhook（内置 Layer 2 SSRF 防火墙）"
+                                placeholder={l(
+                                  'https://api.example.com/webhook（内置 Layer 2 SSRF 防火墙）',
+                                  'https://api.example.com/webhook (Protected by Layer 2 SSRF Firewall)'
+                                )}
                                 onChange={(e) => updateStepConfig(idx, 'url', e.target.value)}
                                 className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                               />
@@ -1548,7 +1619,7 @@ export function AutomationView({
                                   ? step.config.body
                                   : JSON.stringify(step.config.body ?? '')
                               }
-                              placeholder='请求体 JSON 或模板，如 {{prev}}'
+                              placeholder={l('请求体 JSON 或模板，如 {{prev}}', 'Request body JSON or template, e.g. {{prev}}')}
                               onChange={(e) => updateStepConfig(idx, 'body', e.target.value)}
                               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
@@ -1563,19 +1634,21 @@ export function AutomationView({
                               onChange={(e) => updateStepConfig(idx, 'channelId', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             >
-                              <option value="chn_general">全员协同群 (chn_general)</option>
+                              <option value="chn_general">
+                                {l('全员协同群 (chn_general)', 'Team Lobby (chn_general)')}
+                              </option>
                               {channels
                                 .filter((c) => c.id !== 'chn_general')
                                 .map((c) => (
                                   <option key={c.id} value={c.id}>
-                                    {c.name}
+                                    {localizeText(c.name)}
                                   </option>
                                 ))}
                             </select>
                             <input
                               disabled={!canManage}
                               value={String(step.config.title ?? '')}
-                              placeholder="人工确认卡片标题"
+                              placeholder={l('人工确认卡片标题', 'Human approval card title')}
                               onChange={(e) => updateStepConfig(idx, 'title', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             />
@@ -1583,7 +1656,10 @@ export function AutomationView({
                               rows={2}
                               disabled={!canManage}
                               value={String(step.config.summary ?? '')}
-                              placeholder="确认摘要说明（支持 {{steps.xxx.output.xxx}}）"
+                              placeholder={l(
+                                '确认摘要说明（支持 {{steps.xxx.output.xxx}}）',
+                                'Approval summary (supports {{steps.xxx.output.xxx}})'
+                              )}
                               onChange={(e) => updateStepConfig(idx, 'summary', e.target.value)}
                               className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             />
@@ -1595,14 +1671,17 @@ export function AutomationView({
                             <input
                               disabled={!canManage}
                               value={String(step.config.eventType ?? '')}
-                              placeholder="自定义领域事件名，如 automation.order.ready"
+                              placeholder={l(
+                                '自定义领域事件名，如 automation.order.ready',
+                                'Custom domain event name, e.g. automation.order.ready'
+                              )}
                               onChange={(e) => updateStepConfig(idx, 'eventType', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
                             <input
                               disabled={!canManage}
                               value={String(step.config.data ?? '{{prev}}')}
-                              placeholder="事件载荷，如 {{prev}}"
+                              placeholder={l('事件载荷，如 {{prev}}', 'Event payload, e.g. {{prev}}')}
                               onChange={(e) => updateStepConfig(idx, 'data', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
@@ -1855,9 +1934,18 @@ export function AutomationView({
             />
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {[
-                '每天早 9 点统计高优待办并归档到知识库发群通知',
-                '接收外部 Webhook 订单告警，脚本过滤大额异常后建紧急待办',
-                '会议结束后自动在知识库生成结构化会议纪要草稿',
+                l(
+                  '每天早 9 点统计高优待办并归档到知识库发群通知',
+                  'Every day at 9 AM, summarize high-priority tasks, archive to Knowledge Base, and notify team chat'
+                ),
+                l(
+                  '接收外部 Webhook 订单告警，脚本过滤大额异常后建紧急待办',
+                  'Receive external Webhook order alerts, filter high-value anomalies via script, and create urgent tasks'
+                ),
+                l(
+                  '会议结束后自动在知识库生成结构化会议纪要草稿',
+                  'Automatically generate a structured meeting minutes draft in the Knowledge Base after meetings end'
+                ),
               ].map((sample) => (
                 <button
                   key={sample}

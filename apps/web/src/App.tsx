@@ -259,7 +259,7 @@ function normalizeBootstrapData(raw: BootstrapData | null): BootstrapData | null
 }
 
 function AuthenticatedWorkspaceApp() {
-  const { locale, toggleLocale, l, localizeNavLabel } = useI18n();
+  const { locale, toggleLocale, l, localizeNavLabel, localizeText } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const desktopUpdater = useDesktopUpdater();
   const macDesktop = isMacDesktop();
@@ -444,7 +444,12 @@ function AuthenticatedWorkspaceApp() {
       const rawData = await apiRequest<BootstrapData>('/api/bootstrap');
       const data = normalizeBootstrapData(rawData);
       if (!data) {
-        throw new Error('服务器返回了空的初始化配置，请检查服务器地址是否正确');
+        throw new Error(
+          l(
+            '服务器返回了空的初始化配置，请检查服务器地址是否正确',
+            'Server returned an empty bootstrap payload. Please check the server URL.'
+          )
+        );
       }
       if (data.principal?.workspaceId) {
         setActiveCacheWorkspaceId(data.principal.workspaceId);
@@ -883,7 +888,7 @@ function AuthenticatedWorkspaceApp() {
         requiresSetupAdmin={bootstrap.requiresSetupAdmin}
         publicSignupEnabled={Boolean(bootstrap.publicSignupEnabled)}
         guestQuickTryEnabled={Boolean(bootstrap.guestQuickTryEnabled)}
-        demoBanner={bootstrap.demoBanner ?? null}
+        demoBanner={bootstrap.demoBanner ? localizeText(bootstrap.demoBanner) : null}
         onAuthenticated={() => void loadBootstrap()}
         onSwitchServer={() => setServerGateOpen(true)}
       />
@@ -988,7 +993,7 @@ function AuthenticatedWorkspaceApp() {
                 >
                   <Building2 className="w-2.5 h-2.5 shrink-0" />
                   <span className="truncate">
-                    {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                    {bootstrap.activeWorkspace?.name ? localizeText(bootstrap.activeWorkspace.name) : l('默认团队', 'Default Team')}
                   </span>
                   <ChevronDown className="w-2.5 h-2.5 shrink-0" />
                 </button>
@@ -1112,7 +1117,7 @@ function AuthenticatedWorkspaceApp() {
                   <Building2 className="w-4 h-4 text-indigo-400 shrink-0" />
                   <span className="min-w-0">
                     <span className="block text-xs font-semibold text-white truncate">
-                      {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                      {bootstrap.activeWorkspace?.name ? localizeText(bootstrap.activeWorkspace.name) : l('默认团队', 'Default Team')}
                     </span>
                     <span className="block text-[10px] text-slate-400 truncate">
                       {l(
@@ -1654,7 +1659,7 @@ function AuthenticatedWorkspaceApp() {
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                       <span className="truncate">
-                        {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                        {bootstrap.activeWorkspace?.name ? localizeText(bootstrap.activeWorkspace.name) : l('默认团队', 'Default Team')}
                       </span>
                     </span>
                     <span className="text-[10px] text-indigo-400 shrink-0">
@@ -1754,7 +1759,7 @@ function AuthenticatedWorkspaceApp() {
               >
                 <Building2 className="w-3 h-3 text-indigo-400 shrink-0" />
                 <span className="truncate">
-                  {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                  {bootstrap.activeWorkspace?.name ? localizeText(bootstrap.activeWorkspace.name) : l('默认团队', 'Default Team')}
                 </span>
                 <ChevronDown className="w-3 h-3 text-indigo-300/80 shrink-0" />
               </button>
@@ -1946,7 +1951,7 @@ function AuthenticatedWorkspaceApp() {
           <div className="px-3 sm:px-4 py-1.5 bg-indigo-950/60 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-100 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span className="truncate">{bootstrap.demoBanner}</span>
+              <span className="truncate">{localizeText(bootstrap.demoBanner)}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {bootstrap.publicLobby && !bootstrap.publicLobby.joined && (
@@ -1957,7 +1962,10 @@ function AuthenticatedWorkspaceApp() {
                       .then((res) => {
                         handleWorkspaceSwitched(
                           res.workspace.id,
-                          l(`已加入并切换至「${res.workspace.name}」`, `Joined "${res.workspace.name}"`)
+                          l(
+                            `已加入并切换至「${res.workspace.name}」`,
+                            `Joined "${localizeText(res.workspace.name)}"`
+                          )
                         );
                       })
                       .catch((err) => showToast(err instanceof Error ? err.message : String(err), 'error'));

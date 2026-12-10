@@ -23,7 +23,7 @@ export function OaView({
   realtimeTick: number;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [items, setItems] = useState<ApprovalItem[]>([]);
   const [type, setType] = useState('expense');
   const [title, setTitle] = useState('');
@@ -66,8 +66,11 @@ export function OaView({
       await load();
       onToast(
         res.result.cardSentToChannel
-          ? '审批单已创建，并已自动向全员协同群推送交互审批卡片！'
-          : '审批单已创建'
+          ? l(
+              '审批单已创建，并已自动向全员协同群推送交互审批卡片！',
+              'Approval created and interactive card sent to team chat!'
+            )
+          : l('审批单已创建', 'Approval created')
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
@@ -79,10 +82,17 @@ export function OaView({
       await invokePluginAction('official.oa-approval', 'decide_approval', {
         approvalId: id,
         decision,
-        comment: decision === 'approved' ? '审批中心确认同意' : '审批中心驳回',
+        comment:
+          decision === 'approved'
+            ? l('审批中心确认同意', 'Approved in Approval Center')
+            : l('审批中心驳回', 'Rejected in Approval Center'),
       });
       await load();
-      onToast(`审批单 ${id} 已${decision === 'approved' ? '同意' : '驳回'}（群聊卡片已实时同步更新）`);
+      onToast(
+        decision === 'approved'
+          ? l(`审批单 ${id} 已同意（群聊卡片已实时同步更新）`, `Approval ${id} approved (chat card synced)`)
+          : l(`审批单 ${id} 已驳回（群聊卡片已实时同步更新）`, `Approval ${id} rejected (chat card synced)`)
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -136,14 +146,14 @@ export function OaView({
           <input
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="填写申请事由..."
+            placeholder={l('填写申请事由...', 'Enter reason or notes...')}
             className="flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
           />
           <button
             type="submit"
             className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap"
           >
-            提交并推送群卡片
+            {l('提交并推送群卡片', 'Submit & Send Card')}
           </button>
         </div>
       </form>
@@ -151,7 +161,10 @@ export function OaView({
       <div className="space-y-3">
         {items.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
-            暂无审批单，试试在上方发起一条，或让内置 AI Harness 帮你发起审批。
+            {l(
+              '暂无审批单，试试在上方发起一条，或让内置 AI Harness 帮你发起审批。',
+              'No approvals yet. Create one above or ask the built-in AI Harness to submit one.'
+            )}
           </div>
         )}
         {items.map((item) => (
@@ -161,7 +174,7 @@ export function OaView({
           >
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-semibold text-white">{item.title}</span>
+                <span className="text-sm font-semibold text-white">{localizeText(item.title)}</span>
                 <span className="text-[11px] font-mono text-slate-400">{item.id}</span>
                 {item.amount > 0 && (
                   <span className="text-xs font-semibold text-amber-300">
@@ -170,11 +183,17 @@ export function OaView({
                 )}
               </div>
               <div className="text-xs text-slate-400">
-                申请人：{item.applicantName} · 事由：{item.reason || '无'}
+                {l('申请人：', 'Applicant: ')}
+                {localizeText(item.applicantName)} · {l('事由：', 'Reason: ')}
+                {item.reason || l('无', 'None')}
               </div>
               {item.decidedBy && (
                 <div className="text-xs text-slate-500">
-                  处理人：{item.decidedBy}（{item.decisionComment || '已处理'}）
+                  {l('处理人：', 'Reviewed by: ')}
+                  {localizeText(item.decidedBy)}
+                  {l('（', ' (')}
+                  {item.decisionComment || l('已处理', 'Processed')}
+                  {l('）', ')')}
                 </div>
               )}
             </div>
@@ -183,28 +202,28 @@ export function OaView({
               {item.status === 'pending' ? (
                 <>
                   <span className="inline-flex items-center gap-1 text-xs text-amber-300 mr-2">
-                    <Clock className="w-3.5 h-3.5" /> 待审批
+                    <Clock className="w-3.5 h-3.5" /> {l('待审批', 'Pending')}
                   </span>
                   <button
                     onClick={() => handleDecide(item.id, 'approved')}
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
                   >
-                    同意
+                    {l('同意', 'Approve')}
                   </button>
                   <button
                     onClick={() => handleDecide(item.id, 'rejected')}
                     className="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-medium text-white cursor-pointer"
                   >
-                    驳回
+                    {l('驳回', 'Reject')}
                   </button>
                 </>
               ) : item.status === 'approved' ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> 已通过
+                  <CheckCircle2 className="w-3.5 h-3.5" /> {l('已通过', 'Approved')}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 text-xs font-medium">
-                  <XCircle className="w-3.5 h-3.5" /> 已驳回
+                  <XCircle className="w-3.5 h-3.5" /> {l('已驳回', 'Rejected')}
                 </span>
               )}
             </div>

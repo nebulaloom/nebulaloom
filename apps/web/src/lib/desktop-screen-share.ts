@@ -1,6 +1,7 @@
 import { isTauriDesktop } from './desktop-updater';
 import { createPcmAudioStream, type PcmAudioStreamHandle } from './pcm-audio-stream';
 import type { ScreenShareQualityMode } from './android-screen-share';
+import { tl } from '../i18n';
 
 export interface DesktopScreenSource {
   id: string;
@@ -102,7 +103,7 @@ export async function startDesktopNativeScreenShare(opts: {
   onStopped?: () => void;
 }): Promise<DesktopScreenShareSession> {
   if (!isTauriDesktop()) {
-    throw new Error('当前非桌面端环境');
+    throw new Error(tl('当前非桌面端环境', 'Desktop runtime is required'));
   }
 
   await stopActiveDesktopScreenShare();
@@ -121,13 +122,18 @@ export async function startDesktopNativeScreenShare(opts: {
   canvas.height = align16(Math.min(maxDimension, opts.source.height || 720));
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('无法初始化桌面屏幕共享画布');
+    throw new Error(tl('无法初始化桌面屏幕共享画布', 'Failed to initialize desktop screen-share canvas'));
   }
   ctx.fillStyle = '#0b0f19';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   if (typeof canvas.captureStream !== 'function') {
-    throw new Error('当前系统 WebView 不支持 canvas.captureStream');
+    throw new Error(
+      tl(
+        '当前系统 WebView 不支持 canvas.captureStream',
+        'Current system WebView does not support canvas.captureStream'
+      )
+    );
   }
 
   let stream = canvas.captureStream(0);

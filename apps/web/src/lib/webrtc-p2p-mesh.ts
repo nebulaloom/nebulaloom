@@ -8,6 +8,8 @@
  * connectivity probe for the settings page.
  */
 
+import { tl } from '../i18n';
+
 export interface P2pIceServerConfig {
   urls: string | string[];
   username?: string;
@@ -784,7 +786,10 @@ export async function probeIceServers(
       hasSrflx: false,
       hasRelay: false,
       candidates: [],
-      error: '当前运行环境不支持 WebRTC (RTCPeerConnection)',
+      error: tl(
+        '当前运行环境不支持 WebRTC (RTCPeerConnection)',
+        'WebRTC (RTCPeerConnection) is not supported in this runtime'
+      ),
     };
   }
 

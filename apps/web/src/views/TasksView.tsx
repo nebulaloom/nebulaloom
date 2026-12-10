@@ -47,18 +47,12 @@ interface LinkedEntity {
   preview?: { title: string; subtitle?: string; route?: string };
 }
 
-const PRIORITY_STYLE: Record<string, { label: string; cls: string }> = {
-  p0: { label: 'P0 紧急', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/35' },
-  p1: { label: 'P1 高优', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/35' },
-  p2: { label: 'P2 常规', cls: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35' },
-  p3: { label: 'P3 低优', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
+const PRIORITY_CLS: Record<string, string> = {
+  p0: 'bg-rose-500/20 text-rose-300 border-rose-500/35',
+  p1: 'bg-amber-500/20 text-amber-300 border-amber-500/35',
+  p2: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35',
+  p3: 'bg-slate-600/25 text-slate-300 border-slate-600/40',
 };
-
-const COLUMNS: Array<{ key: TaskItem['status']; zh: string; en: string; dot: string }> = [
-  { key: 'todo', zh: '待处理', en: 'To Do', dot: 'bg-slate-400' },
-  { key: 'in_progress', zh: '进行中', en: 'In Progress', dot: 'bg-sky-400' },
-  { key: 'done', zh: '已完成', en: 'Done', dot: 'bg-emerald-400' },
-];
 
 export function TasksView({
   bootstrap,
@@ -71,8 +65,21 @@ export function TasksView({
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const meId = bootstrap.principal?.id ?? '';
+
+  const priorityLabel = (priority: string) => {
+    if (priority === 'p0') return l('P0 紧急', 'P0 Urgent');
+    if (priority === 'p1') return l('P1 高优', 'P1 High');
+    if (priority === 'p3') return l('P3 低优', 'P3 Low');
+    return l('P2 常规', 'P2 Normal');
+  };
+
+  const columns: Array<{ key: TaskItem['status']; label: string; dot: string }> = [
+    { key: 'todo', label: l('待处理', 'To Do'), dot: 'bg-slate-400' },
+    { key: 'in_progress', label: l('进行中', 'In Progress'), dot: 'bg-sky-400' },
+    { key: 'done', label: l('已完成', 'Done'), dot: 'bg-emerald-400' },
+  ];
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [members, setMembers] = useState<Array<{ id: string; displayName: string }>>([]);
@@ -145,8 +152,11 @@ export function TasksView({
       if (
         q &&
         !t.title.toLowerCase().includes(q) &&
+        !localizeText(t.title).toLowerCase().includes(q) &&
         !t.description.toLowerCase().includes(q) &&
-        !(t.assigneeName ?? '').toLowerCase().includes(q)
+        !localizeText(t.description).toLowerCase().includes(q) &&
+        !(t.assigneeName ?? '').toLowerCase().includes(q) &&
+        !localizeText(t.assigneeName).toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -313,7 +323,7 @@ export function TasksView({
             </div>
           ) : viewMode === 'kanban' ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 h-full">
-              {COLUMNS.map((col) => {
+              {columns.map((col) => {
                 const colTasks = visibleTasks.filter((t) => t.status === col.key);
                 return (
                   <div
@@ -323,7 +333,7 @@ export function TasksView({
                     <div className="flex items-center justify-between px-3.5 py-3 border-b border-slate-800/80">
                       <div className="flex items-center gap-2 text-xs font-semibold">
                         <span className={`h-2 w-2 rounded-full ${col.dot}`} />
-                        <span>{l(col.zh, col.en)}</span>
+                        <span>{col.label}</span>
                       </div>
                       <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
                         {colTasks.length}
@@ -331,7 +341,7 @@ export function TasksView({
                     </div>
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
                       {colTasks.map((t) => {
-                        const pri = PRIORITY_STYLE[t.priority] ?? PRIORITY_STYLE.p2;
+                        const priCls = PRIORITY_CLS[t.priority] ?? PRIORITY_CLS.p2;
                         const subDone = t.subtasks.filter((s) => s.done).length;
                         return (
                           <div
@@ -349,16 +359,16 @@ export function TasksView({
                                   t.status === 'done' ? 'line-through text-slate-400' : 'text-slate-100'
                                 }`}
                               >
-                                {t.title}
+                                {localizeText(t.title)}
                               </span>
-                              <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${pri.cls}`}>
-                                {pri.label}
+                              <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${priCls}`}>
+                                {priorityLabel(t.priority)}
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                               <span className="inline-flex items-center gap-1">
                                 <User className="h-3 w-3" />
-                                {t.assigneeName || l('待认领', 'Unassigned')}
+                                {t.assigneeName ? localizeText(t.assigneeName) : l('待认领', 'Unassigned')}
                               </span>
                               {t.dueDate && (
                                 <span className="inline-flex items-center gap-1">
@@ -411,7 +421,7 @@ export function TasksView({
           ) : (
             <div className="rounded-2xl border border-slate-800 bg-slate-900/50 divide-y divide-slate-800/70">
               {visibleTasks.map((t) => {
-                const pri = PRIORITY_STYLE[t.priority] ?? PRIORITY_STYLE.p2;
+                const priCls = PRIORITY_CLS[t.priority] ?? PRIORITY_CLS.p2;
                 return (
                   <div
                     key={t.id}
@@ -434,10 +444,10 @@ export function TasksView({
                       </button>
                       <div className="min-w-0">
                         <div className={`text-xs font-medium truncate ${t.status === 'done' ? 'line-through text-slate-500' : ''}`}>
-                          {t.title}
+                          {localizeText(t.title)}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          {t.assigneeName || l('未指派', 'Unassigned')}
+                          {t.assigneeName ? localizeText(t.assigneeName) : l('未指派', 'Unassigned')}
                           {t.dueDate ? ` · ${t.dueDate}` : ''}
                           {t.subtasks.length > 0
                             ? ` · ${l('子任务', 'Subtasks')} ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}`
@@ -445,7 +455,7 @@ export function TasksView({
                         </div>
                       </div>
                     </div>
-                    <span className={`rounded border px-2 py-0.5 text-[10px] shrink-0 ${pri.cls}`}>{pri.label}</span>
+                    <span className={`rounded border px-2 py-0.5 text-[10px] shrink-0 ${priCls}`}>{priorityLabel(t.priority)}</span>
                   </div>
                 );
               })}
@@ -474,10 +484,10 @@ export function TasksView({
 
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             <div>
-              <h2 className="text-sm font-semibold text-white">{selectedTask.title}</h2>
+              <h2 className="text-sm font-semibold text-white">{localizeText(selectedTask.title)}</h2>
               {selectedTask.description && (
                 <p className="mt-1.5 text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
-                  {selectedTask.description}
+                  {localizeText(selectedTask.description)}
                 </p>
               )}
             </div>
@@ -485,7 +495,9 @@ export function TasksView({
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
                 <div className="text-[10px] text-slate-500">{l('负责人', 'Assignee')}</div>
-                <div className="mt-0.5 text-slate-200">{selectedTask.assigneeName || l('未指派', 'Unassigned')}</div>
+                <div className="mt-0.5 text-slate-200">
+                  {selectedTask.assigneeName ? localizeText(selectedTask.assigneeName) : l('未指派', 'Unassigned')}
+                </div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
                 <div className="text-[10px] text-slate-500">{l('截止日期', 'Due Date')}</div>
@@ -523,7 +535,7 @@ export function TasksView({
                     >
                       <Check className="h-3 w-3" />
                     </span>
-                    <span className={sub.done ? 'line-through text-slate-500' : 'text-slate-200'}>{sub.title}</span>
+                    <span className={sub.done ? 'line-through text-slate-500' : 'text-slate-200'}>{localizeText(sub.title)}</span>
                   </button>
                 ))}
               </div>
@@ -562,10 +574,10 @@ export function TasksView({
                     className="w-full text-left rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 hover:border-indigo-500/40"
                   >
                     <div className="text-xs font-medium text-indigo-200 truncate">
-                      {lk.preview?.title || lk.relation}
+                      {lk.preview?.title ? localizeText(lk.preview.title) : lk.relation}
                     </div>
                     {lk.preview?.subtitle && (
-                      <div className="text-[10px] text-slate-400 truncate">{lk.preview.subtitle}</div>
+                      <div className="text-[10px] text-slate-400 truncate">{localizeText(lk.preview.subtitle)}</div>
                     )}
                   </button>
                 ))
@@ -604,10 +616,10 @@ export function TasksView({
                 onChange={(e) => setFormPriority(e.target.value as TaskItem['priority'])}
                 className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100"
               >
-                <option value="p0">P0 紧急</option>
-                <option value="p1">P1 高优</option>
-                <option value="p2">P2 常规</option>
-                <option value="p3">P3 低优</option>
+                <option value="p0">{l('P0 紧急', 'P0 Urgent')}</option>
+                <option value="p1">{l('P1 高优', 'P1 High')}</option>
+                <option value="p2">{l('P2 常规', 'P2 Normal')}</option>
+                <option value="p3">{l('P3 低优', 'P3 Low')}</option>
               </select>
               <input
                 type="date"
@@ -625,7 +637,7 @@ export function TasksView({
                 <option value="">{l('指派负责人（可选）', 'Assignee (optional)')}</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.displayName}
+                    {localizeText(m.displayName)}
                   </option>
                 ))}
               </select>
@@ -637,7 +649,7 @@ export function TasksView({
                 <option value="">{l('同步群卡片（可选）', 'Notify channel')}</option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
-                    #{c.name}
+                    #{localizeText(c.name)}
                   </option>
                 ))}
               </select>
