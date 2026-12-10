@@ -22,7 +22,7 @@ import { useTheme } from '../theme';
 import { NebulaLoomLogo } from './NebulaLoomLogo';
 import { ClientUpdateStrip } from './ClientUpdateStrip';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
-import { CLIENT_VERSION_TAG } from '../lib/app-version';
+import { CLIENT_VERSION_TAG, evaluateServerClientCompatibility } from '../lib/app-version';
 import {
   OFFICIAL_DEMO_SERVER,
   getActiveServerId,
@@ -435,19 +435,30 @@ export function ServerConnectionGate({
                 </div>
               </div>
 
-              {health && (
-                <div className="rounded-xl bg-emerald-950/50 border border-emerald-500/40 px-3 py-2.5 text-xs text-emerald-200 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    {l('节点连通正常', 'Server Healthy')}
-                  </span>
-                  <span className="font-mono text-[11px] text-emerald-200/90">
-                    v{health.version ?? '0.1.0'} · {health.authMode ?? 'unknown'} ·{' '}
-                    {health.enabledPlugins?.length ?? 0} {l('个插件', 'plugins')}
-                    {health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}
-                  </span>
-                </div>
-              )}
+              {health && (() => {
+                const compat = evaluateServerClientCompatibility(health);
+                return (
+                  <div
+                    className={`rounded-xl border px-3 py-2.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-1 ${
+                      compat.tier === 'incompatible_too_old'
+                        ? 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+                        : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      {compat.tier === 'incompatible_too_old'
+                        ? l(`需要升级客户端（服务器最低要求 v${compat.minClientVersion}）`, `Client update required (server requires >= v${compat.minClientVersion})`)
+                        : l('节点连通正常', 'Server Healthy')}
+                    </span>
+                    <span className="font-mono text-[11px] opacity-90">
+                      Core v{compat.coreVersion} · Proto v{compat.protocolVersion} · {health.authMode ?? 'unknown'} ·{' '}
+                      {health.enabledPlugins?.length ?? 0} {l('个插件', 'plugins')}
+                      {health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {error && (
                 <div className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 leading-relaxed break-all">

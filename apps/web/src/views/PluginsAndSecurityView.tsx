@@ -1,16 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
   CloudDownload,
   Database,
   Download,
+  FileJson,
   Globe,
   KeyRound,
+  Plus,
   Power,
+  RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -32,6 +39,39 @@ interface RemoteHubPlugin {
   currency: string;
   downloads: number;
   securityScore: number;
+  registryId?: string;
+  registryName?: string;
+  minCoreVersion?: string;
+}
+
+interface RegistryItem {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  priority: number;
+  connected?: boolean;
+}
+
+interface PermissionDiffSummary {
+  addedPermissions: string[];
+  removedPermissions: string[];
+  addedHosts: string[];
+  removedHosts: string[];
+  requiresReconsent: boolean;
+}
+
+interface AvailableUpdate {
+  pluginId: string;
+  pluginName: string;
+  currentVersion: string;
+  availableVersion: string;
+  registryId: string;
+  registryName: string;
+  minCoreVersion: string;
+  releaseNotes: string;
+  permissionDiff: PermissionDiffSummary;
+  requiresPermissionApproval: boolean;
 }
 
 interface AuditEntry {
@@ -70,9 +110,33 @@ export function PluginsAndSecurityView({
   const [hubApiToken, setHubApiToken] = useState('');
   const [hubOrgToken, setHubOrgToken] = useState('');
   const [hubConnected, setHubConnected] = useState(false);
+  const [hubRegistries, setHubRegistries] = useState<RegistryItem[]>([]);
   const [hubPlugins, setHubPlugins] = useState<RemoteHubPlugin[]>([]);
+  const [availableUpdates, setAvailableUpdates] = useState<AvailableUpdate[]>([]);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [hubBusy, setHubBusy] = useState(false);
   const [licenseInputs, setLicenseInputs] = useState<Record<string, string>>({});
+
+  // Secondary private registry quick-add
+  const [newRegId, setNewRegId] = useState('');
+  const [newRegName, setNewRegName] = useState('');
+  const [newRegUrl, setNewRegUrl] = useState('');
+  const [newRegOrgToken, setNewRegOrgToken] = useState('');
+
+  // Permission Diff Approval Modal (RFC-005)
+  const [pendingDiffApproval, setPendingDiffApproval] = useState<{
+    pluginId: string;
+    pluginName: string;
+    fromVersion: string | null;
+    toVersion: string;
+    registryId?: string;
+    licenseToken?: string;
+    permissionDiff: PermissionDiffSummary;
+  } | null>(null);
+
+  // Lockfile import ref
+  const lockfileInputRef = useRef<HTMLInputElement | null>(null);
+  const [syncingLockfile, setSyncingLockfile] = useState(false);
 
   // Local plugin bundle upload (.js / .mjs)
   const bundleInputRef = useRef<HTMLInputElement | null>(null);
@@ -135,14 +199,210 @@ export function PluginsAndSecurityView({
   const loadHub = async () => {
     try {
       const cfg = await apiRequest<{
-        config: { hubUrl: string; connected: boolean };
+        config: { hubUrl: string; connected: boolean; registries?: RegistryItem[] };
       }>('/api/hub/config');
       setHubUrl(cfg.config.hubUrl);
       setHubConnected(cfg.config.connected);
+      setHubRegistries(cfg.config.registries ?? []);
       const cat = await apiRequest<{ plugins: RemoteHubPlugin[] }>('/api/hub/catalog');
       setHubPlugins(cat.plugins);
     } catch {
       // Hub server may not be started yet
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    if (!isServerAdmin) return;
+    setCheckingUpdates(true);
+    try {
+      const res = await apiRequest<{ updates: AvailableUpdate[]; registriesChecked: string[] }>(
+        '/api/hub/updates'
+      );
+      setAvailableUpdates(res.updates ?? []);
+      onToast(
+        res.updates.length > 0
+          ? l(`发现 ${res.updates.length} 个兼容插件可升级`, `Found ${res.updates.length} compatible plugin update(s)`)
+          : l('所有已安装插件均已是当前核心兼容的最新版本', 'All installed plugins are up to date')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : l('检查更新失败', 'Update check failed'), 'error');
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleAddRegistry = async () => {
+    if (!newRegId.trim() || !newRegUrl.trim()) return;
+    setHubBusy(true);
+    try {
+      const res = await apiRequest<{ config: { registries?: RegistryItem[] } }>('/api/hub/registries', {
+        method: 'POST',
+        body: {
+          id: newRegId.trim(),
+          name: newRegName.trim() || newRegId.trim(),
+          url: newRegUrl.trim(),
+          orgAccessToken: newRegOrgToken.trim() || undefined,
+        },
+      });
+      setHubRegistries(res.config.registries ?? []);
+      setNewRegId('');
+      setNewRegName('');
+      setNewRegUrl('');
+      setNewRegOrgToken('');
+      await loadHub();
+      onToast(l('已添加并同步企业/第三方插件源', 'Registry added and synced'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleRemoveRegistry = async (registryId: string) => {
+    setHubBusy(true);
+    try {
+      const res = await apiRequest<{ config: { registries?: RegistryItem[] } }>(
+        `/api/hub/registries/${encodeURIComponent(registryId)}`,
+        { method: 'DELETE' }
+      );
+      setHubRegistries(res.config.registries ?? []);
+      await loadHub();
+      onToast(l(`已移除插件源 ${registryId}`, `Removed registry ${registryId}`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setHubBusy(false);
+    }
+  };
+
+  const handleUpgradePlugin = async (opts: {
+    pluginId: string;
+    pluginName: string;
+    version?: string;
+    registryId?: string;
+    licenseToken?: string;
+    approvePermissionDiff?: boolean;
+  }) => {
+    setBusyPluginId(opts.pluginId);
+    try {
+      const res = await apiRequest<{
+        status: string;
+        requiresPermissionApproval?: boolean;
+        fromVersion?: string | null;
+        toVersion?: string;
+        permissionDiff?: PermissionDiffSummary;
+      }>(`/api/plugins/${encodeURIComponent(opts.pluginId)}/upgrade`, {
+        method: 'POST',
+        body: {
+          version: opts.version,
+          registryId: opts.registryId,
+          licenseToken: opts.licenseToken,
+          approvePermissionDiff: Boolean(opts.approvePermissionDiff),
+        },
+      });
+      if (res.requiresPermissionApproval && res.permissionDiff) {
+        setPendingDiffApproval({
+          pluginId: opts.pluginId,
+          pluginName: opts.pluginName,
+          fromVersion: res.fromVersion ?? null,
+          toVersion: res.toVersion ?? opts.version ?? 'latest',
+          registryId: opts.registryId,
+          licenseToken: opts.licenseToken,
+          permissionDiff: res.permissionDiff,
+        });
+        return;
+      }
+      setPendingDiffApproval(null);
+      setAvailableUpdates((prev) => prev.filter((u) => u.pluginId !== opts.pluginId));
+      onRefresh();
+      onToast(
+        l(
+          `已原子升级「${opts.pluginName}」至 v${res.toVersion ?? opts.version ?? 'latest'}`,
+          `Atomically upgraded "${opts.pluginName}" to v${res.toVersion ?? opts.version ?? 'latest'}`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyPluginId(null);
+    }
+  };
+
+  const handleRollbackPlugin = async (p: InstalledPlugin) => {
+    setBusyPluginId(p.manifest.id);
+    try {
+      const res = await apiRequest<{ restoredVersion: string }>(
+        `/api/plugins/${encodeURIComponent(p.manifest.id)}/rollback`,
+        { method: 'POST', body: {} }
+      );
+      onRefresh();
+      onToast(
+        l(
+          `已将「${p.manifest.name}」一键回滚至历史版本 v${res.restoredVersion}`,
+          `Rolled back "${p.manifest.name}" to v${res.restoredVersion}`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyPluginId(null);
+    }
+  };
+
+  const handleExportLockfile = async () => {
+    try {
+      const res = await apiRequest<{ lockfile: unknown }>('/api/plugins/lockfile');
+      const blob = new Blob([JSON.stringify(res.lockfile, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'nebulaloom-plugins.lock.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      onToast(l('已导出团队锁文件 nebulaloom-plugins.lock.json', 'Exported nebulaloom-plugins.lock.json'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleImportLockfile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSyncingLockfile(true);
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await apiRequest<{
+        applied: Array<{ id: string; version: string; action: string }>;
+        skipped: Array<{ id: string }>;
+        pendingApproval: Array<{ id: string; fromVersion: string | null; toVersion: string; permissionDiff: PermissionDiffSummary }>;
+        errors: Array<{ id: string; error: string }>;
+      }>('/api/plugins/sync-lockfile', {
+        method: 'POST',
+        body: { lockfile: parsed, approvePermissionDiff: false },
+      });
+      onRefresh();
+      if (res.pendingApproval.length > 0) {
+        const first = res.pendingApproval[0]!;
+        setPendingDiffApproval({
+          pluginId: first.id,
+          pluginName: first.id,
+          fromVersion: first.fromVersion,
+          toVersion: first.toVersion,
+          permissionDiff: first.permissionDiff,
+        });
+      }
+      onToast(
+        l(
+          `锁文件同步完成：应用 ${res.applied.length} 项，跳过 ${res.skipped.length} 项${res.pendingApproval.length > 0 ? `，${res.pendingApproval.length} 项需权限确认` : ''}${res.errors.length > 0 ? `，${res.errors.length} 项失败` : ''}`,
+          `Lockfile synced: ${res.applied.length} applied, ${res.skipped.length} skipped, ${res.pendingApproval.length} pending approval, ${res.errors.length} errors`
+        ),
+        res.errors.length > 0 ? 'error' : 'info'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setSyncingLockfile(false);
     }
   };
 
@@ -171,14 +431,33 @@ export function PluginsAndSecurityView({
     setBusyPluginId(p.id);
     try {
       const licenseToken = licenseInputs[p.id]?.trim() || undefined;
-      await apiRequest('/api/hub/install', {
+      const res = await apiRequest<{
+        status?: string;
+        requiresPermissionApproval?: boolean;
+        fromVersion?: string | null;
+        toVersion?: string;
+        permissionDiff?: PermissionDiffSummary;
+      }>('/api/hub/install', {
         method: 'POST',
         body: {
           pluginId: p.id,
+          registryId: p.registryId,
           licenseToken,
           autoEnable: p.visibility !== 'commercial' || Boolean(licenseToken),
         },
       });
+      if (res.requiresPermissionApproval && res.permissionDiff) {
+        setPendingDiffApproval({
+          pluginId: p.id,
+          pluginName: p.name,
+          fromVersion: res.fromVersion ?? null,
+          toVersion: res.toVersion ?? p.latestVersion,
+          registryId: p.registryId,
+          licenseToken,
+          permissionDiff: res.permissionDiff,
+        });
+        return;
+      }
       onRefresh();
       onToast(`已从 Hub 下载并完成 Ed25519 验签安装：${p.name}`);
     } catch (err) {
@@ -328,11 +607,16 @@ export function PluginsAndSecurityView({
           </button>
           <button
             onClick={() => setTab('hub')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
               tab === 'hub' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {l('中心插件市场 (Hub)', 'Central Hub')}
+            <span>{l('中心插件市场 (Hub)', 'Central Hub')}</span>
+            {availableUpdates.length > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                {availableUpdates.length}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setTab('security')}
@@ -373,7 +657,7 @@ export function PluginsAndSecurityView({
                 )}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <input
                 ref={bundleInputRef}
                 type="file"
@@ -381,6 +665,48 @@ export function PluginsAndSecurityView({
                 className="hidden"
                 onChange={(e) => void handleImportLocalBundle(e)}
               />
+              <input
+                ref={lockfileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => void handleImportLockfile(e)}
+              />
+              {isServerAdmin && (
+                <>
+                  <button
+                    type="button"
+                    disabled={checkingUpdates}
+                    onClick={() => void handleCheckUpdates()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-40"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                    {l('检查插件更新', 'Check Updates')}
+                    {availableUpdates.length > 0 && (
+                      <span className="rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white">
+                        {availableUpdates.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportLockfile()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5 text-sky-400" />
+                    {l('导出锁文件', 'Export Lock')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingLockfile}
+                    onClick={() => lockfileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-40"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                    {syncingLockfile ? l('同步中...', 'Syncing...') : l('同步锁文件', 'Sync Lock')}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={importingBundle || !isServerAdmin}
@@ -533,6 +859,17 @@ export function PluginsAndSecurityView({
                     </button>
                   )}
 
+                  {isServerAdmin && p.origin !== 'official' && (
+                    <button
+                      disabled={busyPluginId !== null}
+                      onClick={() => void handleRollbackPlugin(p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs cursor-pointer"
+                      title={l('回滚至上一个已安装快照版本', 'Rollback to previous snapshot')}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> {l('回滚', 'Rollback')}
+                    </button>
+                  )}
+
                   <button
                     disabled={!isServerAdmin || busyPluginId !== null}
                     title={
@@ -616,6 +953,15 @@ export function PluginsAndSecurityView({
               >
                 {l('本地自建 Hub', 'Local Hub')}
               </button>
+              <button
+                type="button"
+                disabled={checkingUpdates || !isServerAdmin}
+                onClick={() => void handleCheckUpdates()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-medium text-emerald-200 cursor-pointer disabled:opacity-40"
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                {checkingUpdates ? l('检查中...', 'Checking...') : l('一键检查更新', 'Check Updates')}
+              </button>
               <a
                 href={hubUrl}
                 target="_blank"
@@ -626,6 +972,140 @@ export function PluginsAndSecurityView({
               </a>
             </div>
           </form>
+
+          {/* RFC-005 Multi-Registry Manager */}
+          {isServerAdmin && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-white">
+                  {l('已配置的多插件源 (Multi-Registry)', 'Configured Plugin Registries')} ({hubRegistries.length})
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {l('按优先级依次解析官方源与企业私有 Hub', 'Resolved in priority order (Official + Private Enterprise Hubs)')}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {hubRegistries.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-indigo-200">{r.name}</span>{' '}
+                      <span className="font-mono text-[11px] text-slate-400">({r.id})</span>
+                      <div className="font-mono text-[11px] text-slate-500 truncate">{r.url}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] ${
+                          r.connected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {r.connected ? l('公钥已信任', 'Trusted') : l('待同步', 'Pending')}
+                      </span>
+                      {r.id !== 'official' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveRegistry(r.id)}
+                          className="p-1 rounded text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                          title={l('移除插件源', 'Remove registry')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                <input
+                  value={newRegId}
+                  onChange={(e) => setNewRegId(e.target.value)}
+                  placeholder={l('源 ID（如 corp）', 'ID (e.g. corp)')}
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono"
+                />
+                <input
+                  value={newRegName}
+                  onChange={(e) => setNewRegName(e.target.value)}
+                  placeholder={l('显示名称（如企业私有源）', 'Display Name')}
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                <input
+                  value={newRegUrl}
+                  onChange={(e) => setNewRegUrl(e.target.value)}
+                  placeholder="https://hub.internal.example.com"
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="password"
+                    value={newRegOrgToken}
+                    onChange={(e) => setNewRegOrgToken(e.target.value)}
+                    placeholder={l('可选组织 Token', 'Org Token')}
+                    className="flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={hubBusy || !newRegId.trim() || !newRegUrl.trim()}
+                    onClick={() => void handleAddRegistry()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {l('添加', 'Add')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Available Compatible Updates (RFC-005) */}
+          {availableUpdates.length > 0 && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-4 space-y-2.5">
+              <div className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
+                <ArrowUpCircle className="w-4 h-4 text-amber-400" />
+                {l(`可升级插件（${availableUpdates.length} 个，已过滤不兼容核心的版本）`, `Compatible Updates (${availableUpdates.length})`)}
+              </div>
+              <div className="space-y-2">
+                {availableUpdates.map((u) => (
+                  <div
+                    key={u.pluginId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2.5 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-white">
+                        {u.pluginName}{' '}
+                        <span className="font-mono text-amber-300">
+                          v{u.currentVersion} → v{u.availableVersion}
+                        </span>{' '}
+                        <span className="text-[10px] text-slate-400">({u.registryName})</span>
+                      </div>
+                      {u.releaseNotes && <div className="text-[11px] text-slate-400">{u.releaseNotes}</div>}
+                      {u.requiresPermissionApproval && (
+                        <div className="text-[11px] text-rose-300">
+                          ⚠️ {l('包含新增权限或外网域名变更，点击升级后需复核确认', 'Adds permissions or outbound hosts — requires admin review')}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyPluginId !== null}
+                      onClick={() =>
+                        void handleUpgradePlugin({
+                          pluginId: u.pluginId,
+                          pluginName: u.pluginName,
+                          version: u.availableVersion,
+                          registryId: u.registryId,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+                    >
+                      {l('一键原子升级', 'Atomic Upgrade')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {hubPlugins.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400 space-y-1.5">
@@ -812,6 +1292,90 @@ export function PluginsAndSecurityView({
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RFC-005 Permission & Egress Diff Approval Modal */}
+      {pendingDiffApproval && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-500/45 bg-slate-900 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-300 font-semibold text-sm">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{l('插件升级权限变更复核 (RFC-005)', 'Plugin Upgrade Permission Review')}</span>
+              </div>
+              <button
+                onClick={() => setPendingDiffApproval(null)}
+                className="rounded p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-300 leading-relaxed">
+              <span className="font-semibold text-white">{pendingDiffApproval.pluginName}</span>{' '}
+              <span className="font-mono text-amber-300">
+                ({pendingDiffApproval.fromVersion ? `v${pendingDiffApproval.fromVersion} → ` : ''}v{pendingDiffApproval.toVersion})
+              </span>{' '}
+              {l('申请了新的权限或外网域名白名单。为防止静默提权，请核对以下增量变更后确认：', 'requests additional permissions or outbound hosts. Please review before confirming:')}
+            </div>
+
+            {pendingDiffApproval.permissionDiff.addedPermissions.length > 0 && (
+              <div className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold text-rose-300">
+                  + {l('新增请求权限', 'Added Requested Permissions')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingDiffApproval.permissionDiff.addedPermissions.map((perm) => (
+                    <span key={perm} className="rounded bg-rose-500/20 px-2 py-0.5 text-[11px] font-mono text-rose-200">
+                      + {perm}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {pendingDiffApproval.permissionDiff.addedHosts.length > 0 && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-950/30 p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold text-amber-300">
+                  + {l('新增外网出站域名', 'Added Allowed Outbound Hosts')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingDiffApproval.permissionDiff.addedHosts.map((host) => (
+                    <span key={host} className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-mono text-amber-200">
+                      + {host}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDiffApproval(null)}
+                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 cursor-pointer"
+              >
+                {l('取消升级', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={busyPluginId !== null}
+                onClick={() =>
+                  void handleUpgradePlugin({
+                    pluginId: pendingDiffApproval.pluginId,
+                    pluginName: pendingDiffApproval.pluginName,
+                    version: pendingDiffApproval.toVersion,
+                    registryId: pendingDiffApproval.registryId,
+                    licenseToken: pendingDiffApproval.licenseToken,
+                    approvePermissionDiff: true,
+                  })
+                }
+                className="rounded-lg bg-amber-600 hover:bg-amber-500 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+              >
+                {l('确认新增权限并原子升级', 'Approve Diff & Upgrade')}
+              </button>
             </div>
           </div>
         </div>

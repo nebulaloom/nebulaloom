@@ -79,8 +79,19 @@ export function loadSandboxedPluginModule(sourceCode: string, filename = 'sandbo
     throw new Error('Sandboxed plugin did not export a valid NebulaLoomPlugin via definePlugin()');
   }
 
-  // Re-validate manifest and run static security scan before returning
-  const manifest = PluginManifestSchema.parse(candidate.manifest);
+  // Re-validate manifest (merging optional top-level migrations[]) and run static security scan
+  const rawCandidate = candidate as unknown as { manifest: Record<string, unknown>; migrations?: unknown[] };
+  const mergedRawManifest =
+    Array.isArray(rawCandidate.migrations) && rawCandidate.migrations.length > 0
+      ? {
+          ...rawCandidate.manifest,
+          migrations: [
+            ...(Array.isArray(rawCandidate.manifest.migrations) ? rawCandidate.manifest.migrations : []),
+            ...rawCandidate.migrations,
+          ],
+        }
+      : rawCandidate.manifest;
+  const manifest = PluginManifestSchema.parse(mergedRawManifest);
   const scan = scanPluginSource(manifest, sourceCode);
   if (!scan.passed) {
     const criticals = scan.findings

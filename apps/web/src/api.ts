@@ -88,6 +88,11 @@ export interface InstalledPlugin {
 }
 
 export interface BootstrapData {
+  coreVersion?: string;
+  protocolVersion?: number;
+  minClientVersion?: string;
+  recommendedClientVersion?: string;
+  clientUpdateBaseUrl?: string | null;
   authMode: 'local-single-user' | 'multi-user';
   safeMode: boolean;
   instanceFingerprint: string;

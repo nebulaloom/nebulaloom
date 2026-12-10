@@ -183,3 +183,15 @@ module.exports = definePlugin({
 - 禁止调用 `child_process`、`fs`、`eval`、`new Function`、`process.env`、`require('net')` 等危险原语；
 - 禁止访问内网保留 IP（`127.0.0.1`、`10.x`、`169.254.169.254` 等）或未在 `manifest.network.allowedHosts` 声明的域名；
 - 所有外部动作必须通过 `ctx.security.assertPermission(principal, perm)` 鉴权，由内核强制执行 `User ∩ Plugin` 权限交集。
+
+---
+
+## 6. 命名空间归属、版本迁移与多源同步规范（RFC-005）
+
+完整的版本兼容与插件治理约定详见 [RFC-005](./rfc/005-release-and-plugin-governance.md)：
+
+- **命名空间硬规则**：`official.*` 仅保留给官方发布；第三方发布到 Hub 必须使用两段式 `<devHandle>.<slug>`（或企业私有 `org.<orgSlug>.<slug>` 绑定组织归属）。
+- **核心兼容与依赖预检**：内核安装/升级/启用插件时会强制校验 `manifest.minCoreVersion`（SemVer 范围）与 `consumes[].required` 必选能力。
+- **声明式数据库迁移**：在 `manifest.migrations` 中声明 `{ version, name, upSql }`，由内核在独立 Schema 内幂等按序执行并记录 `plugin_schema_migrations`。
+- **原子升级与回滚**：插件升级前自动计算 `computePermissionDiff`，涉及新增权限/外网域名必须管理员显式确认；升级失败自动回滚到旧版快照，并支持一键手动回滚。
+- **CLI 与锁文件同步**：支持 `nebulaloom plugin search / pull / install / export-lock / sync`，用 `nebulaloom-plugins.lock.json` 一键对齐测试服、生产服与团队开发环境。

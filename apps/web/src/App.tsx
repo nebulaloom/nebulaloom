@@ -58,7 +58,13 @@ import {
   getActiveServerUrl,
   requiresServerOnboarding,
 } from './lib/server-connection';
-import { CLIENT_VERSION_TAG, detectClientPlatform } from './lib/app-version';
+import {
+  CLIENT_VERSION_TAG,
+  GITHUB_RELEASES_URL,
+  detectClientPlatform,
+  evaluateServerClientCompatibility,
+  setServerClientUpdateBaseUrl,
+} from './lib/app-version';
 import {
   clearClientCache,
   readHotCache,
@@ -290,6 +296,7 @@ function AuthenticatedWorkspaceApp() {
   const unreadRefreshTimerRef = useRef<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [compatBannerDismissed, setCompatBannerDismissed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -442,6 +449,7 @@ function AuthenticatedWorkspaceApp() {
       if (data.principal?.workspaceId) {
         setActiveCacheWorkspaceId(data.principal.workspaceId);
       }
+      setServerClientUpdateBaseUrl(data.clientUpdateBaseUrl ?? null);
       setBootstrap(data);
       writeHotCache('bootstrap', data);
       setRoute((cur) => {
@@ -1859,6 +1867,79 @@ function AuthenticatedWorkspaceApp() {
             </button>
           </div>
         </header>
+
+        {/* RFC-005 Server-Client Version Compatibility Handshake (3 Tiers) */}
+        {(() => {
+          const compat = evaluateServerClientCompatibility(bootstrap);
+          if (compat.tier === 'incompatible_too_old') {
+            return (
+              <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-4">
+                <div className="w-full max-w-md rounded-2xl border border-rose-500/50 bg-slate-900 p-6 space-y-4 shadow-2xl text-slate-100">
+                  <div className="flex items-center gap-2.5 text-rose-400 font-semibold text-base">
+                    <AlertCircle className="w-5 h-5 shrink-0" />
+                    <span>{l('当前客户端版本过旧，请先升级', 'Client Update Required')}</span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {l(
+                      `当前服务器（Core v${compat.coreVersion}，Protocol v${compat.protocolVersion}）要求客户端最低版本为 v${compat.minClientVersion}，您当前运行的是 v${compat.clientVersion}。为避免协议错配或数据异常，请先升级客户端，或切换连接至其他兼容服务器。`,
+                      `This server (Core v${compat.coreVersion}, Protocol v${compat.protocolVersion}) requires client >= v${compat.minClientVersion}, while you are running v${compat.clientVersion}. Please update your client or switch servers.`
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={bootstrap.clientUpdateBaseUrl || GITHUB_RELEASES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 text-center rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      {l('前往下载最新版客户端', 'Download Latest Client')}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setServerGateOpen(true)}
+                      className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs text-slate-200 cursor-pointer"
+                    >
+                      {l('切换服务器', 'Switch Server')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          if (compat.tier === 'update_recommended' && !compatBannerDismissed) {
+            return (
+              <div className="px-3 sm:px-4 py-1.5 bg-amber-950/60 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-100 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    {l(
+                      `服务器已升级至 Core v${compat.coreVersion}，建议升级客户端至 v${compat.recommendedClientVersion} 以获得全部新特性（当前 v${compat.clientVersion}）`,
+                      `Server is running Core v${compat.coreVersion}; updating client to v${compat.recommendedClientVersion} is recommended (current v${compat.clientVersion})`
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/settings')}
+                    className="px-2 py-0.5 rounded-md bg-amber-500/25 hover:bg-amber-500/35 text-amber-100 font-semibold cursor-pointer"
+                  >
+                    {l('检查更新', 'Check Update')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompatBannerDismissed(true)}
+                    className="p-0.5 rounded hover:bg-amber-900/60 text-amber-300 cursor-pointer"
+                    title={l('关闭提示', 'Dismiss')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          }
+          return null;
+        })()}
 
         {/* Public Demo Banner (shown only on public sandbox servers like test.nebulaloom.com) */}
         {bootstrap.demoBanner && (

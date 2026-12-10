@@ -8,6 +8,7 @@ import type {
   PermissionDeclaration,
   PluginManifest,
   PluginManifestInput,
+  PluginMigration,
   Principal,
   ScheduledJobRecord,
   SearchResultItem,
@@ -256,6 +257,8 @@ export interface NebulaLoomPlugin {
 
 export interface DefinePluginOptions {
   manifest: PluginManifestInput;
+  /** Optional declarative schema migrations executed idempotently in ascending version order */
+  migrations?: PluginMigration[];
   setup(ctx: PluginContext): Promise<void> | void;
   teardown?(ctx: PluginContext): Promise<void> | void;
   exportData?(ctx: PluginContext): Promise<Record<string, unknown>>;

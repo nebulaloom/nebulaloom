@@ -27,6 +27,7 @@ import {
   domainEventMatches,
   parseResourceUri,
   PluginManifestSchema,
+  satisfiesSemverRange,
 } from '@nebulaloom/protocol';
 import type {
   DomainEventHandler,
@@ -47,6 +48,7 @@ import {
   EgressGuard,
   generateSigningKeyPair,
   PolicyEngine,
+  scanPluginSource,
   SecretVault,
   sha256Hex,
   verifyOfflineLicense,
@@ -77,6 +79,8 @@ import {
 import { createWorkerSandboxedPlugin } from './worker-sandbox.js';
 
 export interface KernelOptions {
+  /** Current Core SemVer version used for RFC-005 plugin minCoreVersion enforcement */
+  coreVersion?: string;
   dataDir?: string;
   blobDir?: string;
   dbBackend?: SqlBackend;
@@ -157,6 +161,7 @@ export class NebulaLoomKernel {
   readonly storage: BlobStorageService;
   readonly scheduler: PluginScheduler;
   readonly safeMode: boolean;
+  readonly coreVersion: string;
   readonly useWorkerThreadsForUntrusted: boolean;
   readonly instanceFingerprint: string;
   readonly hubPublicKeyPem: string;
@@ -235,6 +240,9 @@ export class NebulaLoomKernel {
       <T>(wsId: string, fn: () => Promise<T>) => this.activeWorkspaceAls.run(wsId, fn)
     );
     this.safeMode = options.safeMode ?? false;
+    this.coreVersion = (options.coreVersion ?? process.env.NEBULALOOM_CORE_VERSION ?? '0.1.9')
+      .trim()
+      .replace(/^v/i, '');
     this.useWorkerThreadsForUntrusted = options.useWorkerThreadsForUntrusted ?? false;
     this.instanceFingerprint =
       options.instanceFingerprint ?? sha256Hex(`nebulaloom-instance:${options.dataDir ?? 'memory'}`).slice(0, 24);
@@ -579,11 +587,35 @@ export class NebulaLoomKernel {
 
   // ==================== Plugin Registration & Lifecycle ====================
 
+  /** RFC-005: Enforces manifest.minCoreVersion SemVer range against current Core version */
+  assertCoreVersionCompatible(manifest: Pick<PluginManifest, 'id' | 'minCoreVersion'>): void {
+    const reqRange = (manifest.minCoreVersion ?? '>=0.1.0').trim();
+    if (!satisfiesSemverRange(this.coreVersion, reqRange)) {
+      const err = new Error(
+        `插件 "${manifest.id}" 要求核心版本 ${reqRange}，当前 NebulaLoom 核心版本为 ${this.coreVersion}，请先升级服务端核心`
+      );
+      err.name = 'PluginCompatibilityError';
+      throw err;
+    }
+  }
+
+  /** RFC-005: Lists missing required capabilities declared in manifest.consumes */
+  getMissingRequiredCapabilities(manifest: Pick<PluginManifest, 'consumes'>): string[] {
+    const missing: string[] = [];
+    for (const req of manifest.consumes) {
+      if (req.required && !this.capabilities.has(req.capability)) {
+        missing.push(req.capability);
+      }
+    }
+    return missing;
+  }
+
   async registerPlugin(
     plugin: NebulaLoomPlugin,
     options: RegisterPluginOptions = {}
   ): Promise<{ record: InstalledPluginRecord; permissionDiff: PermissionDiff }> {
     const manifest = PluginManifestSchema.parse(plugin.manifest);
+    this.assertCoreVersionCompatible(manifest);
     const existing = this.plugins.get(manifest.id);
 
     // Check permission diff on upgrade to prevent silent privilege escalation
@@ -734,6 +766,326 @@ export class NebulaLoomKernel {
     return result;
   }
 
+  /**
+   * RFC-005 Atomic Plugin Upgrade:
+   * 1. Validates source, security scan, signature & minCoreVersion.
+   * 2. Computes Permission & Egress Diff via computePermissionDiff(); blocks silent privilege escalation
+   *    until admin passes `approvePermissionDiff: true`.
+   * 3. Snapshots the currently installed version (retaining >=2 revisions).
+   * 4. Registers, runs declarative migrations[] & setup(); automatically rolls back on any failure.
+   */
+  async upgradePlugin(
+    sourceCode: string,
+    actor: Principal,
+    options?: {
+      origin?: InstalledPluginRecord['origin'];
+      signedEnvelope?: SignedPluginEnvelope;
+      approvePermissionDiff?: boolean;
+      licenseToken?: string;
+      autoEnable?: boolean;
+    }
+  ): Promise<
+    | {
+        status: 'pending_approval';
+        requiresPermissionApproval: true;
+        pluginId: string;
+        fromVersion: string | null;
+        toVersion: string;
+        permissionDiff: PermissionDiff;
+        manifest: PluginManifest;
+      }
+    | {
+        status: 'upgraded';
+        requiresPermissionApproval: false;
+        pluginId: string;
+        fromVersion: string | null;
+        toVersion: string;
+        record: InstalledPluginRecord;
+        permissionDiff: PermissionDiff;
+        snapshotId?: string;
+      }
+  > {
+    this.policy.assertAllowed({
+      principal: actor,
+      requiredPermission: 'core.plugins.manage',
+    });
+
+    const nextPlugin = this.useWorkerThreadsForUntrusted
+      ? createWorkerSandboxedPlugin(sourceCode, {
+          onWatchdogKill: (pid, reason) => {
+            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
+          },
+        })
+      : loadSandboxedPluginModule(sourceCode, 'upgrade-plugin.js');
+
+    const nextManifest = PluginManifestSchema.parse(nextPlugin.manifest);
+    this.assertCoreVersionCompatible(nextManifest);
+
+    const scan = scanPluginSource(nextManifest, sourceCode);
+    if (!scan.passed) {
+      throw new Error(
+        `Security scan blocked upgrade of "${nextManifest.id}": ${scan.findings
+          .filter((f) => f.severity === 'critical')
+          .map((f) => `${f.ruleId} ${f.message}`)
+          .join('; ')}`
+      );
+    }
+
+    const bundleSha256 = sha256Hex(sourceCode);
+    if (options?.signedEnvelope) {
+      let sigOk = false;
+      for (const pubKey of this.trustedPublicKeys.values()) {
+        if (verifyPluginBundle(options.signedEnvelope, pubKey, bundleSha256).valid) {
+          sigOk = true;
+          break;
+        }
+      }
+      if (!sigOk) {
+        throw new Error(
+          `Plugin "${nextManifest.id}@${nextManifest.version}" failed Ed25519 signature verification`
+        );
+      }
+    }
+
+    const existing = this.plugins.get(nextManifest.id);
+    const fromVersion = existing?.record.manifest.version ?? null;
+    const permissionDiff = computePermissionDiff(
+      existing ? existing.record.manifest : null,
+      nextManifest
+    );
+
+    // Block silent privilege escalation on upgrade until explicitly confirmed by admin
+    if (existing && permissionDiff.requiresReconsent && !options?.approvePermissionDiff) {
+      return {
+        status: 'pending_approval',
+        requiresPermissionApproval: true,
+        pluginId: nextManifest.id,
+        fromVersion,
+        toVersion: nextManifest.version,
+        permissionDiff,
+        manifest: nextManifest,
+      };
+    }
+
+    const wasEnabled = existing ? existing.record.status === 'enabled' : Boolean(options?.autoEnable ?? true);
+    const prevBundle = existing ? await this.db.loadPluginBundle(nextManifest.id) : null;
+    const prevPluginObj = existing?.plugin ?? null;
+    const prevRecordSnapshot = existing ? { ...existing.record } : null;
+    const prevLicenseToken = existing?.licenseToken;
+    let snapshotId: string | undefined;
+
+    if (existing && prevBundle) {
+      const saved = await this.db.savePluginSnapshot({
+        pluginId: nextManifest.id,
+        version: existing.record.manifest.version,
+        origin: prevBundle.origin,
+        sourceCode: prevBundle.sourceCode,
+        signedEnvelopeJson: prevBundle.signedEnvelopeJson,
+        manifestJson: JSON.stringify(existing.record.manifest),
+        grantedPermissions: existing.record.grantedPermissions,
+        grantedHosts: existing.record.grantedHosts,
+      });
+      snapshotId = saved.id;
+    }
+
+    try {
+      const reg = await this.registerPlugin(nextPlugin, {
+        origin: options?.origin ?? existing?.record.origin ?? 'marketplace',
+        signedEnvelope: options?.signedEnvelope,
+        bundleSha256,
+        licenseToken: options?.licenseToken ?? prevLicenseToken,
+        grantedPermissions: [...nextManifest.permissions.request],
+        grantedHosts: [...nextManifest.network.allowedHosts],
+      });
+
+      await this.db.savePluginBundle({
+        pluginId: nextManifest.id,
+        origin: options?.origin ?? existing?.record.origin ?? 'marketplace',
+        sourceCode,
+        signedEnvelopeJson: options?.signedEnvelope
+          ? JSON.stringify(options.signedEnvelope)
+          : undefined,
+      });
+
+      const entry = this.plugins.get(nextManifest.id)!;
+      await this.persistEntryState(entry);
+
+      let finalRecord = reg.record;
+      if (wasEnabled && options?.autoEnable !== false) {
+        finalRecord = await this.enablePlugin(nextManifest.id, actor, {
+          grantedPermissions: [...nextManifest.permissions.request],
+          grantedHosts: [...nextManifest.network.allowedHosts],
+          licenseToken: options?.licenseToken ?? prevLicenseToken,
+        });
+      }
+
+      await this.audit.record({
+        workspaceId: actor.workspaceId,
+        actorId: actor.id,
+        actorType: actor.type,
+        pluginId: nextManifest.id,
+        action: 'plugin.upgrade',
+        decision: 'allow',
+        metadata: {
+          fromVersion,
+          toVersion: nextManifest.version,
+          snapshotId,
+          approvedPermissionDiff: Boolean(options?.approvePermissionDiff),
+        },
+      });
+
+      return {
+        status: 'upgraded',
+        requiresPermissionApproval: false,
+        pluginId: nextManifest.id,
+        fromVersion,
+        toVersion: nextManifest.version,
+        record: finalRecord,
+        permissionDiff,
+        snapshotId,
+      };
+    } catch (upgradeErr) {
+      // Automatic atomic rollback to previous snapshot on any setup / migration / dependency failure
+      if (prevRecordSnapshot) {
+        try {
+          if (prevBundle) {
+            const restoredPlugin = this.useWorkerThreadsForUntrusted
+              ? createWorkerSandboxedPlugin(prevBundle.sourceCode, {
+                  onWatchdogKill: (pid, reason) => {
+                    void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
+                  },
+                })
+              : loadSandboxedPluginModule(prevBundle.sourceCode, 'rollback-plugin.js');
+            const parsedPrevEnv = prevBundle.signedEnvelopeJson
+              ? (JSON.parse(prevBundle.signedEnvelopeJson) as SignedPluginEnvelope)
+              : undefined;
+            await this.registerPlugin(restoredPlugin, {
+              origin: prevBundle.origin as InstalledPluginRecord['origin'],
+              signedEnvelope: parsedPrevEnv,
+              bundleSha256: sha256Hex(prevBundle.sourceCode),
+              licenseToken: prevLicenseToken,
+              grantedPermissions: prevRecordSnapshot.grantedPermissions,
+              grantedHosts: prevRecordSnapshot.grantedHosts,
+            });
+            await this.db.savePluginBundle(prevBundle);
+          } else if (prevPluginObj) {
+            await this.registerPlugin(prevPluginObj, {
+              origin: prevRecordSnapshot.origin,
+              licenseToken: prevLicenseToken,
+              grantedPermissions: prevRecordSnapshot.grantedPermissions,
+              grantedHosts: prevRecordSnapshot.grantedHosts,
+            });
+          }
+          if (wasEnabled) {
+            await this.enablePlugin(nextManifest.id, actor, {
+              grantedPermissions: prevRecordSnapshot.grantedPermissions,
+              grantedHosts: prevRecordSnapshot.grantedHosts,
+              licenseToken: prevLicenseToken,
+            });
+          }
+          await this.audit.record({
+            workspaceId: actor.workspaceId,
+            actorId: actor.id,
+            actorType: actor.type,
+            pluginId: nextManifest.id,
+            action: 'plugin.upgrade.rollback',
+            decision: 'error',
+            reason: upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr),
+            metadata: { restoredVersion: fromVersion, failedVersion: nextManifest.version },
+          });
+        } catch {
+          // Best-effort recovery already attempted
+        }
+      }
+      const wrapped = new Error(
+        `插件 "${nextManifest.id}" 升级至 v${nextManifest.version} 失败并已自动回滚${fromVersion ? `至 v${fromVersion}` : ''}：${upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr)}`
+      );
+      (wrapped as unknown as { rolledBack?: boolean }).rolledBack = Boolean(prevRecordSnapshot);
+      throw wrapped;
+    }
+  }
+
+  /** RFC-005: Lists available rollback snapshots for an installed plugin */
+  async listPluginSnapshots(pluginId: string): Promise<
+    Array<{ id: string; pluginId: string; version: string; origin: string; createdAt: string }>
+  > {
+    const snaps = await this.db.listPluginSnapshots(pluginId);
+    return snaps.map((s) => ({
+      id: s.id,
+      pluginId: s.pluginId,
+      version: s.version,
+      origin: s.origin,
+      createdAt: s.createdAt,
+    }));
+  }
+
+  /** RFC-005: Manual 1-click rollback to a retained previous snapshot */
+  async rollbackPlugin(
+    pluginId: string,
+    actor: Principal,
+    snapshotId?: string
+  ): Promise<{ record: InstalledPluginRecord; restoredVersion: string; snapshotId: string }> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const snaps = await this.db.listPluginSnapshots(pluginId);
+    const target = snapshotId ? snaps.find((s) => s.id === snapshotId) : snaps[0];
+    if (!target) {
+      throw new Error(`插件 "${pluginId}" 没有可回滚的历史版本快照`);
+    }
+
+    const existing = this.plugins.get(pluginId);
+    const wasEnabled = existing ? existing.record.status === 'enabled' : true;
+
+    const restoredPlugin = this.useWorkerThreadsForUntrusted
+      ? createWorkerSandboxedPlugin(target.sourceCode, {
+          onWatchdogKill: (pid, reason) => {
+            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
+          },
+        })
+      : loadSandboxedPluginModule(target.sourceCode, 'manual-rollback.js');
+    const parsedEnv = target.signedEnvelopeJson
+      ? (JSON.parse(target.signedEnvelopeJson) as SignedPluginEnvelope)
+      : undefined;
+
+    await this.registerPlugin(restoredPlugin, {
+      origin: target.origin as InstalledPluginRecord['origin'],
+      signedEnvelope: parsedEnv,
+      bundleSha256: sha256Hex(target.sourceCode),
+      licenseToken: existing?.licenseToken,
+      grantedPermissions: target.grantedPermissions,
+      grantedHosts: target.grantedHosts,
+    });
+
+    await this.db.savePluginBundle({
+      pluginId,
+      origin: target.origin,
+      sourceCode: target.sourceCode,
+      signedEnvelopeJson: target.signedEnvelopeJson,
+    });
+
+    const entry = this.plugins.get(pluginId)!;
+    await this.persistEntryState(entry);
+
+    const record = wasEnabled
+      ? await this.enablePlugin(pluginId, actor, {
+          grantedPermissions: target.grantedPermissions,
+          grantedHosts: target.grantedHosts,
+          licenseToken: existing?.licenseToken,
+        })
+      : { ...entry.record };
+
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.rollback',
+      decision: 'allow',
+      metadata: { snapshotId: target.id, restoredVersion: target.version },
+    });
+
+    return { record, restoredVersion: target.version, snapshotId: target.id };
+  }
+
   async updatePluginLicense(
     pluginId: string,
     licenseToken: string,
@@ -831,13 +1183,16 @@ export class NebulaLoomKernel {
       );
     }
 
-    // Verify required consumed capabilities exist
-    for (const req of entry.record.manifest.consumes) {
-      if (req.required && !this.capabilities.has(req.capability)) {
-        throw new Error(
-          `Plugin "${pluginId}" requires capability "${req.capability}", which is not currently provided by any enabled plugin`
-        );
-      }
+    // RFC-005: Enforce minCoreVersion & required consumes capability preflight
+    this.assertCoreVersionCompatible(entry.record.manifest);
+    const missingCaps = this.getMissingRequiredCapabilities(entry.record.manifest);
+    if (missingCaps.length > 0) {
+      const err = new Error(
+        `插件 "${pluginId}" 缺少必需能力依赖：${missingCaps.join(', ')}。请先启用或从市场安装提供这些能力的插件`
+      );
+      err.name = 'MissingCapabilitiesError';
+      (err as unknown as { missingCapabilities: string[] }).missingCapabilities = missingCaps;
+      throw err;
     }
 
     if (approval?.grantedPermissions) {
@@ -857,6 +1212,11 @@ export class NebulaLoomKernel {
     entry.ctx = ctx;
 
     try {
+      // RFC-005: Execute declarative plugin schema migrations idempotently before setup()
+      if (entry.record.manifest.migrations && entry.record.manifest.migrations.length > 0) {
+        await this.db.runPluginMigrations(pluginDb, entry.record.manifest.migrations);
+      }
+
       await entry.plugin.setup(ctx);
 
       // Register manifest-declared permissions, UI slots, and entity extensions

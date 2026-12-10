@@ -9,6 +9,12 @@ export interface ServerProfile {
 export interface ServerHealthInfo {
   ok: boolean;
   version?: string;
+  coreVersion?: string;
+  protocolVersion?: number;
+  minClientVersion?: string;
+  recommendedClientVersion?: string;
+  clientUpdateBaseUrl?: string | null;
+  capabilities?: string[];
   authMode?: string;
   storageDriver?: string;
   dbDriver?: string;

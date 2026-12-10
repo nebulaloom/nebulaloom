@@ -3,6 +3,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { loadSandboxedPluginModule } from '@nebulaloom/kernel';
+import { type PluginManifest, validateHubPluginNamespace } from '@nebulaloom/protocol';
 import {
   generateSecureToken,
   hashPassword,
@@ -46,6 +47,10 @@ export interface HubPluginSummary {
   verifiedPublisher: boolean;
   securityScore: number;
   updatedAt: string;
+  minCoreVersion?: string;
+  releaseNotes?: string;
+  bundleSha256?: string;
+  manifest?: PluginManifest;
 }
 
 export interface HubBundle {
@@ -196,6 +201,7 @@ export async function createNebulaLoomHub(options?: {
 
     // 4. Verify org membership if publishing into an organization
     let resolvedOrgId: string | null = null;
+    let resolvedOrgSlug: string | null = null;
     if (input.orgId) {
       const member = await db.query(
         'SELECT * FROM hub_org_members WHERE org_id = $1 AND developer_id = $2',
@@ -204,7 +210,21 @@ export async function createNebulaLoomHub(options?: {
       if (member.length === 0) {
         throw new Error('You are not a member of the specified organization');
       }
+      const orgRows = await db.query<{ slug: string }>('SELECT slug FROM hub_orgs WHERE id = $1', [
+        input.orgId,
+      ]);
       resolvedOrgId = input.orgId;
+      resolvedOrgSlug = orgRows[0]?.slug ?? null;
+    }
+
+    // 4.5 RFC-005 Namespace hard governance (reserve official.*, require <namespace>.<slug>, bind org.<slug>.*)
+    const nsCheck = validateHubPluginNamespace(plugin.manifest.id, {
+      publisherUsername: input.publisher.username,
+      publisherVerified: input.publisher.verified,
+      orgSlug: resolvedOrgSlug,
+    });
+    if (!nsCheck.valid) {
+      throw new Error(nsCheck.reason ?? `Invalid plugin namespace: ${plugin.manifest.id}`);
     }
 
     // 5. Compute SHA-256 digest & sign with Hub Ed25519 private key
@@ -562,6 +582,15 @@ export async function createNebulaLoomHub(options?: {
       for (const m of mems) allowedOrgIds.add(m.org_id);
     }
 
+    const latestRelRows = await db.query<ReleaseRow>(
+      `SELECT r.* FROM hub_releases r
+       JOIN hub_plugins p ON p.id = r.plugin_id AND p.latest_version = r.version`
+    );
+    const relByPlugin = new Map<string, ReleaseRow>();
+    for (const rel of latestRelRows) {
+      relByPlugin.set(rel.plugin_id, rel);
+    }
+
     const visible = rows
       .filter((r) => {
         if (r.visibility !== 'private') return true;
@@ -577,9 +606,72 @@ export async function createNebulaLoomHub(options?: {
           r.name.toLowerCase().includes(q) ||
           r.description.toLowerCase().includes(q)
       )
-      .map(toPluginSummary);
+      .map((r) => {
+        const base = toPluginSummary(r);
+        const rel = relByPlugin.get(r.id);
+        if (rel) {
+          try {
+            const manifest = JSON.parse(rel.manifest_json) as PluginManifest;
+            base.minCoreVersion = manifest.minCoreVersion;
+            base.manifest = manifest;
+          } catch {
+            // ignore
+          }
+          base.releaseNotes = rel.release_notes ?? '';
+          base.bundleSha256 = rel.bundle_sha256;
+        }
+        return base;
+      });
 
     return c.json({ hubId, plugins: visible });
+  });
+
+  app.get('/hub/api/plugins/:id/releases', async (c) => {
+    const pluginId = c.req.param('id');
+    const dev = await resolveDeveloper(c);
+    const orgByToken = await resolveOrgByToken(c);
+    const pRows = await db.query<PluginRow>('SELECT * FROM hub_plugins WHERE id = $1', [pluginId]);
+    const plugin = pRows[0];
+    if (!plugin) return c.json({ error: `Plugin "${pluginId}" not found on Hub` }, 404);
+    if (plugin.visibility === 'private') {
+      let authorized = false;
+      if (dev && plugin.publisher_id === dev.id) authorized = true;
+      if (orgByToken && plugin.org_id && orgByToken.id === plugin.org_id) authorized = true;
+      if (dev && plugin.org_id) {
+        const m = await db.query(
+          'SELECT 1 FROM hub_org_members WHERE org_id = $1 AND developer_id = $2',
+          [plugin.org_id, dev.id]
+        );
+        if (m.length > 0) authorized = true;
+      }
+      if (!authorized) {
+        return c.json({ error: 'Private plugin access denied' }, 403);
+      }
+    }
+    const rels = await db.query<ReleaseRow>(
+      'SELECT * FROM hub_releases WHERE plugin_id = $1 ORDER BY created_at DESC',
+      [pluginId]
+    );
+    return c.json({
+      plugin: toPluginSummary(plugin),
+      releases: rels.map((rel) => {
+        let manifest: PluginManifest | undefined;
+        try {
+          manifest = JSON.parse(rel.manifest_json) as PluginManifest;
+        } catch {
+          manifest = undefined;
+        }
+        return {
+          version: rel.version,
+          minCoreVersion: manifest?.minCoreVersion ?? '>=0.1.0',
+          bundleSha256: rel.bundle_sha256,
+          securityScore: Number(rel.security_score),
+          releaseNotes: rel.release_notes ?? '',
+          manifest,
+          createdAt: typeof rel.created_at === 'string' ? rel.created_at : rel.created_at.toISOString(),
+        };
+      }),
+    });
   });
 
   app.get('/hub/api/plugins/:id/download', async (c) => {

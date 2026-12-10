@@ -9,6 +9,7 @@ import {
   PluginManifestSchema,
   type AiGatewayCapabilityV1,
   type AutomationCapabilityV1,
+  type PluginLockfile,
   type Principal,
 } from '@nebulaloom/protocol';
 import { AgentHarness, ModelGateway, PluginStudio } from '@nebulaloom/harness';
@@ -82,6 +83,10 @@ export interface CreateServerOptions {
   hubFetchFn?: typeof fetch;
   pushFetchFn?: typeof fetch;
   corsOrigins?: string[];
+  coreVersion?: string;
+  minClientVersion?: string;
+  recommendedClientVersion?: string;
+  clientUpdateBaseUrl?: string;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -107,7 +112,42 @@ export async function createNebulaLoomServer(
     options.ephemeralStore ??
     (options.redisUrl ? new RedisEphemeralStore(options.redisUrl) : undefined);
 
+  const serverVersion = (() => {
+    if (options.coreVersion?.trim()) return options.coreVersion.trim().replace(/^v/i, '');
+    const envVer = (process.env.NEBULALOOM_VERSION || '').trim().replace(/^v/i, '');
+    if (envVer) return envVer;
+    try {
+      const rootPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+        version?: string;
+      };
+      if (rootPkg.version) return rootPkg.version;
+    } catch {
+      // ignore
+    }
+    return '0.1.9';
+  })();
+  const protocolVersion = 2;
+  const minClientVersion = (
+    options.minClientVersion ??
+    process.env.NEBULALOOM_MIN_CLIENT_VERSION ??
+    '0.1.0'
+  )
+    .trim()
+    .replace(/^v/i, '');
+  const recommendedClientVersion = (
+    options.recommendedClientVersion ??
+    process.env.NEBULALOOM_RECOMMENDED_CLIENT_VERSION ??
+    serverVersion
+  )
+    .trim()
+    .replace(/^v/i, '');
+  const clientUpdateBaseUrl =
+    (options.clientUpdateBaseUrl ?? process.env.NEBULALOOM_CLIENT_UPDATE_BASE_URL ?? '')
+      .trim()
+      .replace(/\/+$/, '') || null;
+
   const kernel = new NebulaLoomKernel({
+    coreVersion: serverVersion,
     dataDir: options.dataDir,
     blobDir: options.blobDir,
     dbBackend: options.dbBackend,
@@ -318,24 +358,18 @@ export async function createNebulaLoomServer(
             e.name === 'DatabaseIsolationError' ||
             e.name === 'AiDlpBlockedError'
           ? 403
+          : e.name === 'MissingCapabilitiesError' || e.name === 'PluginCompatibilityError'
+          ? 409
           : 400;
-    return c.json({ error: e.message, code: e.name }, status);
+    const extra: Record<string, unknown> = {};
+    const missingCaps = (e as unknown as { missingCapabilities?: string[] }).missingCapabilities;
+    if (Array.isArray(missingCaps)) extra.missingCapabilities = missingCaps;
+    const rolledBack = (e as unknown as { rolledBack?: boolean }).rolledBack;
+    if (rolledBack !== undefined) extra.rolledBack = rolledBack;
+    return c.json({ error: e.message, code: e.name, ...extra }, status);
   };
 
   const bootedAt = Date.now();
-  const serverVersion = (() => {
-    const envVer = (process.env.NEBULALOOM_VERSION || '').trim().replace(/^v/i, '');
-    if (envVer) return envVer;
-    try {
-      const rootPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
-        version?: string;
-      };
-      if (rootPkg.version) return rootPkg.version;
-    } catch {
-      // ignore
-    }
-    return '0.1.0';
-  })();
 
   // ==================== Health & Bootstrap ====================
 
@@ -343,6 +377,11 @@ export async function createNebulaLoomServer(
     c.json({
       ok: true,
       version: serverVersion,
+      coreVersion: serverVersion,
+      protocolVersion,
+      minClientVersion,
+      recommendedClientVersion,
+      clientUpdateBaseUrl,
       uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
       authMode: kernel.getIdentityProvider().mode,
       safeMode: kernel.safeMode,
@@ -1087,6 +1126,11 @@ export async function createNebulaLoomServer(
       const installedIds = new Set(bootstrap.plugins.map((p) => p.manifest.id));
       return c.json({
         ...bootstrap,
+        coreVersion: serverVersion,
+        protocolVersion,
+        minClientVersion,
+        recommendedClientVersion,
+        clientUpdateBaseUrl,
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(),
@@ -1722,6 +1766,91 @@ export async function createNebulaLoomServer(
     }
   });
 
+  // ==================== RFC-005 Plugin Atomic Upgrade, Rollback & Lockfile ====================
+
+  app.get('/api/plugins/lockfile', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const lockfile = await hubClient.exportLockfile();
+      return c.json({ lockfile });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/sync-lockfile', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        lockfile?: PluginLockfile;
+        approvePermissionDiff?: boolean;
+      } & Partial<PluginLockfile>;
+      const lf = (body.lockfile ?? body) as PluginLockfile;
+      const result = await hubClient.syncLockfile(lf, principal, {
+        approvePermissionDiff: Boolean(body.approvePermissionDiff),
+      });
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/plugins/:id/snapshots', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const snapshots = await kernel.listPluginSnapshots(c.req.param('id'));
+      return c.json({ pluginId: c.req.param('id'), snapshots });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/upgrade', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const pluginId = c.req.param('id');
+      const body = (await c.req.json()) as {
+        sourceCode?: string;
+        version?: string;
+        registryId?: string;
+        approvePermissionDiff?: boolean;
+        licenseToken?: string;
+        autoEnable?: boolean;
+      };
+      if (body.sourceCode) {
+        const res = await kernel.upgradePlugin(body.sourceCode, principal, {
+          approvePermissionDiff: Boolean(body.approvePermissionDiff),
+          licenseToken: body.licenseToken,
+          autoEnable: body.autoEnable ?? true,
+        });
+        return c.json(res, res.status === 'pending_approval' ? 202 : 200);
+      }
+      const res = await hubClient.installPluginFromHub(pluginId, principal, {
+        version: body.version,
+        registryId: body.registryId,
+        licenseToken: body.licenseToken,
+        autoEnable: body.autoEnable ?? true,
+        approvePermissionDiff: Boolean(body.approvePermissionDiff),
+      });
+      return c.json(res, res.status === 'pending_approval' ? 202 : 200);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/rollback', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as { snapshotId?: string };
+      const res = await kernel.rollbackPlugin(c.req.param('id'), principal, body.snapshotId);
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   /** Unified Plugin RPC & A2UI Interactive Card Callback endpoint */
   app.post('/api/plugins/:id/actions/:action', async (c) => {
     try {
@@ -2260,12 +2389,61 @@ export async function createNebulaLoomServer(
     try {
       const principal = await requirePrincipal(c);
       const body = (await c.req.json()) as {
-        hubUrl: string;
+        hubUrl?: string;
         apiToken?: string;
         orgAccessToken?: string;
+        registries?: Array<{
+          id: string;
+          name?: string;
+          url: string;
+          enabled?: boolean;
+          priority?: number;
+          apiToken?: string;
+          orgAccessToken?: string;
+        }>;
       };
       const config = await hubClient.configureAndSync(body, principal);
       return c.json({ config });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/hub/registries', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        id: string;
+        name?: string;
+        url: string;
+        enabled?: boolean;
+        priority?: number;
+        apiToken?: string;
+        orgAccessToken?: string;
+      };
+      const config = await hubClient.upsertRegistry(body, principal);
+      return c.json({ config }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.delete('/api/hub/registries/:id', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const config = await hubClient.removeRegistry(c.req.param('id'), principal);
+      return c.json({ config });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/hub/updates', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const report = await hubClient.checkPluginUpdates();
+      return c.json(report);
     } catch (err) {
       return handleError(c, err);
     }
@@ -2275,7 +2453,8 @@ export async function createNebulaLoomServer(
     try {
       await requirePrincipal(c);
       const q = c.req.query('q');
-      const catalog = await hubClient.fetchCatalog(q);
+      const registryId = c.req.query('registry');
+      const catalog = await hubClient.fetchCatalog(q, registryId);
       return c.json(catalog);
     } catch (err) {
       return handleError(c, err);
@@ -2288,15 +2467,19 @@ export async function createNebulaLoomServer(
       const body = (await c.req.json()) as {
         pluginId: string;
         version?: string;
+        registryId?: string;
         licenseToken?: string;
         autoEnable?: boolean;
+        approvePermissionDiff?: boolean;
       };
       const installed = await hubClient.installPluginFromHub(body.pluginId, principal, {
         version: body.version,
+        registryId: body.registryId,
         licenseToken: body.licenseToken,
         autoEnable: body.autoEnable ?? true,
+        approvePermissionDiff: Boolean(body.approvePermissionDiff),
       });
-      return c.json(installed, 201);
+      return c.json(installed, installed.status === 'pending_approval' ? 202 : 201);
     } catch (err) {
       return handleError(c, err);
     }

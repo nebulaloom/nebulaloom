@@ -13,7 +13,7 @@
 *One unified client for team chat, docs, meetings, tasks, approvals, and AI automation — extend with plugins anytime, never obsolete.*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.8-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.9-4F46E5?style=flat-square" /></a>
   <a href="https://test.nebulaloom.com"><img alt="Live Demo" src="https://img.shields.io/badge/live_demo-test.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -218,6 +218,7 @@ extensions/
 - **RFC-002**: [Seven-Layer Defense-in-Depth Security Baseline](./docs/rfc/002-security-baseline.md)
 - **RFC-003**: [Central Developer Hub, Private Registries & Commercial Licensing](./docs/rfc/003-hub-and-commercial-license.md)
 - **RFC-004**: [Plugin Collaboration Protocol v2 (Resource URI, Links, Domain Events, Scheduler & Multi-Provider SPI)](./docs/rfc/004-plugin-collaboration-protocol-v2.md)
+- **RFC-005**: [Release Compatibility, Plugin Namespace Governance, Atomic Upgrade & Ecosystem Sync](./docs/rfc/005-release-and-plugin-governance.md)
 
 ---
 

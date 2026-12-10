@@ -1,7 +1,9 @@
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   AuditLogEntry,
   DomainEventEnvelope,
   EntityLink,
+  PluginMigration,
   ScheduledJobKind,
   ScheduledJobRecord,
 } from '@nebulaloom/protocol';
@@ -14,6 +16,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_secrets\b/i,
   /\bcore_plugin_state\b/i,
   /\bcore_plugin_bundles\b/i,
+  /\bcore_plugin_snapshots\b/i,
   /\bcore_hub_config\b/i,
   /\bcore_model_configs\b/i,
   /\bcore_storage_blobs\b/i,
@@ -135,13 +138,30 @@ export class KernelDatabase {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS core_plugin_snapshots (
+        id TEXT PRIMARY KEY,
+        plugin_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        source_code TEXT NOT NULL,
+        signed_envelope_json TEXT,
+        manifest_json TEXT NOT NULL,
+        granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+        granted_hosts_json TEXT NOT NULL DEFAULT '[]',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_plugin_snapshots_pid
+        ON core_plugin_snapshots(plugin_id, created_at DESC);
+
       CREATE TABLE IF NOT EXISTS core_hub_config (
         id TEXT PRIMARY KEY,
         hub_url TEXT NOT NULL,
         hub_public_key_pem TEXT,
         org_token_secret_ref TEXT,
+        registries_json TEXT,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE core_hub_config ADD COLUMN IF NOT EXISTS registries_json TEXT;
 
       CREATE TABLE IF NOT EXISTS core_model_configs (
         id TEXT PRIMARY KEY,
@@ -486,6 +506,152 @@ export class KernelDatabase {
          updated_at = NOW()`,
       [bundle.pluginId, bundle.origin, bundle.sourceCode, bundle.signedEnvelopeJson ?? null]
     );
+  }
+
+  async loadPluginBundle(pluginId: string): Promise<{
+    pluginId: string;
+    origin: string;
+    sourceCode: string;
+    signedEnvelopeJson?: string;
+  } | null> {
+    const rows = await this.coreQuery<{
+      plugin_id: string;
+      origin: string;
+      source_code: string;
+      signed_envelope_json: string | null;
+    }>('SELECT * FROM core_plugin_bundles WHERE plugin_id = $1 LIMIT 1', [pluginId]);
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      pluginId: r.plugin_id,
+      origin: r.origin,
+      sourceCode: r.source_code,
+      signedEnvelopeJson: r.signed_envelope_json ?? undefined,
+    };
+  }
+
+  async savePluginSnapshot(snapshot: {
+    pluginId: string;
+    version: string;
+    origin: string;
+    sourceCode: string;
+    signedEnvelopeJson?: string;
+    manifestJson: string;
+    grantedPermissions: string[];
+    grantedHosts: string[];
+    keepLatest?: number;
+  }): Promise<{ id: string }> {
+    const id = `snap_${randomUUID().slice(0, 10)}`;
+    await this.coreQuery(
+      `INSERT INTO core_plugin_snapshots
+       (id, plugin_id, version, origin, source_code, signed_envelope_json, manifest_json, granted_permissions_json, granted_hosts_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())`,
+      [
+        id,
+        snapshot.pluginId,
+        snapshot.version,
+        snapshot.origin,
+        snapshot.sourceCode,
+        snapshot.signedEnvelopeJson ?? null,
+        snapshot.manifestJson,
+        JSON.stringify(snapshot.grantedPermissions),
+        JSON.stringify(snapshot.grantedHosts),
+      ]
+    );
+    // Keep latest N snapshots (default 3, satisfies RFC-005 >= 2 revisions retention)
+    const keep = Math.max(2, snapshot.keepLatest ?? 3);
+    const all = await this.coreQuery<{ id: string }>(
+      'SELECT id FROM core_plugin_snapshots WHERE plugin_id = $1 ORDER BY created_at DESC, id DESC',
+      [snapshot.pluginId]
+    );
+    for (const stale of all.slice(keep)) {
+      await this.coreQuery('DELETE FROM core_plugin_snapshots WHERE id = $1', [stale.id]);
+    }
+    return { id };
+  }
+
+  async listPluginSnapshots(pluginId: string): Promise<
+    Array<{
+      id: string;
+      pluginId: string;
+      version: string;
+      origin: string;
+      sourceCode: string;
+      signedEnvelopeJson?: string;
+      manifestJson: string;
+      grantedPermissions: string[];
+      grantedHosts: string[];
+      createdAt: string;
+    }>
+  > {
+    const rows = await this.coreQuery<{
+      id: string;
+      plugin_id: string;
+      version: string;
+      origin: string;
+      source_code: string;
+      signed_envelope_json: string | null;
+      manifest_json: string;
+      granted_permissions_json: string;
+      granted_hosts_json: string;
+      created_at: string | Date;
+    }>(
+      'SELECT * FROM core_plugin_snapshots WHERE plugin_id = $1 ORDER BY created_at DESC, id DESC',
+      [pluginId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      pluginId: r.plugin_id,
+      version: r.version,
+      origin: r.origin,
+      sourceCode: r.source_code,
+      signedEnvelopeJson: r.signed_envelope_json ?? undefined,
+      manifestJson: r.manifest_json,
+      grantedPermissions: JSON.parse(r.granted_permissions_json || '[]') as string[],
+      grantedHosts: JSON.parse(r.granted_hosts_json || '[]') as string[],
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    }));
+  }
+
+  async runPluginMigrations(
+    pluginDb: PluginDatabase,
+    migrations: PluginMigration[]
+  ): Promise<{ appliedVersions: number[]; totalApplied: number }> {
+    if (!migrations || migrations.length === 0) {
+      return { appliedVersions: [], totalApplied: 0 };
+    }
+    await pluginDb.exec(`
+      CREATE TABLE IF NOT EXISTS plugin_schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        checksum TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    const existingRows = await pluginDb.query<{ version: number | string; checksum: string }>(
+      'SELECT version, checksum FROM plugin_schema_migrations ORDER BY version ASC'
+    );
+    const applied = new Map<number, string>();
+    for (const r of existingRows) {
+      applied.set(Number(r.version), r.checksum);
+    }
+
+    const sorted = [...migrations].sort((a, b) => a.version - b.version);
+    const newlyApplied: number[] = [];
+    for (const mig of sorted) {
+      const checksum = createHash('sha256').update(mig.upSql).digest('hex');
+      if (applied.has(mig.version)) {
+        continue;
+      }
+      await pluginDb.exec(mig.upSql);
+      await pluginDb.query(
+        'INSERT INTO plugin_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+        [mig.version, mig.name, checksum]
+      );
+      applied.set(mig.version, checksum);
+      newlyApplied.push(mig.version);
+    }
+    return { appliedVersions: newlyApplied, totalApplied: applied.size };
   }
 
   async loadPluginBundles(): Promise<

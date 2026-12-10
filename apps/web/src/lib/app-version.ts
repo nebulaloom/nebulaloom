@@ -26,6 +26,72 @@ const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/nebulaloom/nebul
 const GITHUB_MOBILE_MANIFEST_URL =
   'https://github.com/nebulaloom/nebulaloom/releases/latest/download/mobile-latest.json';
 
+let activeServerClientUpdateBaseUrl: string | null = null;
+
+export function setServerClientUpdateBaseUrl(url: string | null | undefined): void {
+  const cleaned = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+  activeServerClientUpdateBaseUrl = /^https?:\/\//i.test(cleaned) ? cleaned : null;
+}
+
+export function getServerClientUpdateBaseUrl(): string | null {
+  return activeServerClientUpdateBaseUrl;
+}
+
+export type ClientServerCompatibilityTier =
+  | 'incompatible_too_old'
+  | 'update_recommended'
+  | 'server_older'
+  | 'compatible';
+
+export interface ServerCompatibilityResult {
+  tier: ClientServerCompatibilityTier;
+  clientVersion: string;
+  coreVersion: string;
+  minClientVersion: string;
+  recommendedClientVersion: string;
+  protocolVersion: number;
+}
+
+export function evaluateServerClientCompatibility(
+  serverMeta: {
+    coreVersion?: string;
+    version?: string;
+    protocolVersion?: number;
+    minClientVersion?: string;
+    recommendedClientVersion?: string;
+  } | null | undefined,
+  clientVersion: string = CLIENT_VERSION
+): ServerCompatibilityResult {
+  const coreVersion = String(serverMeta?.coreVersion || serverMeta?.version || clientVersion)
+    .trim()
+    .replace(/^v/i, '');
+  const minClientVersion = String(serverMeta?.minClientVersion || '0.1.0')
+    .trim()
+    .replace(/^v/i, '');
+  const recommendedClientVersion = String(serverMeta?.recommendedClientVersion || coreVersion)
+    .trim()
+    .replace(/^v/i, '');
+  const protocolVersion = Number(serverMeta?.protocolVersion ?? 2) || 2;
+
+  let tier: ClientServerCompatibilityTier = 'compatible';
+  if (compareSemver(clientVersion, minClientVersion) < 0) {
+    tier = 'incompatible_too_old';
+  } else if (compareSemver(clientVersion, recommendedClientVersion) < 0) {
+    tier = 'update_recommended';
+  } else if (compareSemver(clientVersion, coreVersion) > 0) {
+    tier = 'server_older';
+  }
+
+  return {
+    tier,
+    clientVersion,
+    coreVersion,
+    minClientVersion,
+    recommendedClientVersion,
+    protocolVersion,
+  };
+}
+
 export function detectClientPlatform(locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   if (typeof window === 'undefined') return 'Web';
   const w = window as unknown as {
@@ -88,10 +154,59 @@ export interface ClientUpdateCheckResult {
   androidApk?: AndroidApkAsset;
 }
 
-export async function checkLatestClientRelease(): Promise<ClientUpdateCheckResult> {
+export async function checkLatestClientRelease(options?: {
+  clientUpdateBaseUrl?: string | null;
+}): Promise<ClientUpdateCheckResult> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 12_000);
   try {
+    const customBase = (
+      options?.clientUpdateBaseUrl ??
+      activeServerClientUpdateBaseUrl ??
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+
+    // 0. If the connected server advertises an enterprise intranet update mirror (RFC-005),
+    //    query `${customBase}/mobile-latest.json` (or `latest.json`) first before touching GitHub.
+    if (customBase && /^https?:\/\//i.test(customBase)) {
+      for (const manifestFile of ['mobile-latest.json', 'latest.json']) {
+        try {
+          const mirrorRes = await fetch(`${customBase}/${manifestFile}`, {
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          });
+          if (mirrorRes.ok) {
+            const m = (await mirrorRes.json()) as {
+              version?: string;
+              tag?: string;
+              notes?: string;
+              pub_date?: string;
+              releaseUrl?: string;
+              android?: AndroidApkAsset;
+            };
+            const latestVersion = String(m.version || m.tag || CLIENT_VERSION)
+              .trim()
+              .replace(/^v/i, '');
+            const latestTag = m.tag?.trim() || `v${latestVersion}`;
+            return {
+              currentVersion: CLIENT_VERSION,
+              latestVersion,
+              latestTag,
+              hasUpdate: compareSemver(latestVersion, CLIENT_VERSION) > 0,
+              releaseUrl: m.releaseUrl || customBase,
+              releaseNotes: m.notes,
+              publishedAt: m.pub_date,
+              androidApk: m.android?.url ? m.android : undefined,
+            };
+          }
+        } catch {
+          // Try next manifest file or fall through
+        }
+      }
+    }
+
     // 1. On Android native client, fetch lightweight static `mobile-latest.json` via native HTTP
     //    (bypasses WebView CORS on github.com redirects, zero GitHub REST rate limits, includes exact SHA-256)
     const nativeUpdater = (
