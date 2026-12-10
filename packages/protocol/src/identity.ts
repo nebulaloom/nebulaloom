@@ -29,9 +29,9 @@ export interface CreateWorkspaceInput {
 export const SERVER_ADMIN_ONLY_PERMISSIONS = [
   'core.plugins.manage',
   'core.audit.read',
-  'core.ai.studio',
   'core.models.manage',
   'rtc.tytalk.configure',
+  'rtc.p2p.configure',
 ] as const;
 
 const SERVER_ADMIN_ONLY_SET = new Set<string>(SERVER_ADMIN_ONLY_PERMISSIONS);

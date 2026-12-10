@@ -1508,10 +1508,43 @@ export async function createNebulaLoomServer(
   app.get('/api/security/audit', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.audit.read' });
-      const limit = Number(c.req.query('limit') ?? 80);
+      const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') ?? 80) || 80));
+      if (principal.isServerAdmin !== false) {
+        kernel.policy.assertAllowed({ principal, requiredPermission: 'core.audit.read' });
+        return c.json({
+          scope: 'global',
+          entries: kernel.audit.list(limit),
+          chainVerification: kernel.audit.verifyChain(),
+        });
+      }
+
+      // Workspace admin / sandbox visitor: allow viewing strictly personal / private-sandbox audit entries only
+      const isWorkspaceAdmin =
+        principal.permissions.includes('*') ||
+        principal.permissions.includes('core.audit.read') ||
+        principal.roles.includes('owner') ||
+        principal.roles.includes('admin');
+      if (!isWorkspaceAdmin) {
+        const err = new Error('需要工作区管理员权限才能查看本沙箱审计日志');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const isSharedWs =
+        principal.workspaceId === 'ws_default' || principal.workspaceId === 'ws_public_lobby';
+      const filtered = kernel.audit
+        .allChronological()
+        .filter(
+          (entry) =>
+            entry.actorId === principal.id ||
+            (!isSharedWs && entry.workspaceId === principal.workspaceId)
+        )
+        .slice(-limit)
+        .reverse();
+
       return c.json({
-        entries: kernel.audit.list(limit),
+        scope: 'sandbox',
+        entries: filtered,
         chainVerification: kernel.audit.verifyChain(),
       });
     } catch (err) {
@@ -1521,8 +1554,8 @@ export async function createNebulaLoomServer(
 
   app.post('/api/security/egress-test', async (c) => {
     try {
-      const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      // Pure local rule simulation (zero network requests or side effects) — open to any authenticated user
+      await requirePrincipal(c);
       const body = (await c.req.json()) as {
         url: string;
         allowedHosts?: string[];
@@ -1728,8 +1761,8 @@ export async function createNebulaLoomServer(
   app.get('/api/studio/drafts', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
-      return c.json({ drafts: pluginStudio.listDrafts() });
+      pluginStudio.assertStudioAuthoringAllowed(principal);
+      return c.json({ drafts: pluginStudio.listDrafts(principal) });
     } catch (err) {
       return handleError(c, err);
     }
@@ -1755,7 +1788,7 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/generate/stream', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      pluginStudio.assertStudioAuthoringAllowed(principal);
       const body = (await c.req.json()) as {
         prompt: string;
         name?: string;
@@ -1827,8 +1860,9 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/drafts/:draftId/refine/stream', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      pluginStudio.assertStudioAuthoringAllowed(principal);
       const draftId = c.req.param('draftId');
+      pluginStudio.assertDraftAccess(draftId, principal);
       const body = (await c.req.json()) as {
         instruction: string;
         sourceCode?: string;
@@ -1900,9 +1934,13 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/drafts/:draftId/validate', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      pluginStudio.assertStudioAuthoringAllowed(principal);
       const body = (await c.req.json().catch(() => ({}))) as { sourceCode?: string };
-      const draft = await pluginStudio.validateDraftAsync(c.req.param('draftId'), body.sourceCode);
+      const draft = await pluginStudio.validateDraftAsync(
+        c.req.param('draftId'),
+        body.sourceCode,
+        principal
+      );
       return c.json({ draft });
     } catch (err) {
       return handleError(c, err);
@@ -1912,11 +1950,12 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/drafts/:draftId/revert', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      pluginStudio.assertStudioAuthoringAllowed(principal);
       const body = (await c.req.json()) as { version: number };
       const draft = await pluginStudio.revertDraftRevision(
         c.req.param('draftId'),
-        Number(body.version)
+        Number(body.version),
+        principal
       );
       return c.json({ draft });
     } catch (err) {
@@ -1939,7 +1978,12 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/drafts/:draftId/publish-hub', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const draft = await pluginStudio.validateDraftAsync(c.req.param('draftId'));
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const draft = await pluginStudio.validateDraftAsync(
+        c.req.param('draftId'),
+        undefined,
+        principal
+      );
       if (!draft.sandboxCompileOk || !draft.scanReport?.passed) {
         return c.json({ error: '插件未通过沙箱编译、Dry-Run 或静态安全扫描，禁止推送到 Hub' }, 400);
       }

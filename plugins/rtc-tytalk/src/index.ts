@@ -1053,12 +1053,19 @@ export const rtcTytalkPlugin = definePlugin({
     ctx.actions.register('get_config', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const cfg = await getConfigValues();
+      const maskAppId = (raw: string): string => {
+        if (!raw) return '';
+        if (raw.length <= 8) return `${raw.slice(0, 2)}****`;
+        return `${raw.slice(0, 4)}****${raw.slice(-4)}`;
+      };
+      const isServerAdmin = principal.isServerAdmin !== false;
       return {
         baseUrl: cfg.baseUrl,
-        appId: cfg.appId,
+        appId: isServerAdmin ? cfg.appId : maskAppId(cfg.appId),
         hasAppSecret: Boolean(cfg.appSecret),
         defaultProfile: cfg.defaultProfile,
         defaultSlotCount: cfg.defaultSlotCount,
+        readOnlyPreview: !isServerAdmin,
       };
     });
 

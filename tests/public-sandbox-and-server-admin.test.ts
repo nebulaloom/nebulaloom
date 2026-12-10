@@ -27,7 +27,13 @@ describe('Multi-User Public Sandbox, 1-Click Guest Try, Public Lobby & Server-Ad
 
   const bootMultiUserServer = async () => {
     const bundle = await createNebulaLoomServer({
-      autoEnablePlugins: ['official.auth-org', 'official.im', 'official.docs'],
+      autoEnablePlugins: [
+        'official.auth-org',
+        'official.im',
+        'official.docs',
+        'official.rtc-p2p',
+        'official.rtc-tytalk',
+      ],
     });
     bundles.push(bundle);
 
@@ -167,18 +173,13 @@ describe('Multi-User Public Sandbox, 1-Click Guest Try, Public Lobby & Server-Ad
     expect(bobBody.workspace.id).not.toBe(aliceBody.workspace.id);
     expect(bobBody.workspace.id).not.toBe('ws_default');
 
-    // 4. Server-Admin vs Workspace-Admin privilege separation:
-    // Alice (Workspace Admin) MUST be blocked from ALL instance-global admin endpoints!
+    // 4. Server-Admin vs Workspace-Admin 95/5 privilege boundary:
+    // (a) Global red-line actions MUST remain strictly blocked (403) for Workspace Admins
     const disablePluginRes = await bundle.app.request('/api/plugins/official.docs/disable', {
       method: 'POST',
       headers: { Authorization: `Bearer ${aliceToken}` },
     });
     expect(disablePluginRes.status).toBe(403);
-
-    const auditRes = await bundle.app.request('/api/security/audit', {
-      headers: { Authorization: `Bearer ${aliceToken}` },
-    });
-    expect(auditRes.status).toBe(403);
 
     const policyRes = await bundle.app.request('/api/workspaces/policy', {
       method: 'PUT',
@@ -195,11 +196,160 @@ describe('Multi-User Public Sandbox, 1-Click Guest Try, Public Lobby & Server-Ad
     });
     expect(identityRes.status).toBe(403);
 
-    // Meanwhile Server Super Admin CAN read audit logs & update global policy
+    const modelMutateRes = await bundle.app.request('/api/harness/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        id: 'evil-model',
+        name: 'Evil',
+        provider: 'openai-compatible',
+        model: 'gpt-x',
+        apiKey: 'sk-123',
+      }),
+    });
+    expect(modelMutateRes.status).toBe(403);
+
+    // (b) Scoped sandbox audit logs: Alice sees ONLY her own / personal sandbox entries (zero admin/bob leaks)
+    const auditRes = await bundle.app.request('/api/security/audit', {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(auditRes.status).toBe(200);
+    const aliceAuditBody = (await auditRes.json()) as {
+      scope: string;
+      entries: Array<{ actorId: string; workspaceId: string }>;
+      chainVerification: { valid: boolean };
+    };
+    expect(aliceAuditBody.scope).toBe('sandbox');
+    expect(aliceAuditBody.chainVerification.valid).toBe(true);
+    for (const entry of aliceAuditBody.entries) {
+      const ownedByAlice =
+        entry.actorId === aliceBody.session.principal.id ||
+        entry.workspaceId === aliceBody.workspace.id;
+      expect(ownedByAlice).toBe(true);
+    }
+
+    // (c) Live SSRF egress firewall tester is open to authenticated sandbox users (zero network side effects)
+    const egressTestRes = await bundle.app.request('/api/security/egress-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ url: 'http://169.254.169.254/latest/meta-data' }),
+    });
+    expect(egressTestRes.status).toBe(200);
+    const egressTestBody = (await egressTestRes.json()) as { allowed: boolean };
+    expect(egressTestBody.allowed).toBe(false);
+
+    // (d) TyTalk config: Admin saves App ID; Alice gets masked read-only preview and CANNOT overwrite
+    const adminSaveTytalk = await bundle.app.request(
+      '/api/plugins/official.rtc-tytalk/actions/save_config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          baseUrl: 'https://app.tytalk.cn',
+          appId: 'app_1234567890abcd',
+          appSecret: 'super-secret-tytalk-key',
+        }),
+      }
+    );
+    expect(adminSaveTytalk.status).toBe(200);
+
+    const aliceReadTytalk = await bundle.app.request(
+      '/api/plugins/official.rtc-tytalk/actions/get_config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(aliceReadTytalk.status).toBe(200);
+    const aliceTytalkCfg = (await aliceReadTytalk.json()) as {
+      result: { appId: string; readOnlyPreview?: boolean; hasAppSecret: boolean };
+    };
+    expect(aliceTytalkCfg.result.readOnlyPreview).toBe(true);
+    expect(aliceTytalkCfg.result.appId).toBe('app_****abcd');
+    expect(aliceTytalkCfg.result.hasAppSecret).toBe(true);
+
+    const aliceSaveTytalkFail = await bundle.app.request(
+      '/api/plugins/official.rtc-tytalk/actions/save_config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+        body: JSON.stringify({ baseUrl: 'https://evil.example', appId: 'hijack' }),
+      }
+    );
+    expect(aliceSaveTytalkFail.status).toBe(403);
+
+    const aliceSaveP2pFail = await bundle.app.request(
+      '/api/plugins/official.rtc-p2p/actions/save_config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+        body: JSON.stringify({ stunUrls: ['stun:evil.example:3478'] }),
+      }
+    );
+    expect(aliceSaveP2pFail.status).toBe(403);
+
+    // (e) AI Plugin Studio: Alice can author & validate her OWN draft; Bob CANNOT see/validate it;
+    //     Alice CANNOT hot-install globally (/publish) or push to Hub (/publish-hub)!
+    const aliceGenRes = await bundle.app.request('/api/studio/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ prompt: '做一个简单的团队投票插件' }),
+    });
+    expect(aliceGenRes.status).toBe(200);
+    const aliceDraft = ((await aliceGenRes.json()) as { draft: { draftId: string; sandboxCompileOk: boolean } }).draft;
+    expect(aliceDraft.draftId).toBeTruthy();
+
+    const aliceListDrafts = await bundle.app.request('/api/studio/drafts', {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(aliceListDrafts.status).toBe(200);
+    const aliceDraftsBody = (await aliceListDrafts.json()) as { drafts: Array<{ draftId: string }> };
+    expect(aliceDraftsBody.drafts.some((d) => d.draftId === aliceDraft.draftId)).toBe(true);
+
+    const bobListDrafts = await bundle.app.request('/api/studio/drafts', {
+      headers: { Authorization: `Bearer ${bobToken}` },
+    });
+    expect(bobListDrafts.status).toBe(200);
+    const bobDraftsBody = (await bobListDrafts.json()) as { drafts: Array<{ draftId: string }> };
+    expect(bobDraftsBody.drafts.some((d) => d.draftId === aliceDraft.draftId)).toBe(false);
+
+    const bobValidateAliceFail = await bundle.app.request(
+      `/api/studio/drafts/${aliceDraft.draftId}/validate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bobToken}` },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(bobValidateAliceFail.status).toBe(403);
+
+    const alicePublishGlobalFail = await bundle.app.request(
+      `/api/studio/drafts/${aliceDraft.draftId}/publish`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${aliceToken}` },
+      }
+    );
+    expect(alicePublishGlobalFail.status).toBe(403);
+
+    const alicePublishHubFail = await bundle.app.request(
+      `/api/studio/drafts/${aliceDraft.draftId}/publish-hub`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(alicePublishHubFail.status).toBe(403);
+
+    // Meanwhile Server Super Admin CAN read global audit logs & update global policy
     const adminAuditRes = await bundle.app.request('/api/security/audit', {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(adminAuditRes.status).toBe(200);
+    const adminAuditBody = (await adminAuditRes.json()) as { scope: string };
+    expect(adminAuditBody.scope).toBe('global');
 
     // 5. Cross-sandbox strict isolation:
     // Alice creates a message in her sandbox; Bob cannot read it or add Alice by username guess

@@ -135,6 +135,7 @@ export function HarnessAndStudioView({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l } = useI18n();
+  const isServerAdmin = bootstrap.principal?.isServerAdmin !== false;
   const [tab, setTab] = useState<'agent' | 'studio' | 'models'>('agent');
 
   // Agent state
@@ -1791,31 +1792,56 @@ export function HarnessAndStudioView({
                           </div>
                         )}
 
+                        {!isServerAdmin && (
+                          <div className="rounded-xl bg-indigo-950/60 border border-indigo-500/35 px-3.5 py-2.5 text-xs text-indigo-200">
+                            {activeDraft.sandboxCompileOk && activeDraft.scanReport?.passed
+                              ? l(
+                                  '🎉 沙箱三关校验已全部通过！公开体验服为保护共享实例，禁止将个人草稿热安装到全服；私有部署后可在此一键热上线给全员使用。',
+                                  'All 3 sandbox gates passed! Global hot-install is protected on the shared demo instance; self-host NebulaLoom to hot-install for your whole org.'
+                                )
+                              : l(
+                                  '公开体验模式：你可以完整体验 AI 生成插件、多轮迭代、静态安全扫描与沙箱 Dry-Run 试跑（草稿仅自己可见）；全服热安装与推送 Hub 仅限私有部署超管操作。',
+                                  'Public sandbox mode: full AI authoring, iterative refinement, security scanning & dry-run are open (drafts are private to you); global hot-install is self-hosted admin only.'
+                                )}
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
                           <button
                             type="button"
                             disabled={
+                              !isServerAdmin ||
                               studioBusy ||
                               !activeDraft.sandboxCompileOk ||
                               !activeDraft.scanReport?.passed
                             }
+                            title={
+                              isServerAdmin
+                                ? undefined
+                                : l('公开体验服保护共享实例，私有部署后可一键热上线', 'Protected in public demo; available on self-hosted instances')
+                            }
                             onClick={() => void handlePublishDraft()}
-                            className="py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                            className="py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Rocket className="w-4 h-4" />
-                            审核通过并热安装到当前工作台
+                            {isServerAdmin
+                              ? '审核通过并热安装到当前工作台'
+                              : '热安装到工作台（私有部署可用）'}
                           </button>
                           <button
                             type="button"
                             disabled={
+                              !isServerAdmin ||
                               studioBusy ||
                               !activeDraft.sandboxCompileOk ||
                               !activeDraft.scanReport?.passed
                             }
                             onClick={() => void handlePublishToHub()}
-                            className="py-2.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-300 cursor-pointer disabled:opacity-40"
+                            className="py-2.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
-                            一键推送发布到中心插件市场 (Hub)
+                            {isServerAdmin
+                              ? '一键推送发布到中心插件市场 (Hub)'
+                              : '推送至中心市场（私有部署可用）'}
                           </button>
                         </div>
                       </div>
@@ -1831,6 +1857,14 @@ export function HarnessAndStudioView({
       {/* TAB 3: MODEL GATEWAY */}
       {tab === 'models' && (
         <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full space-y-5">
+          {!isServerAdmin && (
+            <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/50 px-4 py-3 text-xs text-indigo-200 leading-relaxed">
+              {l(
+                '当前为公开体验环境，已预配共享模型网关供免费试用（保护全局模型密钥不被篡改）。私有部署后可在此自由接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama，并配置企业涉密数据 DLP 路由。',
+                'Public sandbox preview: shared models are preconfigured for free testing while global API keys remain protected. Self-host NebulaLoom to connect your own DeepSeek / OpenAI / Anthropic / Ollama models.'
+              )}
+            </div>
+          )}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
             <div className="text-sm font-semibold text-white">已配置的模型列表（模型中立网关）</div>
             <div className="space-y-2">
@@ -1861,15 +1895,17 @@ export function HarnessAndStudioView({
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           {m.hasApiKey ? '密钥已加密' : '无需密钥'}
                         </span>
-                        <button
-                          type="button"
-                          disabled={testingModelId !== null}
-                          onClick={() => void handleTestModel(m.id)}
-                          className="px-2.5 py-1 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] cursor-pointer disabled:opacity-50"
-                        >
-                          {testingModelId === m.id ? '测试中...' : '测试连接'}
-                        </button>
-                        {m.id !== 'builtin-demo' && (
+                        {isServerAdmin && (
+                          <button
+                            type="button"
+                            disabled={testingModelId !== null}
+                            onClick={() => void handleTestModel(m.id)}
+                            className="px-2.5 py-1 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            {testingModelId === m.id ? '测试中...' : '测试连接'}
+                          </button>
+                        )}
+                        {isServerAdmin && m.id !== 'builtin-demo' && (
                           <>
                             <button
                               type="button"
@@ -2067,9 +2103,15 @@ export function HarnessAndStudioView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                disabled={!isServerAdmin}
+                title={
+                  isServerAdmin
+                    ? undefined
+                    : l('公开体验服保护全局模型密钥，私有部署可保存接入', 'Protected in public sandbox; available on self-hosted instances')
+                }
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                保存并加密存储密钥
+                {isServerAdmin ? '保存并加密存储密钥' : '保存配置（私有部署可用）'}
               </button>
               <button
                 type="button"

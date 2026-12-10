@@ -41,11 +41,13 @@ interface TytalkMeetingRecord {
 
 export function TytalkView({
   canConfigure = true,
+  canViewConfig = true,
   realtimeTick = 0,
   onJoinSession,
   onToast,
 }: {
   canConfigure?: boolean;
+  canViewConfig?: boolean;
   realtimeTick?: number;
   onJoinSession: (session: TytalkJoinSession) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
@@ -253,7 +255,7 @@ export function TytalkView({
             {l('设备与权限自检', 'Device & Permission Check')}
           </button>
 
-          {canConfigure && (
+          {(canConfigure || canViewConfig) && (
             <button
               onClick={() => setShowConfigDrawer((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer transition ${
@@ -269,15 +271,31 @@ export function TytalkView({
         </div>
       </div>
 
-      {/* Collapsible Admin Server Config Drawer */}
-      {canConfigure && showConfigDrawer && (
+      {/* Collapsible Admin Server Config Drawer (read-only preview + live connectivity test in public sandbox) */}
+      {(canConfigure || canViewConfig) && showConfigDrawer && (
         <form
-          onSubmit={handleSaveConfig}
+          onSubmit={(e) => {
+            if (!canConfigure) {
+              e.preventDefault();
+              onToast(
+                l(
+                  '公开体验环境已预配共享 TyTalk 集群；自部署实例可自由修改并保存配置',
+                  'Shared TyTalk cluster is preconfigured in public sandbox; self-hosted admins can edit freely'
+                ),
+                'info'
+              );
+              return;
+            }
+            void handleSaveConfig(e);
+          }}
           className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 space-y-3.5 shadow-xl"
         >
           <div className="flex items-center justify-between">
             <div className="text-sm font-semibold text-white flex items-center gap-2">
-              <Settings2 className="w-4 h-4 text-indigo-400" /> TyTalk 集群与 App 凭证（管理员）
+              <Settings2 className="w-4 h-4 text-indigo-400" />
+              {canConfigure
+                ? l('TyTalk 集群与 App 凭证（管理员）', 'TyTalk Cluster & App Credentials (Admin)')
+                : l('TyTalk 集群与 App 凭证（只读预览）', 'TyTalk Cluster & Credentials (Read-Only Preview)')}
             </div>
             <button
               type="button"
@@ -288,15 +306,25 @@ export function TytalkView({
             </button>
           </div>
 
+          {!canConfigure && (
+            <div className="rounded-xl bg-indigo-950/60 border border-indigo-500/35 px-3.5 py-2.5 text-xs text-indigo-200">
+              {l(
+                '当前为公开体验环境，已预配共享 TyTalk 集群供免费试用（App ID 已脱敏保护）。你可以点击下方「测试集群连通性」验证链路，自部署实例后可自由修改并保存自己的 TyTalk 凭证。',
+                'Public sandbox preview: a shared TyTalk cluster is preconfigured (App ID masked). You can test cluster connectivity live below; self-hosted deployments unlock full editing.'
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">TyTalk 控制面地址</label>
               <input
                 required
+                readOnly={!canConfigure}
                 value={config.baseUrl}
                 onChange={(e) => setConfig({ ...config, baseUrl: e.target.value })}
                 placeholder="https://app.tytalk.cn"
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
             <div>
@@ -305,28 +333,31 @@ export function TytalkView({
                 type="number"
                 min={2}
                 max={16}
+                readOnly={!canConfigure}
                 value={config.defaultSlotCount}
                 onChange={(e) => setConfig({ ...config, defaultSlotCount: Number(e.target.value) })}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white read-only:opacity-70"
               />
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">X-App-Id</label>
               <input
+                readOnly={!canConfigure}
                 value={config.appId}
                 onChange={(e) => setConfig({ ...config, appId: e.target.value })}
                 placeholder="输入 TyTalk App ID"
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">X-App-Secret（留空保留原密钥）</label>
               <input
                 type="password"
+                readOnly={!canConfigure}
                 value={appSecretInput}
                 onChange={(e) => setAppSecretInput(e.target.value)}
                 placeholder={config.hasAppSecret ? '已通过 AES-256 加密托管' : '输入 App Secret'}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
           </div>
@@ -334,10 +365,15 @@ export function TytalkView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
-              disabled={busy}
-              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              disabled={busy || !canConfigure}
+              title={
+                canConfigure
+                  ? undefined
+                  : l('公开体验环境仅支持只读预览，私有部署可保存修改', 'Read-only in public sandbox; editable on self-hosted instances')
+              }
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              保存配置
+              {canConfigure ? l('保存配置', 'Save Settings') : l('保存配置（私有部署可用）', 'Save (Self-Hosted)')}
             </button>
             <button
               type="button"

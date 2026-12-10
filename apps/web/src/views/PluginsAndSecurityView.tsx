@@ -56,8 +56,10 @@ export function PluginsAndSecurityView({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l } = useI18n();
+  const isServerAdmin = bootstrap.principal?.isServerAdmin !== false;
   const [tab, setTab] = useState<'plugins' | 'hub' | 'security'>('plugins');
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
+  const [auditScope, setAuditScope] = useState<'global' | 'sandbox'>('global');
   const [chainValid, setChainValid] = useState<{ valid: boolean; reason?: string }>({ valid: true });
   const [egressUrl, setEgressUrl] = useState('http://169.254.169.254/latest/meta-data');
   const [egressRes, setEgressRes] = useState<{ allowed: boolean; reason: string } | null>(null);
@@ -189,11 +191,13 @@ export function PluginsAndSecurityView({
   const loadAudit = async () => {
     try {
       const res = await apiRequest<{
+        scope?: 'global' | 'sandbox';
         entries: AuditEntry[];
         chainVerification: { valid: boolean; reason?: string };
       }>('/api/security/audit?limit=50');
       setAuditLogs(res.entries);
       setChainValid(res.chainVerification);
+      if (res.scope) setAuditScope(res.scope);
     } catch {
       // May not have audit permission under restricted roles
     }
@@ -341,6 +345,20 @@ export function PluginsAndSecurityView({
         </div>
       </div>
 
+      {!isServerAdmin && (
+        <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/45 px-4 py-3 text-xs text-indigo-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="font-semibold text-white">
+              {l('公开体验模式 · 全局只读保护：', 'Public Sandbox · Global Read-Only Guard: ')}
+            </span>
+            {l(
+              '你可以自由浏览全部插件与权限声明、体验 SSRF 防火墙在线攻防演练、查看本沙箱 SHA-256 审计链与 Hub 市场；全局插件启停/熔断/导入仅限私有部署超管控制。',
+              'Browse all plugins & permission manifests, test the live SSRF firewall, inspect your sandbox SHA-256 audit chain & browse Hub; global enable/disable/quarantine/install are reserved for self-hosted super admins.'
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === 'plugins' ? (
         <div className="space-y-4">
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -365,14 +383,21 @@ export function PluginsAndSecurityView({
               />
               <button
                 type="button"
-                disabled={importingBundle}
+                disabled={importingBundle || !isServerAdmin}
+                title={
+                  isServerAdmin
+                    ? undefined
+                    : l('公开体验服禁止修改全局插件，私有部署后可自由导入', 'Self-hosted super admin only')
+                }
                 onClick={() => bundleInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Upload className="w-3.5 h-3.5" />
-                {importingBundle
-                  ? l('扫描并安装中...', 'Scanning & installing...')
-                  : l('导入本地插件 (.js / .mjs)', 'Import Local Plugin (.js / .mjs)')}
+                {!isServerAdmin
+                  ? l('导入本地插件（私有部署可用）', 'Import Plugin (Self-Hosted)')
+                  : importingBundle
+                    ? l('扫描并安装中...', 'Scanning & installing...')
+                    : l('导入本地插件 (.js / .mjs)', 'Import Local Plugin (.js / .mjs)')}
               </button>
             </div>
           </div>
@@ -472,9 +497,14 @@ export function PluginsAndSecurityView({
 
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
                   <button
-                    disabled={busyPluginId !== null || p.status === 'quarantined'}
+                    disabled={!isServerAdmin || busyPluginId !== null || p.status === 'quarantined'}
+                    title={
+                      isServerAdmin
+                        ? undefined
+                        : l('公开体验服全局只读，私有部署后可自由启停任意插件', 'Protected in public demo; full control on self-hosted instances')
+                    }
                     onClick={() => void togglePlugin(p)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       isEnabled
                         ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                         : 'bg-indigo-600 hover:bg-indigo-500 text-white'
@@ -484,7 +514,7 @@ export function PluginsAndSecurityView({
                     {isEnabled ? '停用插件' : '启用插件'}
                   </button>
 
-                  {isCommercial && p.licenseStatus !== 'valid' && bootstrap.devLicenseHelperAvailable && (
+                  {isServerAdmin && isCommercial && p.licenseStatus !== 'valid' && bootstrap.devLicenseHelperAvailable && (
                     <button
                       disabled={busyPluginId !== null}
                       onClick={() => void handleIssueDevLicense(p)}
@@ -494,7 +524,7 @@ export function PluginsAndSecurityView({
                     </button>
                   )}
 
-                  {isEnabled && (
+                  {isServerAdmin && isEnabled && (
                     <button
                       onClick={() => void handleExport(p)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
@@ -504,9 +534,14 @@ export function PluginsAndSecurityView({
                   )}
 
                   <button
-                    disabled={busyPluginId !== null}
+                    disabled={!isServerAdmin || busyPluginId !== null}
+                    title={
+                      isServerAdmin
+                        ? undefined
+                        : l('公开体验服禁止全局熔断，私有部署后可一键隔离', 'Self-hosted super admin only')
+                    }
                     onClick={() => void handleQuarantine(p)}
-                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-xs cursor-pointer"
+                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ShieldAlert className="w-3.5 h-3.5" />
                     {p.status === 'quarantined' ? '解除隔离' : '安全熔断'}
@@ -641,12 +676,21 @@ export function PluginsAndSecurityView({
                     />
                   )}
                   <button
-                    disabled={busyPluginId !== null}
+                    disabled={!isServerAdmin || busyPluginId !== null}
+                    title={
+                      isServerAdmin
+                        ? undefined
+                        : l('公开体验服保护共享实例，私有部署后可一键安装市场插件', 'Self-hosted super admin only')
+                    }
                     onClick={() => void handleInstallFromHub(hp)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
-                    {busyPluginId === hp.id ? '下载验签安装中...' : '下载、Ed25519 验签并安装'}
+                    {!isServerAdmin
+                      ? '安装至本实例（私有部署可用）'
+                      : busyPluginId === hp.id
+                        ? '下载验签安装中...'
+                        : '下载、Ed25519 验签并安装'}
                   </button>
                 </div>
               ))}
@@ -712,8 +756,11 @@ export function PluginsAndSecurityView({
           {/* Tamper-Evident Audit Chain */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-white">
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
                 Layer 7 不可篡改 SHA-256 哈希链审计日志
+                <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                  {auditScope === 'sandbox' ? '仅本人 / 本沙箱记录' : '全实例审计视图'}
+                </span>
               </div>
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${

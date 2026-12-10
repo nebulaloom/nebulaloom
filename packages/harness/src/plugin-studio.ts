@@ -78,6 +78,7 @@ export interface StudioPluginDraft {
   conversation: StudioConversationMessage[];
   revisions: StudioRevisionSnapshot[];
   createdBy: string;
+  workspaceId?: string;
   createdAt: string;
 }
 
@@ -1032,12 +1033,39 @@ export class PluginStudio {
     private readonly modelGateway: ModelGateway
   ) {}
 
-  listDrafts(): StudioPluginDraft[] {
-    return [...this.drafts.values()].reverse();
+  listDrafts(principal?: Principal): StudioPluginDraft[] {
+    const all = [...this.drafts.values()].reverse();
+    if (principal && principal.isServerAdmin === false) {
+      return all.filter((d) => d.createdBy === principal.id);
+    }
+    return all;
   }
 
   getDraft(draftId: string): StudioPluginDraft | undefined {
     return this.drafts.get(draftId);
+  }
+
+  assertStudioAuthoringAllowed(principal: Principal): void {
+    const canStudio = this.kernel.policy.evaluate({
+      principal,
+      requiredPermission: 'core.ai.studio',
+    }).allowed;
+    if (canStudio) return;
+    this.kernel.policy.assertAllowed({
+      principal,
+      requiredPermission: 'core.ai.use',
+    });
+  }
+
+  assertDraftAccess(draftId: string, principal?: Principal): StudioPluginDraft {
+    const draft = this.drafts.get(draftId);
+    if (!draft) throw new Error(`Draft "${draftId}" not found`);
+    if (principal && principal.isServerAdmin === false && draft.createdBy !== principal.id) {
+      const err = new Error('仅可访问和操作本人创建的 Plugin Studio 草稿');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    return draft;
   }
 
   private async verifySourceCode(
@@ -1172,10 +1200,7 @@ export class PluginStudio {
     signal?: AbortSignal;
     onEvent?: (ev: StudioAgentEvent) => void;
   }): Promise<StudioPluginDraft> {
-    this.kernel.policy.assertAllowed({
-      principal: input.principal,
-      requiredPermission: 'core.ai.studio',
-    });
+    this.assertStudioAuthoringAllowed(input.principal);
 
     const inferredName = input.name?.trim() || this.inferPluginName(input.prompt);
     const pluginId = input.pluginId?.trim() || slugifyPluginId(inferredName);
@@ -1209,6 +1234,7 @@ export class PluginStudio {
       ],
       revisions: [],
       createdBy: input.principal.id,
+      workspaceId: input.principal.workspaceId,
       createdAt: new Date().toISOString(),
     };
 
@@ -1429,13 +1455,9 @@ export class PluginStudio {
     signal?: AbortSignal;
     onEvent?: (ev: StudioAgentEvent) => void;
   }): Promise<StudioPluginDraft> {
-    this.kernel.policy.assertAllowed({
-      principal: input.principal,
-      requiredPermission: 'core.ai.studio',
-    });
+    this.assertStudioAuthoringAllowed(input.principal);
 
-    const draft = this.drafts.get(input.draftId);
-    if (!draft) throw new Error(`Draft "${input.draftId}" not found`);
+    const draft = this.assertDraftAccess(input.draftId, input.principal);
 
     if (input.currentSourceCode !== undefined) {
       draft.sourceCode = input.currentSourceCode;
@@ -1789,9 +1811,12 @@ export class PluginStudio {
   /**
    * Full async verification including VM Compile + Security Scan + Live Runtime Dry-Run.
    */
-  async validateDraftAsync(draftId: string, updatedSourceCode?: string): Promise<StudioPluginDraft> {
-    const draft = this.drafts.get(draftId);
-    if (!draft) throw new Error(`Draft "${draftId}" not found`);
+  async validateDraftAsync(
+    draftId: string,
+    updatedSourceCode?: string,
+    principal?: Principal
+  ): Promise<StudioPluginDraft> {
+    const draft = this.assertDraftAccess(draftId, principal);
 
     if (updatedSourceCode !== undefined && updatedSourceCode !== draft.sourceCode) {
       draft.generationMode = 'manual';
@@ -1804,12 +1829,15 @@ export class PluginStudio {
     return this.cloneDraft(draft);
   }
 
-  async revertDraftRevision(draftId: string, version: number): Promise<StudioPluginDraft> {
-    const draft = this.drafts.get(draftId);
-    if (!draft) throw new Error(`Draft "${draftId}" not found`);
+  async revertDraftRevision(
+    draftId: string,
+    version: number,
+    principal?: Principal
+  ): Promise<StudioPluginDraft> {
+    const draft = this.assertDraftAccess(draftId, principal);
     const target = draft.revisions.find((r) => r.version === version);
     if (!target) throw new Error(`Revision v${version} not found for draft "${draftId}"`);
-    return this.validateDraftAsync(draftId, target.sourceCode);
+    return this.validateDraftAsync(draftId, target.sourceCode, principal);
   }
 
   async publishDraft(
@@ -1817,16 +1845,13 @@ export class PluginStudio {
     adminPrincipal: Principal,
     options?: { autoEnable?: boolean }
   ): Promise<{ draft: StudioPluginDraft; record: InstalledPluginRecord }> {
-    this.kernel.policy.assertAllowed({
-      principal: adminPrincipal,
-      requiredPermission: 'core.ai.studio',
-    });
+    this.assertStudioAuthoringAllowed(adminPrincipal);
     this.kernel.policy.assertAllowed({
       principal: adminPrincipal,
       requiredPermission: 'core.plugins.manage',
     });
 
-    const draft = await this.validateDraftAsync(draftId);
+    const draft = await this.validateDraftAsync(draftId, undefined, adminPrincipal);
     if (!draft.sandboxCompileOk || !draft.manifest || !draft.scanReport?.passed) {
       throw new Error(
         `Cannot publish draft "${draftId}": failed sandbox compilation, dry-run, or security scan (${draft.sandboxError ?? 'critical findings'})`

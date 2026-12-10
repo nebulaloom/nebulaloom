@@ -384,8 +384,11 @@ export function RtcP2pView({
                 </button>
               </div>
             ) : (
-              <div className="text-[11px] text-slate-500">
-                {l('仅管理员可修改 STUN/TURN 配置', 'Only workspace admins can edit ICE settings')}
+              <div className="rounded-xl bg-indigo-950/50 border border-indigo-500/30 px-3.5 py-2 text-xs text-indigo-200">
+                {l(
+                  '当前为公开体验环境（只读预览），已内置高可用公网 STUN 节点并开放上方「检测 NAT / STUN」实时探测；自部署实例后可自由配置自建 coturn 与人数上限。',
+                  'Public sandbox read-only preview: public STUN servers are preloaded and live NAT probing is enabled; self-hosted deployments unlock custom TURN editing.'
+                )}
               </div>
             )}
           </form>

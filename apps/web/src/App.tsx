@@ -1932,8 +1932,9 @@ function AuthenticatedWorkspaceApp() {
             <RtcP2pView
               key={`p2p-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               canConfigure={Boolean(
-                (bootstrap.principal?.permissions ?? []).includes('*') ||
-                  (bootstrap.principal?.permissions ?? []).includes('rtc.p2p.configure')
+                bootstrap.principal?.isServerAdmin !== false &&
+                  ((bootstrap.principal?.permissions ?? []).includes('*') ||
+                    (bootstrap.principal?.permissions ?? []).includes('rtc.p2p.configure'))
               )}
               realtimeTick={realtimeTick}
               onJoinSession={(s) => setActiveP2pSession(s)}
@@ -1944,8 +1945,14 @@ function AuthenticatedWorkspaceApp() {
             <TytalkView
               key={`tytalk-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               canConfigure={Boolean(
+                bootstrap.principal?.isServerAdmin !== false &&
+                  ((bootstrap.principal?.permissions ?? []).includes('*') ||
+                    (bootstrap.principal?.permissions ?? []).includes('rtc.tytalk.configure'))
+              )}
+              canViewConfig={Boolean(
                 (bootstrap.principal?.permissions ?? []).includes('*') ||
-                  (bootstrap.principal?.permissions ?? []).includes('rtc.tytalk.configure')
+                  (bootstrap.principal?.permissions ?? []).includes('rtc.tytalk.configure') ||
+                  (bootstrap.principal?.permissions ?? []).includes('rtc.meeting.start')
               )}
               realtimeTick={realtimeTick}
               onJoinSession={(s) => setActiveTytalkSession(s)}
