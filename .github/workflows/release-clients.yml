@@ -28,7 +28,7 @@ jobs:
         include:
           - id: macos-all
             label: macOS Apple Silicon + Intel
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
           - id: windows-x64
