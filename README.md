@@ -13,7 +13,7 @@
 *One unified client for team chat, docs, meetings, tasks, approvals, and AI automation — extend with plugins anytime, never obsolete.*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.5-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.6-4F46E5?style=flat-square" /></a>
   <a href="https://test.nebulaloom.com"><img alt="Live Demo" src="https://img.shields.io/badge/live_demo-test.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -121,7 +121,7 @@ Verify readiness anytime via `GET /api/health` (reports version, uptime, active 
 ```bash
 pnpm install        # Install workspace dependencies
 pnpm build          # Build all core packages, 10 official plugins & Web client
-pnpm test           # Run 28 security, interop & end-to-end test suites (74 tests)
+pnpm test           # Run 28 security, interop & end-to-end test suites (75 tests)
 pnpm start          # Start Organization OS on http://127.0.0.1:3100 (embedded PGlite)
 pnpm run hub        # (Optional) Start Central Developer Hub on http://127.0.0.1:3200
 ```

@@ -19,8 +19,15 @@ import {
   runSandboxedTransform,
   type TemplateScope,
 } from './sandbox-script.js';
-import { AUTOMATION_TEMPLATES, buildHeuristicFlowFromPrompt } from './templates.js';
+import {
+  AUTOMATION_TEMPLATES,
+  RECOMMENDED_TASKS,
+  buildHeuristicFlowFromPrompt,
+  describeCronHuman,
+  parseScheduleFromPrompt,
+} from './templates.js';
 import type {
+  AutomationComposerOptions,
   AutomationFlow,
   AutomationRunRecord,
   AutomationRunStatus,
@@ -31,14 +38,18 @@ import type {
 } from './types.js';
 
 export type {
+  AutomationComposerOptions,
   AutomationFlow,
+  AutomationRecommendedTask,
   AutomationRunRecord,
   AutomationStep,
   AutomationStepLog,
   AutomationTemplate,
   AutomationTriggerConfig,
   AutomationTriggerType,
+  ParsedScheduleInfo,
 } from './types.js';
+export { describeCronHuman, parseScheduleFromPrompt, RECOMMENDED_TASKS } from './templates.js';
 
 const egressGuard = new EgressGuard();
 const MAX_STEPS_PER_FLOW = 20;
@@ -1176,7 +1187,95 @@ export const automationPlugin = definePlugin({
 
     ctx.actions.register('list_templates', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'automation.flow.read');
-      return { templates: AUTOMATION_TEMPLATES };
+      return { templates: AUTOMATION_TEMPLATES, recommendedTasks: RECOMMENDED_TASKS };
+    });
+
+    ctx.actions.register('list_connectors', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'automation.flow.read');
+      const hasIm = Boolean(ctx.capabilities.get('cap:messaging/v1'));
+      const hasDocs = Boolean(ctx.capabilities.get('cap:docs/v1'));
+      const hasTasks = Boolean(ctx.capabilities.get('cap:tasks/v1'));
+      const hasRtc = Boolean(ctx.capabilities.get('cap:rtc/v1'));
+      const hasOpenclaw = Boolean(ctx.capabilities.get('cap:openclaw/v1'));
+      const aiCap = ctx.capabilities.get<AiGatewayCapabilityV1>('cap:ai-gateway/v1');
+      const models = aiCap ? aiCap.listModels() : [];
+      return {
+        connectors: [
+          {
+            id: 'sandbox',
+            name: 'JS 隔离沙箱与持久化 KV',
+            nameEn: 'Isolated JS VM & Persistent KV',
+            kind: 'runtime',
+            active: true,
+            description: '内置 1500ms 隔离脚本引擎与跨次运行状态存储，支持数据清洗、去重与历史对比。',
+            descriptionEn: 'Built-in 1500ms isolated VM with persistent per-flow KV state for ETL and delta checks.',
+          },
+          {
+            id: 'im',
+            name: '团队消息（IM 群聊与卡片）',
+            nameEn: 'Team Messaging (IM & A2UI Cards)',
+            kind: 'plugin',
+            active: hasIm,
+            description: '向任意群聊发送汇总播报、A2UI 交互卡片与人工审批确认门禁。',
+            descriptionEn: 'Deliver digests, interactive A2UI cards, and Human-in-the-Loop approval gates to chat.',
+          },
+          {
+            id: 'docs',
+            name: '协同知识库（Docs）',
+            nameEn: 'Knowledge Base (Docs)',
+            kind: 'plugin',
+            active: hasDocs,
+            description: '检索企业知识库上下文，并将周报、纪要、调研结果自动归档为知识文档。',
+            descriptionEn: 'Search internal docs for grounding and automatically archive generated reports.',
+          },
+          {
+            id: 'tasks',
+            name: '协同待办与看板（Tasks）',
+            nameEn: 'Collaborative Tasks & Kanban',
+            kind: 'plugin',
+            active: hasTasks,
+            description: '拉取未完成/逾期任务统计，或在审批、告警触发后自动创建关联待办。',
+            descriptionEn: 'Inspect open/overdue tasks or automatically create linked follow-up tasks.',
+          },
+          {
+            id: 'rtc',
+            name: '实时音视频会议（P2P / TyTalk）',
+            nameEn: 'Voice & Video Meetings (P2P / TyTalk)',
+            kind: 'plugin',
+            active: hasRtc,
+            description: '订阅会议结束等实时领域事件，自动触发会后纪要与待办沉淀。',
+            descriptionEn: 'React to meeting lifecycle events to auto-generate minutes and follow-ups.',
+          },
+          {
+            id: 'openclaw',
+            name: 'OpenClaw 机器人通道',
+            nameEn: 'OpenClaw Bot Channel',
+            kind: 'plugin',
+            active: hasOpenclaw,
+            description: '与企业内部或个人 OpenClaw Agent 双向联动，编排复杂业务处理。',
+            descriptionEn: 'Coordinate with OpenClaw bots across DMs and team channels.',
+          },
+          {
+            id: 'http',
+            name: 'HTTP 联网请求（SSRF 防火墙）',
+            nameEn: 'HTTP Egress (SSRF Guarded)',
+            kind: 'connector',
+            active: true,
+            description: '安全请求外部 API 或数据源，自动阻断私网/元数据地址防 SSRF。',
+            descriptionEn: 'Call external APIs safely behind Layer-2 SSRF egress firewall.',
+          },
+          {
+            id: 'webhook',
+            name: '入站 Webhook（HMAC-SHA256）',
+            nameEn: 'Inbound Webhooks (HMAC-SHA256)',
+            kind: 'connector',
+            active: true,
+            description: '为每个流程签发专属回调地址与签名密钥，接入监控、GitHub 与外部业务系统。',
+            descriptionEn: 'Per-flow signed webhook URLs for alerts, GitHub, CRM, and external callbacks.',
+          },
+        ],
+        models,
+      };
     });
 
     ctx.actions.register('list_flows', async (_payload, { principal }) => {
@@ -1587,9 +1686,41 @@ export const automationPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'automation.flow.manage');
       const prompt = String(payload.prompt ?? '').trim();
       if (!prompt) throw new Error('请描述你想自动化的业务场景或数据处理逻辑');
-      const modelId = typeof payload.modelId === 'string' ? payload.modelId : undefined;
+      const modelId = typeof payload.modelId === 'string' && payload.modelId.trim() ? payload.modelId.trim() : undefined;
+      const composerOptions: AutomationComposerOptions = {
+        useSandbox: payload.useSandbox !== false,
+        useKnowledgeBase: Boolean(payload.useKnowledgeBase),
+        skills: Array.isArray(payload.skills)
+          ? payload.skills.map((s) => String(s)).filter(Boolean)
+          : undefined,
+        channelId: typeof payload.channelId === 'string' && payload.channelId.trim() ? payload.channelId.trim() : undefined,
+        triggerOverride:
+          typeof payload.triggerOverride === 'string' &&
+          ['manual', 'schedule', 'domain_event', 'webhook'].includes(payload.triggerOverride)
+            ? (payload.triggerOverride as AutomationTriggerType)
+            : undefined,
+        modelId,
+        timezoneOffsetMinutes:
+          typeof payload.timezoneOffsetMinutes === 'number' && Number.isFinite(payload.timezoneOffsetMinutes)
+            ? payload.timezoneOffsetMinutes
+            : 480,
+      };
+      const autoCreate = Boolean(payload.autoCreate);
 
-      let generated = buildHeuristicFlowFromPrompt(prompt);
+      const heuristic = buildHeuristicFlowFromPrompt(prompt, composerOptions);
+      let generated: {
+        name: string;
+        description: string;
+        triggerType: AutomationTriggerType;
+        triggerConfig: Record<string, unknown>;
+        steps: AutomationStep[];
+      } = {
+        name: heuristic.name,
+        description: heuristic.description,
+        triggerType: heuristic.triggerType,
+        triggerConfig: heuristic.triggerConfig,
+        steps: heuristic.steps,
+      };
       let usedAiModel = 'heuristic-planner';
 
       const aiCap = ctx.capabilities.get<AiGatewayCapabilityV1>('cap:ai-gateway/v1');
@@ -1600,12 +1731,15 @@ export const automationPlugin = definePlugin({
           : models.find((m) => m.isDefault) ?? models[0];
         if (picked && picked.provider !== 'mock-demo') {
           try {
+            const scheduleHint = heuristic.parsedSchedule
+              ? `用户已指定定时规则：${heuristic.parsedSchedule.labelZh}（推荐 UTC Cron: "${heuristic.parsedSchedule.cronExpr}"）`
+              : '';
             const sys = `你是 NebulaLoom 组织自动化工作流架构师。请根据用户需求返回一个严格的 JSON 对象（不要额外解释，仅输出 JSON），结构如下：
 {
   "name": "简短中文名称",
   "description": "一句话说明",
   "triggerType": "manual" | "schedule" | "domain_event" | "webhook",
-  "triggerConfig": { "cronExpr"?: "0 1 * * 1-5", "eventPattern"?: "tasks.task.*", "samplePayload"?: {} },
+  "triggerConfig": { "cronExpr"?: "0 1 * * 1-5", "scheduleLabel"?: "工作日 09:00", "eventPattern"?: "tasks.task.*", "samplePayload"?: {} },
   "steps": [
     {
       "id": "step_id_snake_case",
@@ -1616,8 +1750,12 @@ export const automationPlugin = definePlugin({
   ]
 }
 规则：
+- ${scheduleHint || '如果用户描述了定时任务，请设置 triggerType="schedule" 及 UTC 5 段 cronExpr 与 scheduleLabel。'}
 - script 节点的 config.code 必须定义同步函数 function run({ trigger, steps, prev, state, utils }) { ... return {...}; }，禁止使用 process/require/fetch/async。
 - plugin_action 支持 preset: "tasks.list_tasks" | "tasks.create_task" | "docs.create_document" | "docs.search_documents" | "im.send_message" | "im.send_card"。
+- ${composerOptions.useKnowledgeBase ? '用户已勾选「企业知识库」，请包含 docs.search_documents 或 docs.create_document 步骤。' : ''}
+- ${composerOptions.channelId ? `推送群消息请使用 channelId: "${composerOptions.channelId}"。` : ''}
+- ${modelId ? `ai_process 节点请设置 modelId: "${modelId}"。` : ''}
 - 可用模板插值 {{trigger.xxx}}、{{steps.<id>.output.xxx}}。`;
             const res = await aiCap.completeText({
               modelId: picked.id,
@@ -1636,19 +1774,36 @@ export const automationPlugin = definePlugin({
               };
               const validSteps = normalizeSteps(parsed.steps ?? []);
               if (parsed.name && validSteps.length > 0) {
-                generated = {
-                  name: String(parsed.name).slice(0, 80),
-                  description: String(parsed.description ?? prompt).slice(0, 400),
-                  triggerType: (['manual', 'schedule', 'domain_event', 'webhook'].includes(
+                const resolvedTrigger = (
+                  composerOptions.triggerOverride ??
+                  (['manual', 'schedule', 'domain_event', 'webhook'].includes(
                     String(parsed.triggerType ?? '')
                   )
                     ? parsed.triggerType
-                    : generated.triggerType) as AutomationTriggerType,
-                  triggerConfig:
-                    parsed.triggerConfig && typeof parsed.triggerConfig === 'object'
-                      ? parsed.triggerConfig
-                      : generated.triggerConfig,
-                  steps: validSteps,
+                    : generated.triggerType)
+                ) as AutomationTriggerType;
+                const mergedTriggerConfig: Record<string, unknown> =
+                  parsed.triggerConfig && typeof parsed.triggerConfig === 'object'
+                    ? { ...generated.triggerConfig, ...parsed.triggerConfig }
+                    : { ...generated.triggerConfig };
+                if (resolvedTrigger === 'schedule' && typeof mergedTriggerConfig.cronExpr === 'string') {
+                  if (!mergedTriggerConfig.scheduleLabel) {
+                    mergedTriggerConfig.scheduleLabel = describeCronHuman(
+                      mergedTriggerConfig.cronExpr,
+                      composerOptions.timezoneOffsetMinutes ?? 480
+                    ).zh;
+                  }
+                }
+                generated = {
+                  name: String(parsed.name).slice(0, 80),
+                  description: String(parsed.description ?? prompt).slice(0, 400),
+                  triggerType: resolvedTrigger,
+                  triggerConfig: mergedTriggerConfig,
+                  steps: validSteps.map((st) =>
+                    st.kind === 'ai_process' && modelId && !st.config.modelId
+                      ? { ...st, config: { ...st.config, modelId } }
+                      : st
+                  ),
                 };
                 usedAiModel = `${picked.name} (${picked.model})`;
               }
@@ -1659,7 +1814,81 @@ export const automationPlugin = definePlugin({
         }
       }
 
-      return { draft: generated, generatedBy: usedAiModel };
+      const finalSchedule =
+        generated.triggerType === 'schedule' && typeof generated.triggerConfig.cronExpr === 'string'
+          ? {
+              detected: true,
+              cronExpr: generated.triggerConfig.cronExpr,
+              ...describeCronHuman(
+                generated.triggerConfig.cronExpr,
+                composerOptions.timezoneOffsetMinutes ?? 480
+              ),
+            }
+          : undefined;
+
+      if (autoCreate) {
+        const flowId = `aflow_${randomUUID().slice(0, 12)}`;
+        const requireHmac = Boolean(generated.triggerConfig.requireHmac ?? false);
+        let plainWebhookToken: string | undefined;
+        let tokenHash: string | null = null;
+        let tokenPreview: string | null = null;
+        if (generated.triggerType === 'webhook') {
+          plainWebhookToken = `nlhook_${generateSecureToken(24)}`;
+          tokenHash = sha256Hex(plainWebhookToken);
+          tokenPreview = `${plainWebhookToken.slice(0, 12)}...${plainWebhookToken.slice(-4)}`;
+          await ctx.secrets.set(`webhook_secret:${flowId}`, plainWebhookToken);
+        }
+        const rows = await ctx.db.query<FlowRow>(
+          `INSERT INTO automation_flows
+            (id, workspace_id, name, description, enabled, trigger_type, trigger_config_json, steps_json,
+             webhook_token_hash, webhook_token_preview, require_hmac,
+             created_by_id, created_by_name, created_by_roles_json, created_by_perms_json)
+           VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           RETURNING *`,
+          [
+            flowId,
+            principal.workspaceId,
+            generated.name.slice(0, 80),
+            generated.description.slice(0, 400),
+            generated.triggerType,
+            JSON.stringify(generated.triggerConfig),
+            JSON.stringify(generated.steps),
+            tokenHash,
+            tokenPreview,
+            requireHmac,
+            principal.id,
+            principal.displayName,
+            JSON.stringify(principal.roles),
+            JSON.stringify(principal.permissions),
+          ]
+        );
+        const createdFlow = rowToFlow(rows[0]!);
+        if (createdFlow.triggerType === 'schedule') {
+          registerScheduleHandlerForFlow(createdFlow.id);
+          await syncFlowSchedule(createdFlow);
+        }
+        await ctx.security.audit({
+          principal,
+          action: 'automation.flow.create',
+          resource: createdFlow.id,
+          decision: 'allow',
+          metadata: {
+            name: createdFlow.name,
+            triggerType: createdFlow.triggerType,
+            generatedBy: usedAiModel,
+            viaComposer: true,
+          },
+        });
+        return {
+          flow: createdFlow,
+          draft: generated,
+          generatedBy: usedAiModel,
+          parsedSchedule: finalSchedule,
+          webhookPath: plainWebhookToken ? `/api/automation/hooks/${plainWebhookToken}` : undefined,
+        };
+      }
+
+      return { draft: generated, generatedBy: usedAiModel, parsedSchedule: finalSchedule };
     });
 
     // ==================== Capability SPI (`cap:automation/v1`) ====================

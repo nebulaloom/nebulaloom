@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bot,
   CheckCircle2,
@@ -27,6 +28,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData } from '../api';
+import {
+  AutomationTaskHub,
+  type HubAutomationFlow,
+  type HubRecommendedTask,
+} from '../components/AutomationTaskHub';
 import { getActiveServerUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 
@@ -56,6 +62,7 @@ interface AutomationFlow {
   triggerType: TriggerType;
   triggerConfig: {
     cronExpr?: string;
+    scheduleLabel?: string;
     intervalMs?: number;
     eventPattern?: string;
     requireHmac?: boolean;
@@ -231,8 +238,10 @@ export function AutomationView({
       (bootstrap.principal?.permissions ?? []).includes('automation.flow.manage')
   );
 
+  const [viewMode, setViewMode] = useState<'hub' | 'studio'>('hub');
   const [flows, setFlows] = useState<AutomationFlow[]>([]);
   const [templates, setTemplates] = useState<AutomationTemplate[]>([]);
+  const [recommendedTasks, setRecommendedTasks] = useState<HubRecommendedTask[]>([]);
   const [runs, setRuns] = useState<AutomationRunRecord[]>([]);
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
@@ -267,7 +276,10 @@ export function AutomationView({
     try {
       const [fRes, tRes, chRes] = await Promise.all([
         invokePluginAction<{ flows: AutomationFlow[] }>('official.automation', 'list_flows'),
-        invokePluginAction<{ templates: AutomationTemplate[] }>(
+        invokePluginAction<{
+          templates: AutomationTemplate[];
+          recommendedTasks?: HubRecommendedTask[];
+        }>(
           'official.automation',
           'list_templates'
         ),
@@ -279,6 +291,7 @@ export function AutomationView({
       const list = fRes.result.flows ?? [];
       setFlows(list);
       setTemplates(tRes.result.templates ?? []);
+      setRecommendedTasks(tRes.result.recommendedTasks ?? []);
       if (chRes?.result?.channels) setChannels(chRes.result.channels);
 
       const targetId = keepSelectionId ?? selectedFlowId ?? list[0]?.id ?? null;
@@ -548,6 +561,58 @@ export function AutomationView({
     }
   };
 
+  const handleRunFlowById = async (flowId: string, dryRun: boolean) => {
+    const target = flows.find((f) => f.id === flowId);
+    try {
+      const res = await invokePluginAction<{ run: AutomationRunRecord }>(
+        'official.automation',
+        'run_flow',
+        {
+          flowId,
+          dryRun,
+          payload: target?.triggerConfig?.samplePayload ?? {},
+        }
+      );
+      const run = res.result.run;
+      setExpandedRunId(run.id);
+      await loadFlowsAndTemplates(flowId);
+      if (run.status === 'failed') {
+        onToast(`${l('运行失败', 'Run failed')}: ${run.errorMessage ?? ''}`, 'error');
+      } else if (run.status === 'waiting_approval') {
+        onToast(
+          l('已发送人工确认卡片至群聊，等待批准后自动继续执行', 'Paused for human approval in chat')
+        );
+      } else {
+        onToast(
+          dryRun
+            ? l(`试跑完成 (${run.durationMs}ms，未产生外部写入)`, `Dry-Run ok (${run.durationMs}ms)`)
+            : l(`执行完成 (${run.durationMs}ms)`, `Completed (${run.durationMs}ms)`)
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeleteFlowByRecord = async (flow: HubAutomationFlow) => {
+    try {
+      await invokePluginAction('official.automation', 'delete_flow', { flowId: flow.id });
+      onToast(l(`已删除「${flow.name}」`, `Deleted "${flow.name}"`));
+      await loadFlowsAndTemplates(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleCreateFromTemplateId = async (templateId: string) => {
+    const tpl = templates.find((t) => t.id === templateId);
+    if (!tpl) {
+      onToast(l('未找到对应模板', 'Template not found'), 'error');
+      return;
+    }
+    await handleCloneTemplate(tpl);
+  };
+
   const handleDeleteFlow = async () => {
     if (!editorFlow) return;
     try {
@@ -642,11 +707,53 @@ export function AutomationView({
     setEditorFlow({ ...editorFlow, steps: editorFlow.steps.filter((_, i) => i !== idx) });
   };
 
+  if (viewMode === 'hub') {
+    return (
+      <AutomationTaskHub
+        flows={flows}
+        recommendedTasks={recommendedTasks}
+        channels={channels}
+        canManage={canManage}
+        loading={loading}
+        selectedFlowId={selectedFlowId}
+        runs={runs}
+        flowKvState={flowKvState}
+        onSelectFlow={selectFlow}
+        onRefresh={loadFlowsAndTemplates}
+        onToggleFlow={(flow) => handleToggleFlow(flow as AutomationFlow)}
+        onRunFlow={handleRunFlowById}
+        onDeleteFlow={handleDeleteFlowByRecord}
+        onRespondApproval={handleRespondApproval}
+        onOpenStudio={(flowId) => {
+          if (flowId) void selectFlow(flowId);
+          setViewMode('studio');
+        }}
+        onCreateFromTemplateId={handleCreateFromTemplateId}
+        onCreateBlankInStudio={async () => {
+          await handleCreateBlank();
+          setViewMode('studio');
+        }}
+        onFlowCreated={async (created) => {
+          await loadFlowsAndTemplates(created.id);
+        }}
+        onToast={onToast}
+      />
+    );
+  }
+
   return (
     <div className="h-full flex flex-col lg:flex-row overflow-hidden bg-slate-950/30">
       {/* Left Rail: Flow List */}
       <aside className="w-full lg:w-72 xl:w-80 border-b lg:border-b-0 lg:border-r border-slate-800/80 bg-slate-950/60 flex flex-col shrink-0 max-h-[34vh] lg:max-h-none">
         <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setViewMode('hub')}
+            className="w-full py-1.5 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-indigo-300 flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            {l('返回 AI 定时任务视图', 'Back to Work Tasks Hub')}
+          </button>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Workflow className="w-4 h-4 text-indigo-400 shrink-0" />

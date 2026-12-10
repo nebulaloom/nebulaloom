@@ -3,6 +3,8 @@ export type AutomationTriggerType = 'manual' | 'schedule' | 'domain_event' | 'we
 export interface AutomationTriggerConfig {
   /** For `schedule`: 5-field UTC cron expression (e.g. "0 1 * * 1-5" = Beijing 09:00) */
   cronExpr?: string;
+  /** Human-readable schedule summary (e.g. "每周五 20:00" / "Weekdays 09:00") */
+  scheduleLabel?: string;
   /** For `schedule`: recurring interval in ms (alternative to cronExpr, min 1000ms) */
   intervalMs?: number;
   /** For `domain_event`: exact or wildcard pattern (e.g. "tasks.task.created", "oa.*", "rtc.*.ended") */
@@ -115,4 +117,36 @@ export interface AutomationTemplate {
   triggerType: AutomationTriggerType;
   triggerConfig: AutomationTriggerConfig;
   steps: AutomationStep[];
+}
+
+export interface AutomationRecommendedTask {
+  id: string;
+  title: string;
+  titleEn: string;
+  subtitle: string;
+  subtitleEn: string;
+  category: 'schedule' | 'monitor' | 'collab' | 'webhook';
+  scheduleLabel: string;
+  scheduleLabelEn: string;
+  suggestedPrompt: string;
+  suggestedPromptEn: string;
+  defaultSkills: string[];
+  templateId?: string;
+}
+
+export interface AutomationComposerOptions {
+  useSandbox?: boolean;
+  useKnowledgeBase?: boolean;
+  skills?: string[];
+  channelId?: string;
+  triggerOverride?: AutomationTriggerType;
+  modelId?: string;
+  timezoneOffsetMinutes?: number;
+}
+
+export interface ParsedScheduleInfo {
+  detected: boolean;
+  cronExpr: string;
+  labelZh: string;
+  labelEn: string;
 }

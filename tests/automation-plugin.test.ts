@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildResourceUri } from '@nebulaloom/protocol';
+import { describeCronHuman, parseScheduleFromPrompt } from '../plugins/automation/src/templates.js';
 import { createNebulaLoomServer, type ServerBundle } from '@nebulaloom/server';
 
 describe('Programmable Automation & Custom Business-Script Plugin (official.automation)', () => {
@@ -395,5 +396,92 @@ describe('Programmable Automation & Custom Business-Script Plugin (official.auto
     expect(genRes.draft.triggerType).toBe('schedule');
     expect(genRes.draft.steps.some((s) => s.kind === 'script')).toBe(true);
     expect(genRes.draft.steps.some((s) => s.kind === 'ai_process')).toBe(true);
+  });
+
+  it('parses natural-language schedules (ZH/EN), serves recommended tasks & live connectors, and auto-creates runnable scheduled flows from composer prompts', async () => {
+    // 1. Natural-language schedule parser + UTC/CST round-trip
+    const fri8pm = parseScheduleFromPrompt('我要创建一个定时任务，【每周五晚上 8 点】帮我监控主流手机价格', 480);
+    expect(fri8pm.detected).toBe(true);
+    expect(fri8pm.cronExpr).toBe('0 12 * * 5');
+    expect(fri8pm.labelZh).toBe('每周五 20:00');
+    expect(describeCronHuman(fri8pm.cronExpr, 480).zh).toBe('每周五 20:00');
+
+    const mon6am = parseScheduleFromPrompt('每周一早上 6 点推送早报', 480);
+    expect(mon6am.cronExpr).toBe('0 22 * * 0'); // UTC Sun 22:00 == CST Mon 06:00
+    expect(describeCronHuman(mon6am.cronExpr, 480).zh).toBe('每周一 06:00');
+
+    const weekday930 = parseScheduleFromPrompt('每个工作日早上 9 点半汇总待办', 480);
+    expect(weekday930.cronExpr).toBe('30 1 * * 1-5');
+    expect(weekday930.labelZh).toBe('工作日 09:30');
+
+    const every30m = parseScheduleFromPrompt('每 30 分钟检查一次服务状态', 480);
+    expect(every30m.cronExpr).toBe('*/30 * * * *');
+
+    const enFri = parseScheduleFromPrompt('Create a task every Friday at 8pm for weekly summary', 480);
+    expect(enFri.detected).toBe(true);
+    expect(enFri.cronExpr).toBe('0 12 * * 5');
+
+    // 2. Live Hub actions: recommendedTasks, connectors, and 1-step composer autoCreate
+    const bundle = await createNebulaLoomServer({
+      autoEnablePlugins: ['official.im', 'official.docs', 'official.tasks', 'official.automation'],
+      useWorkerThreadsForUntrusted: false,
+    });
+    bundles.push(bundle);
+    const owner = (await bundle.kernel.resolvePrincipal())!;
+
+    const tplRes = await bundle.kernel.invokeAction<{
+      templates: unknown[];
+      recommendedTasks: Array<{ id: string; title: string; suggestedPrompt: string }>;
+    }>('official.automation', 'list_templates', {}, owner);
+    expect(tplRes.recommendedTasks.length).toBeGreaterThanOrEqual(8);
+    expect(tplRes.recommendedTasks.some((r) => r.id === 'rec_price_monitor')).toBe(true);
+
+    const connRes = await bundle.kernel.invokeAction<{
+      connectors: Array<{ id: string; active: boolean }>;
+      models: Array<{ id: string }>;
+    }>('official.automation', 'list_connectors', {}, owner);
+    expect(connRes.connectors.find((c) => c.id === 'sandbox')?.active).toBe(true);
+    expect(connRes.connectors.find((c) => c.id === 'docs')?.active).toBe(true);
+    expect(connRes.connectors.find((c) => c.id === 'im')?.active).toBe(true);
+    expect(connRes.models.length).toBeGreaterThanOrEqual(1);
+
+    const autoCreated = await bundle.kernel.invokeAction<{
+      flow: {
+        id: string;
+        name: string;
+        enabled: boolean;
+        triggerType: string;
+        triggerConfig: { cronExpr?: string; scheduleLabel?: string };
+        steps: Array<{ id: string; kind: string; config: Record<string, unknown> }>;
+      };
+      parsedSchedule?: { cronExpr: string; zh: string };
+    }>(
+      'official.automation',
+      'generate_flow_from_prompt',
+      {
+        prompt: '我要创建一个定时任务，【每周五晚上 8 点】帮我监控关注清单价格变化并结合企业知识库对比，推送总结到团队群。',
+        useSandbox: true,
+        useKnowledgeBase: true,
+        skills: ['docs', 'im'],
+        channelId: 'chn_general',
+        timezoneOffsetMinutes: 480,
+        autoCreate: true,
+      },
+      owner
+    );
+    expect(autoCreated.flow.enabled).toBe(true);
+    expect(autoCreated.flow.triggerType).toBe('schedule');
+    expect(autoCreated.flow.triggerConfig.cronExpr).toBe('0 12 * * 5');
+    expect(autoCreated.parsedSchedule?.zh).toBe('每周五 20:00');
+    expect(autoCreated.flow.steps.some((s) => s.config.preset === 'docs.search_documents')).toBe(true);
+    expect(autoCreated.flow.steps.some((s) => s.kind === 'script')).toBe(true);
+    expect(autoCreated.flow.steps.some((s) => s.kind === 'ai_process')).toBe(true);
+
+    // Immediately execute the auto-created scheduled task!
+    const runRes = await bundle.kernel.invokeAction<{
+      run: { status: string; errorMessage?: string | null };
+    }>('official.automation', 'run_flow', { flowId: autoCreated.flow.id, dryRun: false }, owner);
+    expect(runRes.run.errorMessage).toBeNull();
+    expect(runRes.run.status).toBe('succeeded');
   });
 });
