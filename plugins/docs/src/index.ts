@@ -1,0 +1,2119 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { DirectoryProviderContract, MessagingCapabilityV1, Principal } from '@nebulaloom/protocol';
+import { definePlugin } from '@nebulaloom/sdk';
+import {
+  exportCsvString,
+  exportDocxBuffer,
+  exportExcelBuffer,
+  extractPdfPlainText,
+  htmlToMarkdownApprox,
+  importDocxBuffer,
+  importExcelBuffer,
+  markdownToBasicHtml,
+  sanitizeDocHtml,
+  workbookToPlainText,
+  type SpreadsheetWorkbook,
+} from './office-codec.js';
+
+export type DocType = 'richtext' | 'sheet' | 'pdf';
+export type DocShareScope = 'org_edit' | 'org_view' | 'restricted' | 'public_view';
+export type DocAccessLevel = 'none' | 'view' | 'edit' | 'manage';
+
+interface StorageCapabilityLike {
+  putObject(input: {
+    filename: string;
+    mimeType?: string;
+    data: Buffer;
+    principal: Principal;
+  }): Promise<{ id: string; filename: string; mimeType: string; sizeBytes: number; signedPath: string }>;
+  getObject(blobId: string): Promise<{ filename: string; mimeType: string; data: Buffer } | null>;
+  signDownloadToken(blobId: string): string;
+}
+
+interface SpaceRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  created_by: string;
+  created_at: Date | string;
+}
+
+interface DocRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  space_id: string;
+  parent_id: string | null;
+  doc_type: DocType;
+  title: string;
+  content_md: string;
+  content_html: string | null;
+  content_json: unknown;
+  source_blob_id: string | null;
+  source_filename: string | null;
+  version: number;
+  created_by?: string | null;
+  share_scope?: string | null;
+  public_share_token?: string | null;
+  updated_by: string;
+  updated_by_name: string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface DocPermissionRow extends Record<string, unknown> {
+  doc_id: string;
+  workspace_id: string;
+  principal_id: string;
+  display_name: string;
+  username: string;
+  access_level: string;
+  granted_by: string;
+  created_at: Date | string;
+}
+
+interface RevisionRow extends Record<string, unknown> {
+  id: string;
+  doc_id: string;
+  version: number;
+  title: string;
+  content_md: string;
+  content_html: string | null;
+  content_json: unknown;
+  change_summary: string;
+  author_id: string;
+  author_name: string;
+  created_at: Date | string;
+}
+
+interface CommentRow extends Record<string, unknown> {
+  id: string;
+  doc_id: string;
+  workspace_id: string;
+  anchor: string | null;
+  content: string;
+  resolved: boolean;
+  author_id: string;
+  author_name: string;
+  created_at: Date | string;
+}
+
+interface CollaboratorPresence {
+  userId: string;
+  username: string;
+  displayName: string;
+  mode: 'viewing' | 'editing';
+  lastSeenMs: number;
+}
+
+const PRESENCE_TTL_MS = 35_000;
+
+function makeSnippet(md: string, maxLen = 140): string {
+  const plain = md
+    .replace(/^#+\s*/gm, '')
+    .replace(/[*_`>#-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > maxLen ? `${plain.slice(0, maxLen)}…` : plain;
+}
+
+function createEmptyWorkbook(): SpreadsheetWorkbook {
+  const rows: string[][] = [];
+  for (let r = 0; r < 15; r++) {
+    rows.push(new Array<string>(8).fill(''));
+  }
+  rows[0] = ['事项名称', '负责人', '数量', '单价', '小计(公式)', '状态', '备注', ''];
+  rows[1] = ['示例条目 1', '', '2', '500', '=C2*D2', '进行中', '', ''];
+  rows[2] = ['示例条目 2', '', '3', '300', '=C3*D3', '待开始', '', ''];
+  rows[3] = ['合计', '', '=SUM(C2:C3)', '', '=SUM(E2:E3)', '', '', ''];
+  return {
+    sheets: [{ name: 'Sheet1', rows }],
+    activeSheet: 0,
+  };
+}
+
+function createStarterBudgetWorkbook(): SpreadsheetWorkbook {
+  const detailRows: string[][] = [
+    ['预算类目', '责任部门', '数量', '单价(元)', '小计(自动公式)', '审批状态', '备注'],
+    ['云服务器与带宽扩容', '研发中心', '4', '1800', '=C2*D2', '已通过', 'TyTalk + NebulaLoom 生产节点'],
+    ['AI 模型 Token 配额', '研发中心', '1', '3500', '=C3*D3', '已通过', 'DeepSeek V4 Pro / Flash'],
+    ['办公设备与外设采购', '行政与财务部', '5', '1200', '=C4*D4', '审批中', '新入职员工工作站'],
+    ['团队建设与季度复盘', '总经办', '1', '4200', '=C5*D5', '待发起', 'Q4 组织目标复盘会'],
+    ['总计', '', '=SUM(C2:C5)', '', '=SUM(E2:E5)', '', '平均单项 =AVERAGE(E2:E5)'],
+  ];
+  while (detailRows.length < 14) detailRows.push(['', '', '', '', '', '', '']);
+
+  const summaryRows: string[][] = [
+    ['部门', '项目数', '季度预算上限(元)', '备注'],
+    ['研发中心', '2', '15000', '基础设施与大模型网关'],
+    ['行政与财务部', '1', '8000', '办公采购与日常运营'],
+    ['总经办', '1', '5000', '组织协同活动'],
+    ['合计', '=SUM(B2:B4)', '=SUM(C2:C4)', '支持多工作表切换与 .xlsx 导出'],
+  ];
+  while (summaryRows.length < 12) summaryRows.push(['', '', '', '']);
+
+  return {
+    sheets: [
+      { name: 'Q4 费用明细', rows: detailRows },
+      { name: '部门预算汇总', rows: summaryRows },
+    ],
+    activeSheet: 0,
+  };
+}
+
+function docTypeBadge(dt: DocType): { icon: string; label: string } {
+  if (dt === 'sheet') return { icon: '📗', label: '在线表格' };
+  if (dt === 'pdf') return { icon: '📕', label: 'PDF 文档' };
+  return { icon: '📘', label: '协同文档' };
+}
+
+export const docsPlugin = definePlugin({
+  manifest: {
+    id: 'official.docs',
+    name: '团队知识库与协同文档',
+    version: '2.0.0',
+    description:
+      '企业多格式协同知识库：支持多级目录树、富文本/Markdown 在线协同文档（Word .docx 双向导入导出）、在线公式 Excel 表格（.xlsx/.csv 双向导入导出）、PDF 原生在线阅读与页码批注、实时在线协同编辑与历史版本回滚。',
+    author: 'NebulaLoom Official',
+    category: 'oa',
+    runtime: 'in-process-trusted',
+    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '官方开源免费' },
+    provides: [
+      { capability: 'cap:docs/v1', description: '企业多格式协同知识库（富文本/Word/Excel/PDF）与实时协同能力' },
+    ],
+    consumes: [
+      { capability: 'cap:messaging/v1', required: false },
+      { capability: 'cap:directory/v1', required: false },
+      { capability: 'cap:storage/v1', required: false },
+    ],
+    permissions: {
+      declare: [
+        {
+          key: 'docs.read',
+          name: '阅读团队知识库（文档/表格/PDF）',
+          defaultRoles: ['owner', 'admin', 'manager', 'member', 'intern'],
+          riskLevel: 'read',
+        },
+        {
+          key: 'docs.write',
+          name: '新建、编辑、导入与评论协同文档',
+          defaultRoles: ['owner', 'admin', 'manager', 'member'],
+          riskLevel: 'write',
+        },
+        {
+          key: 'docs.manage',
+          name: '管理知识空间与删除文档',
+          defaultRoles: ['owner', 'admin', 'manager'],
+          riskLevel: 'critical',
+        },
+      ],
+      request: ['im.message.send'],
+    },
+    database: { isolatedSchema: true },
+    ui: {
+      navItems: [
+        {
+          id: 'docs-wiki',
+          label: '知识库文档',
+          icon: 'book-open',
+          route: '/docs',
+          order: 24,
+          requiredPermission: 'docs.read',
+        },
+      ],
+      exposeSlots: ['docs.toolbar.actions'],
+      injectSlots: [],
+    },
+    hooks: {
+      expose: ['docs.afterSave'],
+      subscribe: [],
+    },
+    ai: {
+      tools: [
+        {
+          name: 'search_docs',
+          description: '在组织知识库中按关键字检索相关文档、Excel 表格与 PDF 摘要（用于企业知识问答）',
+          riskLevel: 'read',
+          requiredPermission: 'docs.read',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: '搜索关键字' },
+              spaceId: { type: 'string', description: '可选知识空间 ID' },
+            },
+          },
+        },
+        {
+          name: 'read_doc',
+          description: '读取指定文档、在线表格或 PDF 的正文内容与版本信息',
+          riskLevel: 'read',
+          requiredPermission: 'docs.read',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              docId: { type: 'string', description: '文档 ID（如 doc_xxx）' },
+            },
+            required: ['docId'],
+          },
+        },
+        {
+          name: 'create_doc',
+          description: '在指定知识空间下创建一篇新的协同文档或在线表格',
+          riskLevel: 'write',
+          requiredPermission: 'docs.write',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              spaceId: { type: 'string', description: '知识空间 ID（默认 spc_eng）' },
+              docType: { type: 'string', enum: ['richtext', 'sheet'], description: '文档类型（默认 richtext）' },
+              title: { type: 'string', description: '文档标题' },
+              contentMd: { type: 'string', description: 'Markdown 正文内容' },
+            },
+            required: ['title'],
+          },
+        },
+      ],
+    },
+  },
+
+  async setup(ctx) {
+    await ctx.db.exec(`
+      CREATE TABLE IF NOT EXISTS spaces (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        parent_id TEXT,
+        doc_type TEXT NOT NULL DEFAULT 'richtext',
+        title TEXT NOT NULL,
+        content_md TEXT NOT NULL DEFAULT '',
+        content_html TEXT,
+        content_json JSONB,
+        source_blob_id TEXT,
+        source_filename TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT NOT NULL,
+        updated_by_name TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS doc_revisions (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content_md TEXT NOT NULL,
+        content_html TEXT,
+        content_json JSONB,
+        change_summary TEXT NOT NULL DEFAULT '',
+        author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS doc_comments (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        anchor TEXT,
+        content TEXT NOT NULL,
+        resolved BOOLEAN NOT NULL DEFAULT FALSE,
+        author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS doc_permissions (
+        doc_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        username TEXT NOT NULL DEFAULT '',
+        access_level TEXT NOT NULL DEFAULT 'view',
+        granted_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (doc_id, principal_id)
+      );
+    `);
+
+    // Zero-downtime idempotent schema migration for pre-existing deployments
+    await ctx.db.exec(`
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS parent_id TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_type TEXT NOT NULL DEFAULT 'richtext';
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_html TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_json JSONB;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_blob_id TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_filename TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS share_scope TEXT NOT NULL DEFAULT 'org_edit';
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS public_share_token TEXT;
+      ALTER TABLE doc_revisions ADD COLUMN IF NOT EXISTS content_html TEXT;
+      ALTER TABLE doc_revisions ADD COLUMN IF NOT EXISTS content_json JSONB;
+      UPDATE documents SET created_by = updated_by WHERE created_by IS NULL;
+    `);
+
+    // Seed starter spaces & docs on fresh DB
+    const spaceCount = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM spaces');
+    if (Number(spaceCount[0]?.c ?? 0) === 0) {
+      await ctx.db.query(
+        `INSERT INTO spaces (id, workspace_id, name, description, created_by)
+         VALUES
+           ('spc_eng', 'ws_default', '研发与架构规范', '技术 RFC、接口协议、插件开发指南与发布 SOP', 'system'),
+           ('spc_admin', 'ws_default', '企业行政与财务', '员工手册、报销规范、季度预算协同表与合同资料', 'system'),
+           ('spc_notes', 'ws_default', '会议纪要沉淀', '周会纪要、TyTalk 语音会议结论与行动项追踪', 'system')
+         ON CONFLICT DO NOTHING`
+      );
+
+      const welcomeDoc1 = `# NebulaLoom 多格式协同知识库
+
+欢迎使用 **NebulaLoom 团队知识库 v2.0**！全面支持 **富文本/Word、在线公式 Excel 表格、PDF 原生阅读与实时多人协同**：
+
+## 核心能力
+- **Word（.docx）双向互通**：一键导入本地 Word 文档直接在线协同编辑，编辑完随时一键导出标准 \`.docx\` 文件。
+- **在线 Excel（.xlsx / .csv）**：支持多工作表、实时公式引擎（\`=SUM\` / \`=AVERAGE\` / \`=MIN\` / \`=MAX\` / \`=IF\`）、单元格实时同步与一键导出标准 \`.xlsx\`。
+- **PDF 原生阅读与协作批注**：上传 PDF 经由内核 HMAC 签名存储托管，内置原生 PDF 阅览器与页码级协作评论。
+- **多级目录树与实时在线协同**：支持父子层级目录、多人同时打开显示实时在线头像与内容热同步、完整不可变历史版本一键回滚。
+`;
+      const welcomeDoc2 = `# 行政审批与请假报销规范（2026 版）
+
+## 1. 请假审批流程
+- **1-2 天以内**：直属部门主管（\`manager\`）在群聊卡片或审批中心直接批准即可。
+- **3 天及以上**：需要抄送行政与财务部备案。
+
+## 2. 差旅与采购报销
+- 发起审批时请附上电子发票附件（通过内核 \`cap:storage/v1\` 签名归档）。
+- 所有审批动作均自动写入 SHA-256 哈希链审计日志，确保合规可追溯。
+`;
+
+      await ctx.db.query(
+        `INSERT INTO documents (id, workspace_id, space_id, doc_type, title, content_md, content_html, version, updated_by, updated_by_name)
+         VALUES
+           ('doc_guide', 'ws_default', 'spc_eng', 'richtext', 'NebulaLoom 多格式协同知识库', $1, $2, 1, 'system', 'NebulaLoom 系统'),
+           ('doc_policy', 'ws_default', 'spc_admin', 'richtext', '行政审批与请假报销规范（2026 版）', $3, $4, 1, 'system', 'NebulaLoom 系统')
+         ON CONFLICT DO NOTHING`,
+        [
+          welcomeDoc1,
+          markdownToBasicHtml(welcomeDoc1),
+          welcomeDoc2,
+          markdownToBasicHtml(welcomeDoc2),
+        ]
+      );
+
+      await ctx.db.query(
+        `INSERT INTO doc_revisions (id, doc_id, version, title, content_md, content_html, change_summary, author_id, author_name)
+         VALUES
+           ('rev_guide_1', 'doc_guide', 1, 'NebulaLoom 多格式协同知识库', $1, $2, '初始版本', 'system', 'NebulaLoom 系统'),
+           ('rev_policy_1', 'doc_policy', 1, '行政审批与请假报销规范（2026 版）', $3, $4, '初始版本', 'system', 'NebulaLoom 系统')
+         ON CONFLICT DO NOTHING`,
+        [
+          welcomeDoc1,
+          markdownToBasicHtml(welcomeDoc1),
+          welcomeDoc2,
+          markdownToBasicHtml(welcomeDoc2),
+        ]
+      );
+    }
+
+    // Migrate unmodified starter welcome doc title cleanly on existing instances
+    await ctx.db.query(
+      `UPDATE documents
+       SET title = 'NebulaLoom 多格式协同知识库',
+           content_md = REPLACE(content_md, 'NebulaLoom 类语雀多格式协同知识库', 'NebulaLoom 多格式协同知识库'),
+           content_html = REPLACE(content_html, 'NebulaLoom 类语雀多格式协同知识库', 'NebulaLoom 多格式协同知识库')
+       WHERE id = 'doc_guide' AND updated_by = 'system' AND title LIKE '%类语雀%'`
+    );
+
+    // Ensure at least one starter interactive Excel spreadsheet exists so users can try online Excel immediately
+    const sheetCount = await ctx.db.query<{ c: string }>(
+      "SELECT COUNT(*)::text AS c FROM documents WHERE doc_type = 'sheet'"
+    );
+    if (Number(sheetCount[0]?.c ?? 0) === 0) {
+      const starterWb = createStarterBudgetWorkbook();
+      const starterText = workbookToPlainText(starterWb);
+      await ctx.db.query(
+        `INSERT INTO documents (id, workspace_id, space_id, doc_type, title, content_md, content_json, version, updated_by, updated_by_name)
+         VALUES ('doc_budget_sheet', 'ws_default', 'spc_admin', 'sheet', 'Q4 研发与行政预算协同表', $1, $2::jsonb, 1, 'system', 'NebulaLoom 系统')
+         ON CONFLICT DO NOTHING`,
+        [starterText, JSON.stringify(starterWb)]
+      );
+      await ctx.db.query(
+        `INSERT INTO doc_revisions (id, doc_id, version, title, content_md, content_json, change_summary, author_id, author_name)
+         VALUES ('rev_budget_1', 'doc_budget_sheet', 1, 'Q4 研发与行政预算协同表', $1, $2::jsonb, '初始在线表格模板', 'system', 'NebulaLoom 系统')
+         ON CONFLICT DO NOTHING`,
+        [starterText, JSON.stringify(starterWb)]
+      );
+    }
+
+    // Real-time collaborator presence store: uses shared ctx.ephemeral (Redis in HA mode) with local Map fallback
+    const presenceByDoc = new Map<string, Map<string, CollaboratorPresence>>();
+
+    const getActiveCollaborators = async (docId: string) => {
+      if (ctx.ephemeral) {
+        const entries = await ctx.ephemeral.hgetall<CollaboratorPresence>(`presence:${docId}`);
+        const now = Date.now();
+        return Object.values(entries)
+          .filter((p) => now - p.lastSeenMs <= PRESENCE_TTL_MS)
+          .map((p) => ({
+            userId: p.userId,
+            username: p.username,
+            displayName: p.displayName,
+            mode: p.mode,
+          }));
+      }
+      const map = presenceByDoc.get(docId);
+      if (!map) return [];
+      const now = Date.now();
+      const active: Array<{ userId: string; username: string; displayName: string; mode: string }> = [];
+      for (const [uid, p] of map.entries()) {
+        if (now - p.lastSeenMs > PRESENCE_TTL_MS) {
+          map.delete(uid);
+        } else {
+          active.push({
+            userId: p.userId,
+            username: p.username,
+            displayName: p.displayName,
+            mode: p.mode,
+          });
+        }
+      }
+      return active;
+    };
+
+    const mintBlobPreviewUrl = (blobId: string | null): string | null => {
+      if (!blobId) return null;
+      const storage = ctx.capabilities.get<StorageCapabilityLike>('cap:storage/v1');
+      if (!storage) return null;
+      const sig = storage.signDownloadToken(blobId);
+      return `/api/storage/files/${encodeURIComponent(blobId)}?sig=${encodeURIComponent(sig)}`;
+    };
+
+    const formatSpace = (s: SpaceRow) => ({
+      id: s.id,
+      workspaceId: s.workspace_id,
+      name: s.name,
+      description: s.description,
+      createdBy: s.created_by,
+      createdAt: typeof s.created_at === 'string' ? s.created_at : s.created_at.toISOString(),
+    });
+
+    const normalizeShareScope = (raw: unknown): DocShareScope => {
+      const s = String(raw ?? 'org_edit').trim();
+      if (s === 'org_view' || s === 'restricted' || s === 'public_view') return s;
+      return 'org_edit';
+    };
+
+    const normalizeAccessLevel = (raw: unknown): Exclude<DocAccessLevel, 'none'> => {
+      const s = String(raw ?? 'view').trim();
+      if (s === 'manage' || s === 'edit') return s;
+      return 'view';
+    };
+
+    const accessRank: Record<DocAccessLevel, number> = {
+      none: 0,
+      view: 1,
+      edit: 2,
+      manage: 3,
+    };
+
+    const maxAccess = (a: DocAccessLevel, b: DocAccessLevel): DocAccessLevel =>
+      accessRank[a] >= accessRank[b] ? a : b;
+
+    const resolveDocAccess = (
+      doc: DocRow,
+      principal: Principal,
+      explicitGrant?: string | null
+    ): DocAccessLevel => {
+      const hasManagePerm = ctx.security.checkPermission(principal, 'docs.manage').allowed;
+      const hasWritePerm = ctx.security.checkPermission(principal, 'docs.write').allowed;
+      if (hasManagePerm || (doc.created_by && doc.created_by === principal.id)) {
+        return 'manage';
+      }
+      const explicit: DocAccessLevel =
+        explicitGrant === 'manage' || explicitGrant === 'edit' || explicitGrant === 'view'
+          ? explicitGrant
+          : 'none';
+      const scope = normalizeShareScope(doc.share_scope);
+      if (scope === 'restricted') {
+        return explicit;
+      }
+      if (scope === 'org_view') {
+        return maxAccess(explicit, 'view');
+      }
+      // org_edit or public_view
+      const baseline: DocAccessLevel = hasWritePerm ? 'edit' : 'view';
+      return maxAccess(explicit, baseline);
+    };
+
+    const getUserGrantsMap = async (
+      workspaceId: string,
+      principalId: string
+    ): Promise<Map<string, string>> => {
+      const rows = await ctx.db.query<Pick<DocPermissionRow, 'doc_id' | 'access_level'>>(
+        'SELECT doc_id, access_level FROM doc_permissions WHERE workspace_id = $1 AND principal_id = $2',
+        [workspaceId, principalId]
+      );
+      return new Map(rows.map((r) => [r.doc_id, r.access_level]));
+    };
+
+    const getSingleDocGrant = async (docId: string, principalId: string): Promise<string | null> => {
+      const rows = await ctx.db.query<Pick<DocPermissionRow, 'access_level'>>(
+        'SELECT access_level FROM doc_permissions WHERE doc_id = $1 AND principal_id = $2',
+        [docId, principalId]
+      );
+      return rows[0]?.access_level ?? null;
+    };
+
+    const formatPermission = (p: DocPermissionRow) => ({
+      docId: p.doc_id,
+      principalId: p.principal_id,
+      displayName: p.display_name || p.principal_id,
+      username: p.username || '',
+      accessLevel: normalizeAccessLevel(p.access_level),
+      grantedBy: p.granted_by,
+      createdAt: typeof p.created_at === 'string' ? p.created_at : p.created_at.toISOString(),
+    });
+
+    const formatDoc = (d: DocRow, accessLevel?: DocAccessLevel) => {
+      const docType: DocType =
+        d.doc_type === 'sheet' || d.doc_type === 'pdf' ? d.doc_type : 'richtext';
+      const contentHtml =
+        d.content_html ?? (docType === 'richtext' ? markdownToBasicHtml(d.content_md) : null);
+      const shareScope = normalizeShareScope(d.share_scope);
+      return {
+        id: d.id,
+        workspaceId: d.workspace_id,
+        spaceId: d.space_id,
+        parentId: d.parent_id ?? null,
+        docType,
+        title: d.title,
+        contentMd: d.content_md,
+        contentHtml,
+        contentJson: d.content_json ?? null,
+        sourceBlobId: d.source_blob_id ?? null,
+        sourceFilename: d.source_filename ?? null,
+        previewUrl: mintBlobPreviewUrl(d.source_blob_id ?? null),
+        snippet: makeSnippet(d.content_md),
+        version: Number(d.version),
+        createdBy: d.created_by ?? d.updated_by,
+        shareScope,
+        publicShareToken:
+          shareScope === 'public_view' && d.public_share_token ? d.public_share_token : null,
+        ...(accessLevel
+          ? {
+              accessLevel,
+              canEdit: accessLevel === 'edit' || accessLevel === 'manage',
+              canManageShare: accessLevel === 'manage',
+            }
+          : {}),
+        updatedBy: d.updated_by,
+        updatedByName: d.updated_by_name,
+        createdAt: typeof d.created_at === 'string' ? d.created_at : d.created_at.toISOString(),
+        updatedAt: typeof d.updated_at === 'string' ? d.updated_at : d.updated_at.toISOString(),
+      };
+    };
+
+    const formatRevision = (r: RevisionRow) => ({
+      id: r.id,
+      docId: r.doc_id,
+      version: Number(r.version),
+      title: r.title,
+      contentMd: r.content_md,
+      contentHtml: r.content_html ?? null,
+      contentJson: r.content_json ?? null,
+      changeSummary: r.change_summary,
+      authorId: r.author_id,
+      authorName: r.author_name,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    });
+
+    const formatComment = (c: CommentRow) => ({
+      id: c.id,
+      docId: c.doc_id,
+      anchor: c.anchor ?? null,
+      content: c.content,
+      resolved: Boolean(c.resolved),
+      authorId: c.author_id,
+      authorName: c.author_name,
+      createdAt: typeof c.created_at === 'string' ? c.created_at : c.created_at.toISOString(),
+    });
+
+    const createDocCore = async (payload: Record<string, unknown>, principal: Principal) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      let spaceId = String(payload.spaceId ?? 'spc_eng').trim() || 'spc_eng';
+      const parentId = payload.parentId ? String(payload.parentId).trim() : null;
+      if (parentId) {
+        const [parentDoc] = await ctx.db.query<DocRow>(
+          'SELECT id, space_id FROM documents WHERE id = $1 AND workspace_id = $2',
+          [parentId, principal.workspaceId]
+        );
+        if (!parentDoc) throw new Error(`父文档 "${parentId}" 不存在`);
+        // Child document always inherits its parent document's knowledge space
+        spaceId = parentDoc.space_id;
+      }
+      const rawType = String(payload.docType ?? 'richtext').toLowerCase();
+      const docType: DocType =
+        rawType === 'sheet' || rawType === 'pdf' ? rawType : 'richtext';
+      const title = String(payload.title ?? '').trim();
+      if (!title) throw new Error('文档标题不能为空');
+
+      let contentMd = '';
+      let contentHtml: string | null = null;
+      let contentJson: unknown = null;
+
+      if (docType === 'sheet') {
+        const wb =
+          payload.contentJson && typeof payload.contentJson === 'object'
+            ? (payload.contentJson as SpreadsheetWorkbook)
+            : createEmptyWorkbook();
+        contentJson = wb;
+        contentMd = workbookToPlainText(wb);
+      } else if (docType === 'pdf') {
+        contentMd = String(payload.contentMd ?? `PDF 文档：${title}`);
+        contentJson = payload.contentJson ?? null;
+      } else {
+        if (payload.contentHtml) {
+          contentHtml = sanitizeDocHtml(String(payload.contentHtml));
+          contentMd = payload.contentMd ? String(payload.contentMd) : htmlToMarkdownApprox(contentHtml);
+        } else {
+          contentMd = String(payload.contentMd ?? `# ${title}\n\n`);
+          contentHtml = markdownToBasicHtml(contentMd);
+        }
+      }
+
+      const sourceBlobId = payload.sourceBlobId ? String(payload.sourceBlobId) : null;
+      const sourceFilename = payload.sourceFilename ? String(payload.sourceFilename) : null;
+      const changeSummary = String(payload.changeSummary ?? '创建文档').trim() || '创建文档';
+
+      const id = `doc_${randomUUID().slice(0, 8)}`;
+      const revId = `rev_${randomUUID().slice(0, 8)}`;
+      const initialScope = normalizeShareScope(payload.shareScope ?? 'org_edit');
+      await ctx.db.query(
+        `INSERT INTO documents
+          (id, workspace_id, space_id, parent_id, doc_type, title, content_md, content_html, content_json, source_blob_id, source_filename, version, created_by, share_scope, updated_by, updated_by_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,1,$12,$13,$14,$15)`,
+        [
+          id,
+          principal.workspaceId,
+          spaceId,
+          parentId,
+          docType,
+          title,
+          contentMd,
+          contentHtml,
+          contentJson ? JSON.stringify(contentJson) : null,
+          sourceBlobId,
+          sourceFilename,
+          principal.id,
+          initialScope,
+          principal.id,
+          principal.displayName,
+        ]
+      );
+      await ctx.db.query(
+        `INSERT INTO doc_revisions
+          (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
+         VALUES ($1,$2,1,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
+        [
+          revId,
+          id,
+          title,
+          contentMd,
+          contentHtml,
+          contentJson ? JSON.stringify(contentJson) : null,
+          changeSummary,
+          principal.id,
+          principal.displayName,
+        ]
+      );
+
+      const [doc] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [id]);
+      await ctx.hooks.emit('docs.afterSave', { docId: id, version: 1, title, docType }, principal);
+      await ctx.security.audit({
+        principal,
+        action: 'docs.create',
+        resource: id,
+        decision: 'allow',
+        metadata: { spaceId, docType, title },
+      });
+      ctx.events.publish('docs.updated', { action: 'create', docId: id, spaceId, docType });
+      return { doc: formatDoc(doc!, 'manage') };
+    };
+
+    const computeDocStats = (doc: DocRow) => {
+      const dt: DocType =
+        doc.doc_type === 'sheet' || doc.doc_type === 'pdf' ? doc.doc_type : 'richtext';
+      if (dt === 'sheet') {
+        const wb = doc.content_json as SpreadsheetWorkbook | null;
+        const sheets = wb?.sheets ?? [];
+        let filledCells = 0;
+        for (const sh of sheets) {
+          for (const row of sh.rows ?? []) {
+            for (const cell of row ?? []) {
+              if (cell && String(cell).trim() !== '') filledCells++;
+            }
+          }
+        }
+        return {
+          docType: dt,
+          charCount: 0,
+          readMinutes: 0,
+          sheetCount: sheets.length || 1,
+          filledCells,
+        };
+      }
+      const plain = (doc.content_md ?? '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/[#>*_`~[\]()!-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const cjkCount = (plain.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) ?? []).length;
+      const latinWords = (plain.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g, ' ').match(/[A-Za-z0-9_]+/g) ?? []).length;
+      const charCount = cjkCount + latinWords;
+      return {
+        docType: dt,
+        charCount,
+        readMinutes: charCount > 0 ? Math.max(1, Math.ceil(charCount / 350)) : 1,
+        sheetCount: 0,
+        filledCells: 0,
+      };
+    };
+
+    interface ContributorAggRow extends Record<string, unknown> {
+      author_id: string;
+      author_name: string;
+      edit_count: number | string;
+      latest_version: number | string;
+      first_edited_at: Date | string;
+      last_edited_at: Date | string;
+    }
+
+    const getDocProvenance = async (doc: DocRow) => {
+      const [aggRows, firstRevRows] = await Promise.all([
+        ctx.db.query<ContributorAggRow>(
+          `SELECT
+             author_id,
+             MAX(author_name) AS author_name,
+             COUNT(*)::int AS edit_count,
+             MAX(version)::int AS latest_version,
+             MIN(created_at) AS first_edited_at,
+             MAX(created_at) AS last_edited_at
+           FROM doc_revisions
+           WHERE doc_id = $1
+           GROUP BY author_id
+           ORDER BY MAX(created_at) DESC`,
+          [doc.id]
+        ),
+        ctx.db.query<Pick<RevisionRow, 'author_id' | 'author_name' | 'created_at'>>(
+          'SELECT author_id, author_name, created_at FROM doc_revisions WHERE doc_id = $1 ORDER BY version ASC LIMIT 1',
+          [doc.id]
+        ),
+      ]);
+
+      const contributors = aggRows.map((r) => ({
+        authorId: r.author_id,
+        authorName: r.author_name || r.author_id,
+        editCount: Number(r.edit_count),
+        latestVersion: Number(r.latest_version),
+        firstEditedAt:
+          typeof r.first_edited_at === 'string'
+            ? r.first_edited_at
+            : r.first_edited_at.toISOString(),
+        lastEditedAt:
+          typeof r.last_edited_at === 'string'
+            ? r.last_edited_at
+            : r.last_edited_at.toISOString(),
+      }));
+
+      const totalRevisions =
+        contributors.reduce((sum, c) => sum + c.editCount, 0) || Number(doc.version);
+      const firstRev = firstRevRows[0];
+      const creatorId = firstRev?.author_id ?? doc.created_by ?? doc.updated_by;
+      let creatorName = firstRev?.author_name ?? '';
+      if (!creatorName) {
+        const dir = ctx.capabilities.get<DirectoryProviderContract>('cap:directory/v1');
+        const u = dir ? await dir.getUserById(creatorId) : null;
+        creatorName = u?.displayName ?? doc.updated_by_name;
+      }
+
+      if (contributors.length === 0) {
+        const ts =
+          typeof doc.updated_at === 'string' ? doc.updated_at : doc.updated_at.toISOString();
+        contributors.push({
+          authorId: doc.updated_by,
+          authorName: doc.updated_by_name,
+          editCount: Number(doc.version) || 1,
+          latestVersion: Number(doc.version) || 1,
+          firstEditedAt:
+            typeof doc.created_at === 'string' ? doc.created_at : doc.created_at.toISOString(),
+          lastEditedAt: ts,
+        });
+      }
+
+      return {
+        creator: {
+          id: creatorId,
+          name: creatorName,
+          createdAt:
+            typeof doc.created_at === 'string' ? doc.created_at : doc.created_at.toISOString(),
+        },
+        contributors,
+        totalRevisions,
+        stats: computeDocStats(doc),
+      };
+    };
+
+    const getPublicSharedDoc = async (token: string) => {
+      const cleanToken = String(token ?? '').trim();
+      if (!cleanToken) return null;
+      const [doc] = await ctx.db.query<DocRow>(
+        `SELECT * FROM documents
+         WHERE public_share_token = $1 AND share_scope = 'public_view'
+         LIMIT 1`,
+        [cleanToken]
+      );
+      if (!doc) return null;
+      const formatted = formatDoc(doc, 'view');
+      const provenance = await getDocProvenance(doc);
+      return {
+        id: formatted.id,
+        title: formatted.title,
+        docType: formatted.docType,
+        contentMd: formatted.contentMd,
+        contentHtml: formatted.contentHtml,
+        contentJson: formatted.contentJson,
+        sourceFilename: formatted.sourceFilename,
+        previewUrl: formatted.previewUrl,
+        version: formatted.version,
+        createdAt: formatted.createdAt,
+        updatedByName: formatted.updatedByName,
+        updatedAt: formatted.updatedAt,
+        creator: provenance.creator,
+        contributors: provenance.contributors,
+        totalRevisions: provenance.totalRevisions,
+        stats: provenance.stats,
+      };
+    };
+
+    ctx.capabilities.register('cap:docs/v1', {
+      createDoc: createDocCore,
+      getPublicSharedDoc,
+    });
+
+    // Cmd+K Global Search live provider across RichText, Excel Sheets, and PDFs (ACL-enforced by docs.read + per-doc ACL)
+    ctx.search.registerProvider(async (q, principal) => {
+      if (!ctx.security.checkPermission(principal, 'docs.read').allowed) return [];
+      const [rows, grants] = await Promise.all([
+        ctx.db.query<DocRow>(
+          'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
+          [principal.workspaceId]
+        ),
+        getUserGrantsMap(principal.workspaceId, principal.id),
+      ]);
+      return rows
+        .filter((r) => resolveDocAccess(r, principal, grants.get(r.id)) !== 'none')
+        .filter(
+          (r) =>
+            !q ||
+            r.title.toLowerCase().includes(q) ||
+            r.content_md.toLowerCase().includes(q) ||
+            (r.source_filename ?? '').toLowerCase().includes(q)
+        )
+        .map((r) => {
+          const dt: DocType =
+            r.doc_type === 'sheet' || r.doc_type === 'pdf' ? r.doc_type : 'richtext';
+          const badge = docTypeBadge(dt);
+          return {
+            id: `doc:${r.id}`,
+            pluginId: 'official.docs',
+            entityType: dt === 'sheet' ? 'excel_sheet' : dt === 'pdf' ? 'pdf_doc' : 'doc',
+            title: `${badge.icon} ${r.title} (v${r.version})`,
+            snippet: makeSnippet(r.content_md) || `${badge.label} · ${r.source_filename ?? ''}`,
+            route: `/docs?doc=${encodeURIComponent(r.id)}`,
+            requiredPermission: 'docs.read',
+          };
+        });
+    });
+
+    // ==================== Space & Document Actions ====================
+
+    ctx.actions.register('list_spaces', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      let rows = await ctx.db.query<SpaceRow>(
+        'SELECT * FROM spaces WHERE workspace_id = $1 ORDER BY created_at ASC',
+        [principal.workspaceId]
+      );
+      if (rows.length === 0 && principal.workspaceId && principal.workspaceId !== 'ws_default') {
+        const spcId = `spc_default_${principal.workspaceId}`;
+        await ctx.db.query(
+          `INSERT INTO spaces (id, workspace_id, name, description, created_by)
+           VALUES ($1, $2, '团队知识库', '当前团队的默认协同知识空间（支持富文本、Word、表格与 PDF）', 'system')
+           ON CONFLICT (id) DO NOTHING`,
+          [spcId, principal.workspaceId]
+        );
+        const welcomeDocId = `doc_welcome_${principal.workspaceId}`;
+        const welcomeHtml =
+          '<h1>欢迎来到团队知识库</h1><p>这是当前团队独立的协同知识空间，所有文档、表格与权限均与其他团队严格隔离。</p>';
+        const welcomeMd =
+          '# 欢迎来到团队知识库\n\n这是当前团队独立的协同知识空间，所有文档、表格与权限均与其他团队严格隔离。';
+        await ctx.db.query(
+          `INSERT INTO documents (id, workspace_id, space_id, doc_type, title, content_html, content_md, version, created_by, updated_by, updated_by_name)
+           VALUES ($1, $2, $3, 'richtext', '团队知识库使用指南', $4, $5, 1, 'system', 'system', 'NebulaLoom 系统')
+           ON CONFLICT (id) DO NOTHING`,
+          [welcomeDocId, principal.workspaceId, spcId, welcomeHtml, welcomeMd]
+        );
+        rows = await ctx.db.query<SpaceRow>(
+          'SELECT * FROM spaces WHERE workspace_id = $1 ORDER BY created_at ASC',
+          [principal.workspaceId]
+        );
+      }
+      return { spaces: rows.map(formatSpace) };
+    });
+
+    ctx.actions.register('create_space', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.manage');
+      const name = String(payload.name ?? '').trim();
+      if (!name) throw new Error('知识空间名称不能为空');
+      const description = String(payload.description ?? '').trim();
+      const id = `spc_${randomUUID().slice(0, 8)}`;
+      await ctx.db.query(
+        `INSERT INTO spaces (id, workspace_id, name, description, created_by)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [id, principal.workspaceId, name, description, principal.id]
+      );
+      const [row] = await ctx.db.query<SpaceRow>('SELECT * FROM spaces WHERE id = $1', [id]);
+      ctx.events.publish('docs.updated', { action: 'create_space', spaceId: id });
+      return { space: formatSpace(row!) };
+    });
+
+    ctx.actions.register('list_docs', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const spaceId = payload.spaceId ? String(payload.spaceId).trim() : '';
+      const q = String(payload.query ?? payload.search ?? '').trim().toLowerCase();
+      const [rows, grants] = await Promise.all([
+        spaceId
+          ? ctx.db.query<DocRow>(
+              'SELECT * FROM documents WHERE workspace_id = $1 AND space_id = $2 ORDER BY created_at ASC LIMIT 200',
+              [principal.workspaceId, spaceId]
+            )
+          : ctx.db.query<DocRow>(
+              'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 200',
+              [principal.workspaceId]
+            ),
+        getUserGrantsMap(principal.workspaceId, principal.id),
+      ]);
+      const accessible = rows
+        .map((r) => ({ row: r, access: resolveDocAccess(r, principal, grants.get(r.id)) }))
+        .filter((x) => x.access !== 'none');
+      const filtered = q
+        ? accessible.filter(
+            ({ row: r }) =>
+              r.title.toLowerCase().includes(q) ||
+              r.content_md.toLowerCase().includes(q) ||
+              (r.source_filename ?? '').toLowerCase().includes(q)
+          )
+        : accessible;
+      return { docs: filtered.map(({ row, access }) => formatDoc(row, access)) };
+    });
+
+    ctx.actions.register('get_doc', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      const access = resolveDocAccess(doc, principal, grant);
+      if (access === 'none') {
+        throw new Error('无权访问该受限文档，请联系文档作者或管理员授予协作者权限');
+      }
+      const [revisions, comments, permRows, provenance, collaborators] = await Promise.all([
+        ctx.db.query<RevisionRow>(
+          'SELECT * FROM doc_revisions WHERE doc_id = $1 ORDER BY version DESC LIMIT 30',
+          [docId]
+        ),
+        ctx.db.query<CommentRow>(
+          'SELECT * FROM doc_comments WHERE doc_id = $1 ORDER BY created_at ASC LIMIT 200',
+          [docId]
+        ),
+        ctx.db.query<DocPermissionRow>(
+          'SELECT * FROM doc_permissions WHERE doc_id = $1 ORDER BY created_at ASC',
+          [docId]
+        ),
+        getDocProvenance(doc),
+        getActiveCollaborators(docId),
+      ]);
+      return {
+        doc: formatDoc(doc, access),
+        accessLevel: access,
+        canEdit: access === 'edit' || access === 'manage',
+        canManageShare: access === 'manage',
+        permissions: permRows.map(formatPermission),
+        revisions: revisions.map(formatRevision),
+        comments: comments.map(formatComment),
+        collaborators,
+        creator: provenance.creator,
+        contributors: provenance.contributors,
+        totalRevisions: provenance.totalRevisions,
+        stats: provenance.stats,
+      };
+    });
+
+    ctx.actions.register('create_doc', async (payload, { principal }) =>
+      createDocCore(payload, principal)
+    );
+
+    ctx.actions.register('update_doc', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const docId = String(payload.docId ?? '').trim();
+      const [existing] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      const access = resolveDocAccess(existing, principal, grant);
+      if (access !== 'edit' && access !== 'manage') {
+        throw new Error('当前文档对你为只读权限，无法编辑保存，请联系作者开启编辑权限');
+      }
+
+      const docType: DocType =
+        existing.doc_type === 'sheet' || existing.doc_type === 'pdf'
+          ? existing.doc_type
+          : 'richtext';
+      const title = String(payload.title ?? existing.title).trim() || existing.title;
+      const parentId =
+        payload.parentId !== undefined
+          ? payload.parentId
+            ? String(payload.parentId)
+            : null
+          : existing.parent_id;
+
+      let contentMd = existing.content_md;
+      let contentHtml = existing.content_html;
+      let contentJson = existing.content_json;
+
+      if (docType === 'sheet' && payload.contentJson && typeof payload.contentJson === 'object') {
+        contentJson = payload.contentJson;
+        contentMd = workbookToPlainText(payload.contentJson as SpreadsheetWorkbook);
+      } else if (docType === 'richtext') {
+        if (payload.contentHtml !== undefined) {
+          contentHtml = sanitizeDocHtml(String(payload.contentHtml));
+          contentMd =
+            payload.contentMd !== undefined
+              ? String(payload.contentMd)
+              : htmlToMarkdownApprox(contentHtml);
+        } else if (payload.contentMd !== undefined) {
+          contentMd = String(payload.contentMd);
+          contentHtml = markdownToBasicHtml(contentMd);
+        }
+      } else if (payload.contentMd !== undefined) {
+        contentMd = String(payload.contentMd);
+      }
+
+      const changeSummary = String(payload.changeSummary ?? '协同编辑保存').trim() || '协同编辑保存';
+      const nextVersion = Number(existing.version) + 1;
+      const revId = `rev_${randomUUID().slice(0, 8)}`;
+
+      await ctx.db.query(
+        `UPDATE documents
+         SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
+             version = $6, updated_by = $7, updated_by_name = $8, updated_at = NOW()
+         WHERE id = $9`,
+        [
+          title,
+          parentId,
+          contentMd,
+          contentHtml,
+          contentJson ? JSON.stringify(contentJson) : null,
+          nextVersion,
+          principal.id,
+          principal.displayName,
+          docId,
+        ]
+      );
+      await ctx.db.query(
+        `INSERT INTO doc_revisions
+          (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
+        [
+          revId,
+          docId,
+          nextVersion,
+          title,
+          contentMd,
+          contentHtml,
+          contentJson ? JSON.stringify(contentJson) : null,
+          changeSummary,
+          principal.id,
+          principal.displayName,
+        ]
+      );
+
+      const [updated] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+      const [revisions, provenance] = await Promise.all([
+        ctx.db.query<RevisionRow>(
+          'SELECT * FROM doc_revisions WHERE doc_id = $1 ORDER BY version DESC LIMIT 30',
+          [docId]
+        ),
+        getDocProvenance(updated!),
+      ]);
+
+      await ctx.hooks.emit('docs.afterSave', { docId, version: nextVersion, title, docType }, principal);
+      await ctx.security.audit({
+        principal,
+        action: 'docs.update',
+        resource: docId,
+        decision: 'allow',
+        metadata: { version: nextVersion, docType, changeSummary },
+      });
+      ctx.events.publish('docs.updated', {
+        action: 'update',
+        docId,
+        version: nextVersion,
+        updatedBy: principal.id,
+      });
+      return {
+        doc: formatDoc(updated!, access),
+        revisions: revisions.map(formatRevision),
+        creator: provenance.creator,
+        contributors: provenance.contributors,
+        totalRevisions: provenance.totalRevisions,
+        stats: provenance.stats,
+      };
+    });
+
+    ctx.actions.register('restore_revision', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const docId = String(payload.docId ?? '').trim();
+      const revisionId = String(payload.revisionId ?? '').trim();
+      const [rev] = await ctx.db.query<RevisionRow>(
+        'SELECT * FROM doc_revisions WHERE id = $1 AND doc_id = $2',
+        [revisionId, docId]
+      );
+      if (!rev) throw new Error(`历史版本 "${revisionId}" 不存在`);
+
+      return ctx.actions.invoke(
+        ctx.pluginId,
+        'update_doc',
+        {
+          docId,
+          title: rev.title,
+          contentMd: rev.content_md,
+          contentHtml: rev.content_html ?? undefined,
+          contentJson: rev.content_json ?? undefined,
+          changeSummary: `回滚恢复至 v${rev.version}`,
+        },
+        principal
+      );
+    });
+
+    ctx.actions.register('move_doc', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const docId = String(payload.docId ?? '').trim();
+      if (!docId) throw new Error('docId 不能为空');
+      const [existing] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`文档 "${docId}" 不存在`);
+
+      const nextParentId =
+        payload.parentId === null || payload.parentId === '' || payload.parentId === undefined
+          ? null
+          : String(payload.parentId).trim();
+
+      if (nextParentId === docId) {
+        throw new Error('不能将文档移动到自身下方');
+      }
+
+      const allDocs = await ctx.db.query<Pick<DocRow, 'id' | 'parent_id' | 'space_id'>>(
+        'SELECT id, parent_id, space_id FROM documents WHERE workspace_id = $1',
+        [principal.workspaceId]
+      );
+      const byId = new Map(allDocs.map((d) => [d.id, d]));
+
+      let nextSpaceId = payload.spaceId ? String(payload.spaceId).trim() : existing.space_id;
+      if (nextParentId) {
+        const targetParent = byId.get(nextParentId);
+        if (!targetParent) throw new Error(`目标父文档 "${nextParentId}" 不存在`);
+        // Cycle detection: walk up from targetParent to root
+        let cursor: string | null = nextParentId;
+        const seen = new Set<string>();
+        while (cursor) {
+          if (cursor === docId) {
+            throw new Error('不能将父文档移动到其子文档下方（会形成循环目录）');
+          }
+          if (seen.has(cursor)) break;
+          seen.add(cursor);
+          cursor = byId.get(cursor)?.parent_id ?? null;
+        }
+        nextSpaceId = targetParent.space_id;
+      }
+
+      await ctx.db.query(
+        'UPDATE documents SET parent_id = $1, space_id = $2, updated_at = NOW() WHERE id = $3',
+        [nextParentId, nextSpaceId, docId]
+      );
+
+      // If moved across spaces, propagate new space_id down to all descendants
+      if (nextSpaceId !== existing.space_id) {
+        const childrenByParent = new Map<string, string[]>();
+        for (const d of allDocs) {
+          if (d.parent_id) {
+            const arr = childrenByParent.get(d.parent_id) ?? [];
+            arr.push(d.id);
+            childrenByParent.set(d.parent_id, arr);
+          }
+        }
+        const queue = [...(childrenByParent.get(docId) ?? [])];
+        const descendants: string[] = [];
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          descendants.push(cur);
+          for (const child of childrenByParent.get(cur) ?? []) queue.push(child);
+        }
+        for (const descId of descendants) {
+          await ctx.db.query('UPDATE documents SET space_id = $1 WHERE id = $2', [
+            nextSpaceId,
+            descId,
+          ]);
+        }
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'docs.move',
+        resource: docId,
+        decision: 'allow',
+        metadata: { fromParentId: existing.parent_id, toParentId: nextParentId, spaceId: nextSpaceId },
+      });
+
+      const [updated] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+      const formatted = formatDoc(updated!);
+      ctx.events.publish('docs.updated', { action: 'move', docId, parentId: nextParentId, spaceId: nextSpaceId });
+      return { doc: formatted };
+    });
+
+    ctx.actions.register('delete_doc', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.manage');
+      const docId = String(payload.docId ?? '').trim();
+      const [existing] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`文档 "${docId}" 不存在`);
+      // Promote direct children to the deleted document's parent so subtree structure stays intact
+      await ctx.db.query('UPDATE documents SET parent_id = $1 WHERE parent_id = $2', [
+        existing.parent_id ?? null,
+        docId,
+      ]);
+      await ctx.db.query('DELETE FROM doc_permissions WHERE doc_id = $1', [docId]);
+      await ctx.db.query('DELETE FROM doc_comments WHERE doc_id = $1', [docId]);
+      await ctx.db.query('DELETE FROM doc_revisions WHERE doc_id = $1', [docId]);
+      await ctx.db.query('DELETE FROM documents WHERE id = $1', [docId]);
+      await ctx.security.audit({
+        principal,
+        action: 'docs.delete',
+        resource: docId,
+        decision: 'allow',
+        metadata: { title: existing.title },
+      });
+      ctx.events.publish('docs.updated', { action: 'delete', docId });
+      return { deleted: true, docId };
+    });
+
+    // ==================== Office Import / Export (Word, Excel, PDF, Markdown) ====================
+
+    ctx.actions.register('import_file', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const spaceId = String(payload.spaceId ?? 'spc_eng').trim() || 'spc_eng';
+      const parentId = payload.parentId ? String(payload.parentId).trim() : null;
+      const filename = String(payload.filename ?? '').trim();
+      const mimeType = String(payload.mimeType ?? 'application/octet-stream').trim();
+      const dataBase64 = String(payload.dataBase64 ?? '').trim();
+      if (!filename || !dataBase64) {
+        throw new Error('请选择要导入的文件（支持 Word .docx、Excel .xlsx/.csv、PDF .pdf、Markdown .md）');
+      }
+
+      const buf = Buffer.from(dataBase64, 'base64');
+      if (buf.length === 0) throw new Error('导入的文件内容为空');
+      const lower = filename.toLowerCase();
+      const baseTitle = filename.replace(/\.[^.]+$/, '').trim() || filename;
+
+      const storage = ctx.capabilities.get<StorageCapabilityLike>('cap:storage/v1');
+
+      if (lower.endsWith('.docx')) {
+        const parsed = await importDocxBuffer(buf);
+        let blobId: string | undefined;
+        if (storage) {
+          const savedBlob = await storage.putObject({
+            filename,
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            data: buf,
+            principal,
+          });
+          blobId = savedBlob.id;
+        }
+        return createDocCore(
+          {
+            spaceId,
+            parentId,
+            docType: 'richtext',
+            title: baseTitle,
+            contentHtml: parsed.html,
+            contentMd: parsed.markdown,
+            sourceBlobId: blobId,
+            sourceFilename: filename,
+            changeSummary: `从 Word 文档导入（${filename}）`,
+          },
+          principal
+        );
+      }
+
+      if (lower.endsWith('.xlsx') || lower.endsWith('.csv') || lower.endsWith('.tsv')) {
+        const parsed = await importExcelBuffer(buf, filename);
+        return createDocCore(
+          {
+            spaceId,
+            parentId,
+            docType: 'sheet',
+            title: baseTitle,
+            contentJson: parsed.workbook,
+            contentMd: parsed.plainText,
+            sourceFilename: filename,
+            changeSummary: `从表格文件导入（${filename}）`,
+          },
+          principal
+        );
+      }
+
+      if (lower.endsWith('.pdf') || mimeType === 'application/pdf') {
+        if (!storage) throw new Error('内核对象存储 cap:storage/v1 不可用，无法托管 PDF 文件');
+        const savedBlob = await storage.putObject({
+          filename,
+          mimeType: 'application/pdf',
+          data: buf,
+          principal,
+        });
+        const extractedText = extractPdfPlainText(buf);
+        return createDocCore(
+          {
+            spaceId,
+            parentId,
+            docType: 'pdf',
+            title: baseTitle,
+            contentMd: extractedText || `PDF 文档：${filename} (${Math.round(buf.length / 1024)} KB)`,
+            contentJson: {
+              filename: savedBlob.filename,
+              mimeType: savedBlob.mimeType,
+              sizeBytes: savedBlob.sizeBytes,
+            },
+            sourceBlobId: savedBlob.id,
+            sourceFilename: savedBlob.filename,
+            changeSummary: `上传 PDF 文档（${filename}）`,
+          },
+          principal
+        );
+      }
+
+      // Markdown / Plain Text / HTML fallback
+      const text = buf.toString('utf8');
+      const isHtml = lower.endsWith('.html') || lower.endsWith('.htm');
+      return createDocCore(
+        {
+          spaceId,
+          parentId,
+          docType: 'richtext',
+          title: baseTitle,
+          contentHtml: isHtml ? sanitizeDocHtml(text) : undefined,
+          contentMd: isHtml ? htmlToMarkdownApprox(text) : text,
+          sourceFilename: filename,
+          changeSummary: `从文本导入（${filename}）`,
+        },
+        principal
+      );
+    });
+
+    ctx.actions.register('export_file', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const format = String(payload.format ?? 'docx').toLowerCase();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+
+      const safeBase = doc.title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 60) || 'document';
+
+      if (format === 'docx') {
+        const buf = await exportDocxBuffer({
+          title: doc.title,
+          html: doc.content_html ?? undefined,
+          markdown: doc.content_md,
+        });
+        return {
+          filename: `${safeBase}.docx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          dataBase64: buf.toString('base64'),
+        };
+      }
+
+      if (format === 'xlsx') {
+        const wb: SpreadsheetWorkbook =
+          doc.doc_type === 'sheet' && doc.content_json && typeof doc.content_json === 'object'
+            ? (doc.content_json as SpreadsheetWorkbook)
+            : {
+                sheets: [
+                  {
+                    name: '内容',
+                    rows: doc.content_md.split('\n').map((line) => [line]),
+                  },
+                ],
+              };
+        const buf = await exportExcelBuffer(wb);
+        return {
+          filename: `${safeBase}.xlsx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          dataBase64: buf.toString('base64'),
+        };
+      }
+
+      if (format === 'csv') {
+        const wb: SpreadsheetWorkbook =
+          doc.doc_type === 'sheet' && doc.content_json && typeof doc.content_json === 'object'
+            ? (doc.content_json as SpreadsheetWorkbook)
+            : { sheets: [{ name: 'Sheet1', rows: [[doc.title], [doc.content_md]] }] };
+        const csv = exportCsvString(wb);
+        return {
+          filename: `${safeBase}.csv`,
+          mimeType: 'text/csv; charset=utf-8',
+          dataBase64: Buffer.from(csv, 'utf8').toString('base64'),
+        };
+      }
+
+      if (format === 'pdf_source') {
+        if (!doc.source_blob_id) throw new Error('该文档无关联 PDF 源文件');
+        const storage = ctx.capabilities.get<StorageCapabilityLike>('cap:storage/v1');
+        const blob = storage ? await storage.getObject(doc.source_blob_id) : null;
+        if (!blob) throw new Error('源文件不存在');
+        return {
+          filename: blob.filename,
+          mimeType: blob.mimeType,
+          dataBase64: blob.data.toString('base64'),
+        };
+      }
+
+      // Default: Markdown
+      return {
+        filename: `${safeBase}.md`,
+        mimeType: 'text/markdown; charset=utf-8',
+        dataBase64: Buffer.from(doc.content_md, 'utf8').toString('base64'),
+      };
+    });
+
+    // ==================== Real-Time Collaboration & Presence ====================
+
+    ctx.actions.register('presence_heartbeat', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const mode = payload.mode === 'editing' ? 'editing' : 'viewing';
+      if (!docId) return { collaborators: [] };
+
+      const presenceRecord: CollaboratorPresence = {
+        userId: principal.id,
+        username: principal.username,
+        displayName: principal.displayName,
+        mode,
+        lastSeenMs: Date.now(),
+      };
+      if (ctx.ephemeral) {
+        await ctx.ephemeral.hset(`presence:${docId}`, principal.id, presenceRecord, PRESENCE_TTL_MS);
+      } else {
+        let map = presenceByDoc.get(docId);
+        if (!map) {
+          map = new Map();
+          presenceByDoc.set(docId, map);
+        }
+        map.set(principal.id, presenceRecord);
+      }
+      const collaborators = await getActiveCollaborators(docId);
+      ctx.events.publish('docs.presence', { docId, collaborators });
+      return { collaborators };
+    });
+
+    ctx.actions.register('presence_leave', async (payload, { principal }) => {
+      const docId = String(payload.docId ?? '').trim();
+      if (docId) {
+        if (ctx.ephemeral) {
+          await ctx.ephemeral.hdel(`presence:${docId}`, principal.id);
+        } else {
+          presenceByDoc.get(docId)?.delete(principal.id);
+        }
+        const collaborators = await getActiveCollaborators(docId);
+        ctx.events.publish('docs.presence', { docId, collaborators });
+      }
+      return { ok: true };
+    });
+
+    ctx.actions.register('broadcast_live_patch', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const docId = String(payload.docId ?? '').trim();
+      if (!docId) throw new Error('docId 不能为空');
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (doc) {
+        const grant = await getSingleDocGrant(docId, principal.id);
+        const access = resolveDocAccess(doc, principal, grant);
+        if (access !== 'edit' && access !== 'manage') {
+          throw new Error('当前为只读权限，无法同步编辑文档');
+        }
+      }
+      const patch = {
+        docId,
+        senderId: principal.id,
+        senderName: principal.displayName,
+        patchType: String(payload.patchType ?? 'richtext'),
+        title: payload.title !== undefined ? String(payload.title) : undefined,
+        contentHtml:
+          payload.contentHtml !== undefined ? sanitizeDocHtml(String(payload.contentHtml)) : undefined,
+        contentMd: payload.contentMd !== undefined ? String(payload.contentMd) : undefined,
+        sheetIndex: payload.sheetIndex !== undefined ? Number(payload.sheetIndex) : undefined,
+        row: payload.row !== undefined ? Number(payload.row) : undefined,
+        col: payload.col !== undefined ? Number(payload.col) : undefined,
+        value: payload.value !== undefined ? String(payload.value) : undefined,
+        workbook: payload.workbook,
+        ts: Date.now(),
+      };
+      ctx.events.publish('docs.live_patch', patch);
+      return { ok: true };
+    });
+
+    // ==================== Collaborative Comments & Page Annotations ====================
+
+    ctx.actions.register('list_comments', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const rows = await ctx.db.query<CommentRow>(
+        'SELECT * FROM doc_comments WHERE doc_id = $1 AND workspace_id = $2 ORDER BY created_at ASC LIMIT 200',
+        [docId, principal.workspaceId]
+      );
+      return { comments: rows.map(formatComment) };
+    });
+
+    ctx.actions.register('add_comment', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const docId = String(payload.docId ?? '').trim();
+      const content = String(payload.content ?? '').trim();
+      const anchor = payload.anchor ? String(payload.anchor).trim().slice(0, 80) : null;
+      if (!docId || !content) throw new Error('评论内容不能为空');
+
+      const id = `cmt_${randomUUID().slice(0, 8)}`;
+      await ctx.db.query(
+        `INSERT INTO doc_comments (id, doc_id, workspace_id, anchor, content, resolved, author_id, author_name)
+         VALUES ($1,$2,$3,$4,$5,FALSE,$6,$7)`,
+        [id, docId, principal.workspaceId, anchor, content, principal.id, principal.displayName]
+      );
+      const [row] = await ctx.db.query<CommentRow>('SELECT * FROM doc_comments WHERE id = $1', [id]);
+      const comment = formatComment(row!);
+      ctx.events.publish('docs.comment', { action: 'add', docId, comment });
+      return { comment };
+    });
+
+    ctx.actions.register('toggle_resolve_comment', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const commentId = String(payload.commentId ?? '').trim();
+      const resolved = Boolean(payload.resolved);
+      const [row] = await ctx.db.query<CommentRow>(
+        'UPDATE doc_comments SET resolved = $1 WHERE id = $2 AND workspace_id = $3 RETURNING *',
+        [resolved, commentId, principal.workspaceId]
+      );
+      if (!row) throw new Error('评论不存在');
+      const comment = formatComment(row);
+      ctx.events.publish('docs.comment', { action: 'resolve', docId: row.doc_id, comment });
+      return { comment };
+    });
+
+    ctx.actions.register('delete_comment', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const commentId = String(payload.commentId ?? '').trim();
+      const [existing] = await ctx.db.query<CommentRow>(
+        'SELECT * FROM doc_comments WHERE id = $1 AND workspace_id = $2',
+        [commentId, principal.workspaceId]
+      );
+      if (!existing) throw new Error('评论不存在');
+      if (
+        existing.author_id !== principal.id &&
+        !ctx.security.checkPermission(principal, 'docs.manage').allowed
+      ) {
+        throw new Error('仅评论作者或知识库管理员可删除该评论');
+      }
+      await ctx.db.query('DELETE FROM doc_comments WHERE id = $1', [commentId]);
+      ctx.events.publish('docs.comment', { action: 'delete', docId: existing.doc_id, commentId });
+      return { deleted: true, commentId };
+    });
+
+    // ==================== Enterprise Document Sharing, Link ACL & Multi-Target Delivery ====================
+
+    const buildDocShareCard = (doc: DocRow, principal: Principal, note?: string) => {
+      const dt: DocType =
+        doc.doc_type === 'sheet' || doc.doc_type === 'pdf' ? doc.doc_type : 'richtext';
+      const badge = docTypeBadge(dt);
+      const cardId = `card_doc_${doc.id}_${Date.now().toString(36)}_${randomBytes(2).toString('hex')}`;
+      const scope = normalizeShareScope(doc.share_scope);
+      const scopeLabel =
+        scope === 'public_view'
+          ? '公开只读可分享'
+          : scope === 'restricted'
+            ? '仅指定协作者'
+            : scope === 'org_view'
+              ? '组织内只读'
+              : '组织内协同编辑';
+
+      const blocks: Array<
+        | { type: 'text'; content: string }
+        | { type: 'divider' }
+        | {
+            type: 'actions';
+            actions: Array<{
+              id: string;
+              label: string;
+              style: 'primary';
+              pluginId: string;
+              action: string;
+              payload: Record<string, unknown>;
+            }>;
+          }
+      > = [];
+
+      if (note && note.trim()) {
+        blocks.push({ type: 'text', content: `💬 附言：${note.trim()}` });
+      }
+      blocks.push({
+        type: 'text',
+        content: makeSnippet(doc.content_md, 180) || '点击下方按钮在线协同查看',
+      });
+      blocks.push({ type: 'divider' });
+      blocks.push({
+        type: 'actions',
+        actions: [
+          {
+            id: 'open_doc',
+            label:
+              dt === 'sheet'
+                ? '打开在线协同表格'
+                : dt === 'pdf'
+                  ? '打开 PDF 阅读与批注'
+                  : '打开在线协同文档',
+            style: 'primary',
+            pluginId: 'official.docs',
+            action: 'open_doc_link',
+            payload: { docId: doc.id },
+          },
+        ],
+      });
+
+      return {
+        cardId,
+        card: {
+          schemaVersion: 'a2ui/v1' as const,
+          cardId,
+          sourcePluginId: 'official.docs',
+          header: {
+            title: `${badge.icon} ${badge.label}：${doc.title}`,
+            subtitle: `${principal.displayName} 分享 · v${doc.version} · ${scopeLabel}`,
+            badge: badge.label,
+            tone: (dt === 'sheet' ? 'success' : dt === 'pdf' ? 'warning' : 'info') as
+              | 'success'
+              | 'warning'
+              | 'info',
+          },
+          blocks,
+        },
+      };
+    };
+
+    ctx.actions.register('open_doc_link', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      return { openRoute: `/docs?doc=${encodeURIComponent(docId)}` };
+    });
+
+    ctx.actions.register('get_share_settings', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      const access = resolveDocAccess(doc, principal, grant);
+      if (access === 'none') {
+        throw new Error('无权查看该文档的分享设置');
+      }
+
+      const [permRows, directoryUsers, channels] = await Promise.all([
+        ctx.db.query<DocPermissionRow>(
+          'SELECT * FROM doc_permissions WHERE doc_id = $1 ORDER BY created_at ASC',
+          [docId]
+        ),
+        (async () => {
+          const dir = ctx.capabilities.get<DirectoryProviderContract>('cap:directory/v1');
+          if (!dir) return [];
+          const users = await dir.listUsers(principal.workspaceId);
+          return users
+            .filter((u) => u.status === 'active')
+            .map((u) => ({
+              id: u.id,
+              username: u.username,
+              displayName: u.displayName,
+              roles: u.roles,
+            }));
+        })(),
+        (async () => {
+          const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+          if (!messaging) return [];
+          try {
+            return await messaging.listChannelsForUser(principal.id);
+          } catch {
+            return [];
+          }
+        })(),
+      ]);
+
+      const shareScope = normalizeShareScope(doc.share_scope);
+      const publicShareToken =
+        shareScope === 'public_view' && doc.public_share_token ? doc.public_share_token : null;
+
+      return {
+        docId: doc.id,
+        title: doc.title,
+        docType: doc.doc_type,
+        version: Number(doc.version),
+        createdBy: doc.created_by ?? doc.updated_by,
+        accessLevel: access,
+        canManageShare: access === 'manage',
+        shareScope,
+        publicShareToken,
+        internalPath: `/docs?doc=${encodeURIComponent(doc.id)}`,
+        publicPath: publicShareToken ? `/share/doc/${encodeURIComponent(publicShareToken)}` : null,
+        members: permRows.map(formatPermission),
+        directoryUsers,
+        channels,
+      };
+    });
+
+    ctx.actions.register('update_share_settings', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      const access = resolveDocAccess(doc, principal, grant);
+      if (access !== 'manage') {
+        throw new Error('仅文档作者、协作者管理员或知识库管理员可修改分享权限');
+      }
+
+      const nextScope =
+        payload.shareScope !== undefined
+          ? normalizeShareScope(payload.shareScope)
+          : normalizeShareScope(doc.share_scope);
+      const regeneratePublicToken = Boolean(payload.regeneratePublicToken);
+      const revokePublicToken = Boolean(payload.revokePublicToken);
+
+      let nextToken = doc.public_share_token ?? null;
+      if (revokePublicToken || nextScope !== 'public_view') {
+        nextToken = null;
+      } else if (!nextToken || regeneratePublicToken) {
+        nextToken = `docpub_${randomBytes(16).toString('hex')}`;
+      }
+
+      await ctx.db.query(
+        'UPDATE documents SET share_scope = $1, public_share_token = $2 WHERE id = $3',
+        [nextScope, nextToken, docId]
+      );
+
+      await ctx.security.audit({
+        principal,
+        action: 'docs.share.update',
+        resource: docId,
+        decision: 'allow',
+        metadata: {
+          shareScope: nextScope,
+          publicLinkEnabled: Boolean(nextToken),
+          regenerated: regeneratePublicToken,
+        },
+      });
+      ctx.events.publish('docs.updated', { action: 'share_settings', docId, shareScope: nextScope });
+
+      return {
+        docId,
+        shareScope: nextScope,
+        publicShareToken: nextToken,
+        internalPath: `/docs?doc=${encodeURIComponent(docId)}`,
+        publicPath: nextToken ? `/share/doc/${encodeURIComponent(nextToken)}` : null,
+      };
+    });
+
+    ctx.actions.register('upsert_doc_collaborator', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const targetUserId = String(payload.principalId ?? payload.userId ?? '').trim();
+      if (!docId || !targetUserId) throw new Error('请选择要授权的协作者');
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      if (resolveDocAccess(doc, principal, grant) !== 'manage') {
+        throw new Error('仅文档作者或管理员可管理协作者权限');
+      }
+
+      const accessLevel = normalizeAccessLevel(payload.accessLevel ?? 'view');
+      const dir = ctx.capabilities.get<DirectoryProviderContract>('cap:directory/v1');
+      const user = dir ? await dir.getUserById(targetUserId) : null;
+      const displayName = user?.displayName ?? String(payload.displayName ?? targetUserId);
+      const username = user?.username ?? String(payload.username ?? '');
+
+      await ctx.db.query(
+        `INSERT INTO doc_permissions (doc_id, workspace_id, principal_id, display_name, username, access_level, granted_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (doc_id, principal_id) DO UPDATE
+         SET display_name = EXCLUDED.display_name,
+             username = EXCLUDED.username,
+             access_level = EXCLUDED.access_level,
+             granted_by = EXCLUDED.granted_by`,
+        [docId, principal.workspaceId, targetUserId, displayName, username, accessLevel, principal.id]
+      );
+
+      await ctx.security.audit({
+        principal,
+        action: 'docs.share.acl',
+        resource: docId,
+        decision: 'allow',
+        metadata: { targetUserId, accessLevel },
+      });
+
+      const permRows = await ctx.db.query<DocPermissionRow>(
+        'SELECT * FROM doc_permissions WHERE doc_id = $1 ORDER BY created_at ASC',
+        [docId]
+      );
+      return { members: permRows.map(formatPermission) };
+    });
+
+    ctx.actions.register('remove_doc_collaborator', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const targetUserId = String(payload.principalId ?? payload.userId ?? '').trim();
+      if (!docId || !targetUserId) throw new Error('参数不完整');
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      if (resolveDocAccess(doc, principal, grant) !== 'manage') {
+        throw new Error('仅文档作者或管理员可移除协作者权限');
+      }
+
+      await ctx.db.query(
+        'DELETE FROM doc_permissions WHERE doc_id = $1 AND principal_id = $2',
+        [docId, targetUserId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'docs.share.acl_remove',
+        resource: docId,
+        decision: 'allow',
+        metadata: { targetUserId },
+      });
+      const permRows = await ctx.db.query<DocPermissionRow>(
+        'SELECT * FROM doc_permissions WHERE doc_id = $1 ORDER BY created_at ASC',
+        [docId]
+      );
+      return { members: permRows.map(formatPermission) };
+    });
+
+    ctx.actions.register('share_to_targets', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const channelIds = Array.isArray(payload.channelIds)
+        ? Array.from(new Set(payload.channelIds.map((x) => String(x).trim()).filter(Boolean)))
+        : [];
+      const userIds = Array.isArray(payload.userIds)
+        ? Array.from(new Set(payload.userIds.map((x) => String(x).trim()).filter(Boolean)))
+        : [];
+      const note = payload.note ? String(payload.note).trim().slice(0, 300) : '';
+      const grantAccessRaw = String(payload.grantAccess ?? 'none').trim();
+      const grantAccess: 'none' | 'view' | 'edit' =
+        grantAccessRaw === 'edit' ? 'edit' : grantAccessRaw === 'view' ? 'view' : 'none';
+
+      if (channelIds.length === 0 && userIds.length === 0) {
+        throw new Error('请至少选择一个群聊或同事作为分享对象');
+      }
+
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(docId, principal.id);
+      const access = resolveDocAccess(doc, principal, grant);
+      if (access === 'none') {
+        throw new Error('无权分享该受限文档');
+      }
+
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (!messaging) throw new Error('IM 聊天插件未启用，无法分享文档卡片');
+      ctx.security.assertPermission(principal, 'im.message.send');
+
+      const dir = ctx.capabilities.get<DirectoryProviderContract>('cap:directory/v1');
+      const deliveries: Array<{ channelId: string; targetType: 'channel' | 'user'; targetId: string; cardId: string }> = [];
+      const sentChannels = new Set<string>();
+
+      // 1. Deliver to selected IM group / existing channels
+      for (const chId of channelIds) {
+        if (sentChannels.has(chId)) continue;
+        sentChannels.add(chId);
+        const { cardId, card } = buildDocShareCard(doc, principal, note);
+        await messaging.sendInteractiveCard({
+          channelId: chId,
+          senderId: principal.id,
+          senderName: principal.displayName,
+          card,
+        });
+        deliveries.push({ channelId: chId, targetType: 'channel', targetId: chId, cardId });
+      }
+
+      // 2. Deliver to selected individual colleagues via 1-on-1 DM (auto-creating DM if needed)
+      for (const uid of userIds) {
+        if (uid === principal.id) continue;
+        if (grantAccess !== 'none' && access === 'manage') {
+          const u = dir ? await dir.getUserById(uid) : null;
+          await ctx.db.query(
+            `INSERT INTO doc_permissions (doc_id, workspace_id, principal_id, display_name, username, access_level, granted_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (doc_id, principal_id) DO UPDATE
+             SET access_level = CASE
+               WHEN doc_permissions.access_level = 'manage' THEN 'manage'
+               WHEN EXCLUDED.access_level = 'edit' THEN 'edit'
+               ELSE doc_permissions.access_level
+             END`,
+            [
+              docId,
+              principal.workspaceId,
+              uid,
+              u?.displayName ?? uid,
+              u?.username ?? '',
+              grantAccess,
+              principal.id,
+            ]
+          );
+        }
+
+        if (!messaging.createDirectChannel) {
+          throw new Error('当前 IM 插件版本不支持自动发起单聊分享');
+        }
+        const dm = await messaging.createDirectChannel({
+          userAId: principal.id,
+          userBId: uid,
+          workspaceId: principal.workspaceId,
+        });
+        if (sentChannels.has(dm.id)) continue;
+        sentChannels.add(dm.id);
+        const { cardId, card } = buildDocShareCard(doc, principal, note);
+        await messaging.sendInteractiveCard({
+          channelId: dm.id,
+          senderId: principal.id,
+          senderName: principal.displayName,
+          card,
+        });
+        deliveries.push({ channelId: dm.id, targetType: 'user', targetId: uid, cardId });
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'docs.share.send',
+        resource: docId,
+        decision: 'allow',
+        metadata: {
+          channelIds,
+          userIds,
+          grantAccess,
+          sentCount: deliveries.length,
+        },
+      });
+
+      return {
+        shared: true,
+        sentCount: deliveries.length,
+        deliveries,
+      };
+    });
+
+    // Backward-compatible single-channel share action
+    ctx.actions.register('share_to_channel', async (payload, { principal }) => {
+      const docId = String(payload.docId ?? '').trim();
+      const defaultChannel =
+        principal.workspaceId === 'ws_default'
+          ? 'chn_general'
+          : `chn_general_${principal.workspaceId}`;
+      const channelId = String(payload.channelId ?? defaultChannel).trim();
+      const note = payload.note ? String(payload.note) : undefined;
+      const res = (await ctx.actions.invoke(
+        ctx.pluginId,
+        'share_to_targets',
+        { docId, channelIds: [channelId], note },
+        principal
+      )) as { shared: boolean; deliveries: Array<{ channelId: string; cardId: string }> };
+      return {
+        shared: res.shared,
+        cardId: res.deliveries[0]?.cardId ?? '',
+        channelId,
+      };
+    });
+
+    // ==================== AI Harness Tools ====================
+
+    ctx.tools.register('search_docs', async (args, { principal }) =>
+      ctx.actions.invoke(ctx.pluginId, 'list_docs', args, principal)
+    );
+
+    ctx.tools.register('read_doc', async (args, { principal }) =>
+      ctx.actions.invoke(ctx.pluginId, 'get_doc', { docId: args.docId }, principal)
+    );
+
+    ctx.tools.register('create_doc', async (args, { principal }) =>
+      ctx.actions.invoke(ctx.pluginId, 'create_doc', args, principal)
+    );
+  },
+
+  async exportData(ctx) {
+    const [spaces, documents, revisions, comments, permissions] = await Promise.all([
+      ctx.db.query('SELECT * FROM spaces ORDER BY created_at ASC'),
+      ctx.db.query('SELECT * FROM documents ORDER BY created_at ASC'),
+      ctx.db.query('SELECT * FROM doc_revisions ORDER BY created_at ASC'),
+      ctx.db.query('SELECT * FROM doc_comments ORDER BY created_at ASC'),
+      ctx.db.query('SELECT * FROM doc_permissions ORDER BY created_at ASC'),
+    ]);
+    return { spaces, documents, revisions, comments, permissions };
+  },
+});

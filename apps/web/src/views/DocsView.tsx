@@ -1,0 +1,1773 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  Download,
+  ExternalLink,
+  FilePlus2,
+  FileSpreadsheet,
+  FileText,
+  FileType2,
+  FolderPlus,
+  FolderTree,
+  Globe,
+  History,
+  Lock,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save,
+  Search,
+  Share2,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { invokePluginAction } from '../api';
+import {
+  DocMetadataFooter,
+  formatDocTimestamp,
+  type DocContributorInfo,
+  type DocCreatorInfo,
+  type DocStatsInfo,
+} from '../components/DocMetadataFooter';
+import { DocShareModal, type DocShareScope } from '../components/DocShareModal';
+import { RichDocEditor } from '../components/RichDocEditor';
+import { SpreadsheetEditor, type SpreadsheetWorkbook } from '../components/SpreadsheetEditor';
+import {
+  readHotCache,
+  readMemoryCache,
+  readPersistentCache,
+  writeHotCache,
+  writePersistentCache,
+} from '../lib/client-cache';
+import { useI18n } from '../i18n';
+
+type DocType = 'richtext' | 'sheet' | 'pdf';
+
+interface DocSpace {
+  id: string;
+  name: string;
+  description: string;
+}
+
+interface DocRecord {
+  id: string;
+  spaceId: string;
+  parentId: string | null;
+  docType: DocType;
+  title: string;
+  contentMd: string;
+  contentHtml: string | null;
+  contentJson: unknown;
+  sourceBlobId: string | null;
+  sourceFilename: string | null;
+  previewUrl: string | null;
+  snippet: string;
+  version: number;
+  shareScope?: DocShareScope;
+  publicShareToken?: string | null;
+  canEdit?: boolean;
+  canManageShare?: boolean;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface DocRevision {
+  id: string;
+  docId: string;
+  version: number;
+  title: string;
+  contentMd: string;
+  changeSummary: string;
+  authorName: string;
+  createdAt: string;
+}
+
+interface DocComment {
+  id: string;
+  docId: string;
+  anchor: string | null;
+  content: string;
+  resolved: boolean;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+}
+
+interface CollaboratorInfo {
+  userId: string;
+  username: string;
+  displayName: string;
+  mode: string;
+}
+
+function downloadBase64File(filename: string, mimeType: string, dataBase64: string) {
+  const binary = atob(dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function DocTypeIcon({ type }: { type: DocType }) {
+  if (type === 'sheet') return <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+  if (type === 'pdf') return <FileType2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+  return <FileText className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
+}
+
+export function DocsView({
+  initialDocId,
+  currentUserId,
+  isActive = true,
+  realtimeTick = 0,
+  lastRealtimeEvent = null,
+  onToast,
+}: {
+  initialDocId?: string;
+  currentUserId?: string;
+  isActive?: boolean;
+  realtimeTick?: number;
+  lastRealtimeEvent?: { topic: string; payload: unknown; seq: number } | null;
+  onToast: (msg: string, tone?: 'info' | 'error') => void;
+}) {
+  const { l } = useI18n();
+  const [spaces, setSpaces] = useState<DocSpace[]>(
+    () =>
+      readHotCache<{ spaces: DocSpace[]; docs: DocRecord[] }>('docs:workspace', currentUserId)
+        ?.spaces ?? []
+  );
+  const [activeSpaceId, setActiveSpaceId] = useState<string>('');
+  const [docs, setDocs] = useState<DocRecord[]>(
+    () =>
+      readHotCache<{ spaces: DocSpace[]; docs: DocRecord[] }>('docs:workspace', currentUserId)
+        ?.docs ?? []
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [activeDoc, setActiveDoc] = useState<DocRecord | null>(null);
+  const [revisions, setRevisions] = useState<DocRevision[]>([]);
+  const [comments, setComments] = useState<DocComment[]>([]);
+  const [collaborators, setCollaborators] = useState<CollaboratorInfo[]>([]);
+  const [docCreator, setDocCreator] = useState<DocCreatorInfo | null>(null);
+  const [docContributors, setDocContributors] = useState<DocContributorInfo[]>([]);
+  const [totalRevisions, setTotalRevisions] = useState<number>(1);
+  const [docStats, setDocStats] = useState<DocStatsInfo | null>(null);
+  const [liveSyncNotice, setLiveSyncNotice] = useState<string>('');
+
+  // Editable states
+  const [editTitle, setEditTitle] = useState('');
+  const [editHtml, setEditHtml] = useState('');
+  const [editMd, setEditMd] = useState('');
+  const [editWorkbook, setEditWorkbook] = useState<SpreadsheetWorkbook>({
+    sheets: [{ name: 'Sheet1', rows: [['']] }],
+    activeSheet: 0,
+  });
+  const [remoteVersionTick, setRemoteVersionTick] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [changeSummary, setChangeSummary] = useState('');
+
+  // Side drawers & modals
+  const [rightDrawer, setRightDrawer] = useState<'none' | 'comments' | 'history'>('none');
+  const [showNewMenu, setShowNewMenu] = useState(false);
+  const [newDocType, setNewDocType] = useState<'richtext' | 'sheet'>('richtext');
+  const [newDocParentId, setNewDocParentId] = useState<string | null>(null);
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [showNewSpace, setShowNewSpace] = useState(false);
+  const [newSpaceName, setNewSpaceName] = useState('');
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [desktopTreeOpen, setDesktopTreeOpen] = useState(true);
+
+  // Comments input
+  const [commentAnchor, setCommentAnchor] = useState('');
+  const [commentText, setCommentText] = useState('');
+
+  const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [dragDocId, setDragDocId] = useState<string | null>(null);
+  const [dragOverDocId, setDragOverDocId] = useState<string | null>(null);
+  const [showSubDocsBar, setShowSubDocsBar] = useState(true);
+  const [mobileShowTree, setMobileShowTree] = useState(true);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const importParentIdRef = useRef<string | null>(null);
+  const livePatchTimerRef = useRef<number | null>(null);
+
+  const applyDocPayload = (
+    payload: {
+      doc: DocRecord;
+      revisions: DocRevision[];
+      comments: DocComment[];
+      collaborators: CollaboratorInfo[];
+      creator?: DocCreatorInfo;
+      contributors?: DocContributorInfo[];
+      totalRevisions?: number;
+      stats?: DocStatsInfo;
+    },
+    opts?: { preserveEdits?: boolean }
+  ) => {
+    const d = payload.doc;
+    setActiveDoc(d);
+    setRevisions(payload.revisions);
+    setComments(payload.comments ?? []);
+    setCollaborators(payload.collaborators ?? []);
+    setDocCreator(payload.creator ?? null);
+    setDocContributors(payload.contributors ?? []);
+    setTotalRevisions(payload.totalRevisions ?? payload.revisions.length ?? d.version);
+    setDocStats(payload.stats ?? null);
+    if (!opts?.preserveEdits) {
+      setEditTitle(d.title);
+      setEditHtml(d.contentHtml ?? '');
+      setEditMd(d.contentMd ?? '');
+      if (d.docType === 'sheet' && d.contentJson && typeof d.contentJson === 'object') {
+        setEditWorkbook(d.contentJson as SpreadsheetWorkbook);
+      }
+      setRemoteVersionTick((t) => t + 1);
+      setDirty(false);
+      setChangeSummary('');
+    }
+    setCommentAnchor(d.docType === 'pdf' ? '第 1 页' : '');
+    setMobileShowTree(false);
+  };
+
+  const loadDocDetail = async (docId: string) => {
+    type DocDetailPayload = {
+      doc: DocRecord;
+      revisions: DocRevision[];
+      comments: DocComment[];
+      collaborators: CollaboratorInfo[];
+      creator?: DocCreatorInfo;
+      contributors?: DocContributorInfo[];
+      totalRevisions?: number;
+      stats?: DocStatsInfo;
+    };
+    const cached =
+      readMemoryCache<DocDetailPayload>(`docs:detail:${docId}`, currentUserId) ??
+      (await readPersistentCache<DocDetailPayload>(`docs:detail:${docId}`, currentUserId));
+    if (cached) {
+      applyDocPayload(cached);
+    }
+
+    try {
+      const res = await invokePluginAction<DocDetailPayload>('official.docs', 'get_doc', { docId });
+      writePersistentCache(`docs:detail:${docId}`, res.result, currentUserId);
+      const isSameUnchangedVersion =
+        cached &&
+        cached.doc.id === res.result.doc.id &&
+        cached.doc.version === res.result.doc.version &&
+        cached.doc.updatedAt === res.result.doc.updatedAt;
+      applyDocPayload(res.result, { preserveEdits: Boolean(isSameUnchangedVersion) });
+    } catch (err) {
+      if (!cached) {
+        onToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    }
+  };
+
+  const loadWorkspace = async (spaceOverride?: string, queryOverride?: string) => {
+    const sp = spaceOverride !== undefined ? spaceOverride : activeSpaceId;
+    const q = queryOverride !== undefined ? queryOverride : searchQuery;
+    try {
+      const [spRes, docRes] = await Promise.all([
+        invokePluginAction<{ spaces: DocSpace[] }>('official.docs', 'list_spaces'),
+        invokePluginAction<{ docs: DocRecord[] }>('official.docs', 'list_docs', {
+          spaceId: sp || undefined,
+          query: q || undefined,
+        }),
+      ]);
+      setSpaces(spRes.result.spaces);
+      setDocs(docRes.result.docs);
+      if (!sp && !q) {
+        writeHotCache(
+          'docs:workspace',
+          { spaces: spRes.result.spaces, docs: docRes.result.docs },
+          currentUserId
+        );
+      }
+
+      if (!activeDoc && docRes.result.docs.length > 0) {
+        const target = initialDocId
+          ? docRes.result.docs.find((d) => d.id === initialDocId) ?? docRes.result.docs[0]!
+          : docRes.result.docs[0]!;
+        void loadDocDetail(target.id);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  useEffect(() => {
+    void loadWorkspace();
+  }, []);
+
+  useEffect(() => {
+    if (initialDocId) void loadDocDetail(initialDocId);
+  }, [initialDocId]);
+
+  // Real-time collaborator presence heartbeat (paused automatically when Docs tab is hidden)
+  useEffect(() => {
+    if (!isActive || !activeDoc?.id) return;
+    const docId = activeDoc.id;
+    const beat = () => {
+      void invokePluginAction<{ collaborators: CollaboratorInfo[] }>(
+        'official.docs',
+        'presence_heartbeat',
+        { docId, mode: dirty ? 'editing' : 'viewing' }
+      )
+        .then((r) => setCollaborators(r.result.collaborators ?? []))
+        .catch(() => {});
+    };
+    beat();
+    const timer = window.setInterval(beat, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      void invokePluginAction('official.docs', 'presence_leave', { docId }).catch(() => {});
+    };
+  }, [isActive, activeDoc?.id, dirty]);
+
+  // Handle incoming real-time collaboration WebSocket events!
+  useEffect(() => {
+    if (!lastRealtimeEvent || !activeDoc) return;
+    const { topic, payload } = lastRealtimeEvent;
+    const data = payload as Record<string, unknown> | null;
+    if (!data) return;
+
+    if (topic === 'docs.presence' && data.docId === activeDoc.id) {
+      setCollaborators((data.collaborators as CollaboratorInfo[]) ?? []);
+    } else if (
+      topic === 'docs.live_patch' &&
+      data.docId === activeDoc.id &&
+      data.senderId !== currentUserId
+    ) {
+      const senderName = String(data.senderName ?? '协作者');
+      setLiveSyncNotice(`🟢 ${senderName} 正在实时协同编辑`);
+      window.setTimeout(() => setLiveSyncNotice(''), 3500);
+
+      if (data.patchType === 'richtext') {
+        if (typeof data.title === 'string') setEditTitle(data.title);
+        if (typeof data.contentHtml === 'string') setEditHtml(data.contentHtml);
+        if (typeof data.contentMd === 'string') setEditMd(data.contentMd);
+        setRemoteVersionTick((t) => t + 1);
+      } else if (data.patchType === 'sheet_snapshot' && data.workbook && typeof data.workbook === 'object') {
+        setEditWorkbook(data.workbook as SpreadsheetWorkbook);
+        setRemoteVersionTick((t) => t + 1);
+      } else if (data.patchType === 'sheet_cell') {
+        const sIdx = Number(data.sheetIndex ?? 0);
+        const r = Number(data.row ?? 0);
+        const c = Number(data.col ?? 0);
+        const val = String(data.value ?? '');
+        setEditWorkbook((prev) => ({
+          ...prev,
+          univerSnapshot: undefined,
+          sheets: prev.sheets.map((sh, idx) =>
+            idx !== sIdx
+              ? sh
+              : {
+                  ...sh,
+                  rows: sh.rows.map((row, rIdx) => {
+                    if (rIdx !== r) return row;
+                    const copy = [...row];
+                    copy[c] = val;
+                    return copy;
+                  }),
+                }
+          ),
+        }));
+        setRemoteVersionTick((t) => t + 1);
+      }
+    } else if (topic === 'docs.comment' && data.docId === activeDoc.id) {
+      void invokePluginAction<{ comments: DocComment[] }>('official.docs', 'list_comments', {
+        docId: activeDoc.id,
+      })
+        .then((r) => setComments(r.result.comments ?? []))
+        .catch(() => {});
+    } else if (topic === 'docs.updated') {
+      void loadWorkspace();
+    }
+  }, [lastRealtimeEvent, realtimeTick]);
+
+  // Debounced live patch broadcaster for RichText
+  const scheduleRichTextBroadcast = (next: { html?: string; markdown?: string }) => {
+    if (!activeDoc) return;
+    if (livePatchTimerRef.current) window.clearTimeout(livePatchTimerRef.current);
+    livePatchTimerRef.current = window.setTimeout(() => {
+      void invokePluginAction('official.docs', 'broadcast_live_patch', {
+        docId: activeDoc.id,
+        patchType: 'richtext',
+        title: editTitle,
+        contentHtml: next.html,
+        contentMd: next.markdown,
+      }).catch(() => {});
+    }, 350);
+  };
+
+  const handleSave = async () => {
+    if (!activeDoc) return;
+    setSaving(true);
+    try {
+      const payload: Record<string, unknown> = {
+        docId: activeDoc.id,
+        title: editTitle.trim(),
+        changeSummary: changeSummary.trim() || '在线协同编辑保存',
+      };
+      if (activeDoc.docType === 'sheet') {
+        payload.contentJson = editWorkbook;
+      } else if (activeDoc.docType === 'richtext') {
+        payload.contentHtml = editHtml;
+        if (editMd && !editHtml) payload.contentMd = editMd;
+      }
+
+      const res = await invokePluginAction<{
+        doc: DocRecord;
+        revisions: DocRevision[];
+        creator?: DocCreatorInfo;
+        contributors?: DocContributorInfo[];
+        totalRevisions?: number;
+        stats?: DocStatsInfo;
+      }>(
+        'official.docs',
+        'update_doc',
+        payload
+      );
+      setActiveDoc(res.result.doc);
+      setRevisions(res.result.revisions);
+      if (res.result.creator) setDocCreator(res.result.creator);
+      if (res.result.contributors) setDocContributors(res.result.contributors);
+      if (typeof res.result.totalRevisions === 'number') setTotalRevisions(res.result.totalRevisions);
+      if (res.result.stats) setDocStats(res.result.stats);
+      setEditMd(res.result.doc.contentMd);
+      setEditHtml(res.result.doc.contentHtml ?? editHtml);
+      setDirty(false);
+      setChangeSummary('');
+      await loadWorkspace();
+      onToast(`已保存至 v${res.result.doc.version}（历史快照已归档）`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDocTitle.trim()) return;
+    try {
+      const parentDoc = newDocParentId ? docs.find((d) => d.id === newDocParentId) : undefined;
+      const targetSpace = parentDoc?.spaceId || activeSpaceId || spaces[0]?.id || 'spc_eng';
+      const res = await invokePluginAction<{ doc: DocRecord }>('official.docs', 'create_doc', {
+        spaceId: targetSpace,
+        parentId: newDocParentId || undefined,
+        docType: newDocType,
+        title: newDocTitle.trim(),
+      });
+      if (newDocParentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(newDocParentId);
+          return next;
+        });
+      }
+      setNewDocTitle('');
+      setNewDocParentId(null);
+      setShowNewMenu(false);
+      await loadWorkspace();
+      await loadDocDetail(res.result.doc.id);
+      onToast(`已创建${newDocType === 'sheet' ? '在线表格' : '协同文档'}「${res.result.doc.title}」`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const dataBase64 = arrayBufferToBase64(buf);
+      const targetParentId = importParentIdRef.current ?? newDocParentId ?? null;
+      const parentDoc = targetParentId ? docs.find((d) => d.id === targetParentId) : undefined;
+      const targetSpace = parentDoc?.spaceId || activeSpaceId || spaces[0]?.id || 'spc_eng';
+      const res = await invokePluginAction<{ doc: DocRecord }>('official.docs', 'import_file', {
+        spaceId: targetSpace,
+        parentId: targetParentId || undefined,
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        dataBase64,
+      });
+      if (targetParentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetParentId);
+          return next;
+        });
+      }
+      setNewDocParentId(null);
+      setShowNewMenu(false);
+      await loadWorkspace();
+      await loadDocDetail(res.result.doc.id);
+      onToast(`已导入「${file.name}」${parentDoc ? `到「${parentDoc.title}」下` : ''}！`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setImporting(false);
+      importParentIdRef.current = null;
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  };
+
+  const handleMoveDoc = async (docId: string, nextParentId: string | null) => {
+    if (!docId || docId === nextParentId) return;
+    try {
+      await invokePluginAction('official.docs', 'move_doc', {
+        docId,
+        parentId: nextParentId,
+      });
+      if (nextParentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nextParentId);
+          return next;
+        });
+      }
+      await loadWorkspace();
+      if (activeDoc?.id === docId) {
+        await loadDocDetail(docId);
+      }
+      const targetTitle = nextParentId ? docs.find((d) => d.id === nextParentId)?.title : null;
+      onToast(
+        targetTitle
+          ? l(`已移动为「${targetTitle}」的子文档`, `Moved under "${targetTitle}"`)
+          : l('已移至顶层目录', 'Moved to root level')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const openCreateChildMenu = (parentId: string) => {
+    setNewDocParentId(parentId);
+    setShowNewMenu(true);
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(parentId);
+      return next;
+    });
+  };
+
+  const toggleCollapseNode = (docId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const handleExport = async (format: 'docx' | 'xlsx' | 'csv' | 'md' | 'pdf_source') => {
+    if (!activeDoc) return;
+    setShowExportMenu(false);
+    try {
+      // Save unsaved changes before export so exported Office file is 100% up-to-date
+      if (dirty) await handleSave();
+      const res = await invokePluginAction<{
+        filename: string;
+        mimeType: string;
+        dataBase64: string;
+      }>('official.docs', 'export_file', { docId: activeDoc.id, format });
+      downloadBase64File(res.result.filename, res.result.mimeType, res.result.dataBase64);
+      onToast(`已导出标准文件：${res.result.filename}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handlePrintPdf = () => {
+    if (!activeDoc) return;
+    setShowExportMenu(false);
+    const win = window.open('', '_blank', 'width=900,height=720');
+    if (!win) {
+      onToast('请允许浏览器弹出打印窗口以导出 PDF', 'error');
+      return;
+    }
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8" /><title>${activeDoc.title}</title>
+      <style>
+        body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; padding: 36px 48px; line-height: 1.7; max-width: 820px; margin: 0 auto; }
+        h1 { font-size: 24px; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; }
+        h2 { font-size: 18px; margin-top: 24px; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+        th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
+        th { background: #f1f5f9; }
+        blockquote { border-left: 3px solid #6366f1; background: #f8fafc; padding: 8px 14px; margin: 12px 0; }
+        pre { background: #f1f5f9; padding: 12px; border-radius: 6px; overflow: auto; }
+      </style></head><body><h1>${editTitle}</h1>${editHtml}</body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
+  };
+
+  const handleCreateSpace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSpaceName.trim()) return;
+    try {
+      const res = await invokePluginAction<{ space: DocSpace }>('official.docs', 'create_space', {
+        name: newSpaceName.trim(),
+      });
+      setNewSpaceName('');
+      setShowNewSpace(false);
+      setActiveSpaceId(res.result.space.id);
+      await loadWorkspace(res.result.space.id);
+      onToast(`已创建知识库空间「${res.result.space.name}」`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDoc || !commentText.trim()) return;
+    try {
+      const res = await invokePluginAction<{ comment: DocComment }>('official.docs', 'add_comment', {
+        docId: activeDoc.id,
+        anchor: commentAnchor.trim() || undefined,
+        content: commentText.trim(),
+      });
+      setComments((prev) => [...prev, res.result.comment]);
+      setCommentText('');
+      onToast('已添加协作批注');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleToggleResolve = async (c: DocComment) => {
+    try {
+      const res = await invokePluginAction<{ comment: DocComment }>(
+        'official.docs',
+        'toggle_resolve_comment',
+        { commentId: c.id, resolved: !c.resolved }
+      );
+      setComments((prev) => prev.map((item) => (item.id === c.id ? res.result.comment : item)));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleRestore = async (rev: DocRevision) => {
+    if (!activeDoc) return;
+    if (!window.confirm(`确认回滚恢复至 v${rev.version} 的内容？（会创建新版本，历史不会丢失）`)) return;
+    try {
+      const res = await invokePluginAction<{ doc: DocRecord; revisions: DocRevision[] }>(
+        'official.docs',
+        'restore_revision',
+        { docId: activeDoc.id, revisionId: rev.id }
+      );
+      await loadDocDetail(res.result.doc.id);
+      await loadWorkspace();
+      onToast(`已回滚至 v${rev.version}（新版本 v${res.result.doc.version}）`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeleteDoc = async () => {
+    if (!activeDoc) return;
+    if (!window.confirm(`确认永久删除「${activeDoc.title}」及其历史快照吗？`)) return;
+    try {
+      await invokePluginAction('official.docs', 'delete_doc', { docId: activeDoc.id });
+      setActiveDoc(null);
+      setRevisions([]);
+      setComments([]);
+      await loadWorkspace();
+      onToast('已删除文档');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  // Build collapsible nested document-directory tree (every doc can contain child docs)
+  const { docsById, childrenByParent, treeRows } = useMemo(() => {
+    const byId = new Map(docs.map((d) => [d.id, d]));
+    const childrenMap = new Map<string | null, DocRecord[]>();
+    for (const d of docs) {
+      const pKey = d.parentId && byId.has(d.parentId) ? d.parentId : null;
+      const list = childrenMap.get(pKey) ?? [];
+      list.push(d);
+      childrenMap.set(pKey, list);
+    }
+    const ordered: Array<{ doc: DocRecord; depth: number; childCount: number; isCollapsed: boolean }> = [];
+    const seen = new Set<string>();
+    const walk = (parentId: string | null, depth: number) => {
+      for (const item of childrenMap.get(parentId) ?? []) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        const childCount = (childrenMap.get(item.id) ?? []).length;
+        const isCollapsed = collapsedIds.has(item.id);
+        ordered.push({ doc: item, depth, childCount, isCollapsed });
+        if (!isCollapsed && depth < 12) {
+          walk(item.id, depth + 1);
+        }
+      }
+    };
+    walk(null, 0);
+    return { docsById: byId, childrenByParent: childrenMap, treeRows: ordered };
+  }, [docs, collapsedIds]);
+
+  const activeBreadcrumbs = useMemo(() => {
+    if (!activeDoc) return [];
+    const chain: DocRecord[] = [];
+    let cur: DocRecord | undefined = docsById.get(activeDoc.id) ?? activeDoc;
+    const guard = new Set<string>();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? docsById.get(cur.parentId) : undefined;
+    }
+    return chain;
+  }, [activeDoc, docsById]);
+
+  const activeChildren = useMemo(
+    () => (activeDoc ? childrenByParent.get(activeDoc.id) ?? [] : []),
+    [activeDoc, childrenByParent]
+  );
+
+  const activeSpaceName = useMemo(
+    () => spaces.find((s) => s.id === activeDoc?.spaceId)?.name ?? '',
+    [spaces, activeDoc?.spaceId]
+  );
+
+  const newDocParentObj = newDocParentId ? docsById.get(newDocParentId) : undefined;
+
+  const openCommentsCount = comments.filter((c) => !c.resolved).length;
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {/* Hidden multi-format Office/PDF file importer */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".docx,.xlsx,.csv,.tsv,.pdf,.md,.txt,.html"
+        className="hidden"
+        onChange={(e) => void handleImportFile(e)}
+      />
+
+      {/* Left Knowledge Base Directory Sidebar (Responsive & Collapsible) */}
+      <aside
+        className={`${
+          mobileShowTree || !activeDoc ? 'flex w-full' : 'hidden'
+        } ${
+          desktopTreeOpen ? 'md:flex md:w-60 xl:w-68' : 'md:hidden'
+        } border-r border-slate-800 bg-slate-900/55 flex-col shrink-0 min-w-0`}
+      >
+        <div className="p-3 border-b border-slate-800 flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-white min-w-0">
+            <BookOpen className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span className="truncate">{l('知识库', 'Docs')}</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => setShowNewSpace((v) => !v)}
+              title={l('新建知识空间', 'New Space')}
+              className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              disabled={importing}
+              onClick={() => importInputRef.current?.click()}
+              title={l('导入 Word(.docx) / Excel(.xlsx,.csv) / PDF / Markdown', 'Import Word (.docx), Excel (.xlsx/.csv), PDF, or Markdown')}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/30 text-[11px] font-medium text-emerald-300 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3 h-3 shrink-0" /> {importing ? l('导入中', 'Importing') : l('导入', 'Import')}
+            </button>
+            <button
+              onClick={() => {
+                setNewDocParentId(null);
+                setShowNewMenu((v) => !v);
+              }}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-[11px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3 h-3 shrink-0" /> {l('新建', 'New')}
+            </button>
+          </div>
+        </div>
+
+        {/* Create New Space Drawer */}
+        {showNewSpace && (
+          <form onSubmit={handleCreateSpace} className="p-3 border-b border-slate-800 bg-slate-950/70 space-y-2">
+            <input
+              required
+              value={newSpaceName}
+              onChange={(e) => setNewSpaceName(e.target.value)}
+              placeholder="输入知识库空间名称..."
+              className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
+            >
+              创建知识空间
+            </button>
+          </form>
+        )}
+
+        {/* Create New Multi-Format Document Drawer */}
+        {showNewMenu && (
+          <form onSubmit={handleCreateDoc} className="p-3 border-b border-slate-800 bg-slate-950/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
+              {newDocParentObj ? (
+                <span className="inline-flex items-center gap-1 text-indigo-300 font-medium truncate">
+                  <CornerDownRight className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {l(`在「${newDocParentObj.title}」下新建子文档`, `Child of "${newDocParentObj.title}"`)}
+                  </span>
+                </span>
+              ) : (
+                <span>{l('新建顶层文档 / 表格：', 'New root document / sheet:')}</span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (newDocParentId) setNewDocParentId(null);
+                  else setShowNewMenu(false);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+                title={newDocParentId ? l('切换为顶层文档', 'Switch to root') : l('关闭', 'Close')}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setNewDocType('richtext')}
+                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  newDocType === 'richtext'
+                    ? 'bg-indigo-600/25 border-indigo-500 text-indigo-200 font-semibold'
+                    : 'bg-slate-900 border-slate-800 text-slate-400'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" /> {l('协同文档', 'Document')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewDocType('sheet')}
+                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  newDocType === 'sheet'
+                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200 font-semibold'
+                    : 'bg-slate-900 border-slate-800 text-slate-400'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> {l('在线表格', 'Spreadsheet')}
+              </button>
+            </div>
+            <input
+              required
+              autoFocus
+              value={newDocTitle}
+              onChange={(e) => setNewDocTitle(e.target.value)}
+              placeholder={
+                newDocType === 'sheet'
+                  ? l('表格名称（如：月度采购台账）', 'Spreadsheet title...')
+                  : newDocParentObj
+                    ? l('输入子文档标题...', 'Child document title...')
+                    : l('文档标题...', 'Document title...')
+              }
+              className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+            />
+            <div className="flex gap-1.5">
+              <button
+                type="submit"
+                className="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
+              >
+                {l('立即创建', 'Create')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  importParentIdRef.current = newDocParentId;
+                  importInputRef.current?.click();
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+              >
+                {newDocParentObj ? l('导入为子文档', 'Import Child') : l('上传 PDF/Office', 'Import File')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Search + Space Pills */}
+        <div className="p-2.5 border-b border-slate-800 space-y-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                void loadWorkspace(activeSpaceId, e.target.value);
+              }}
+              placeholder="搜文档、Excel 表格、PDF..."
+              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <button
+              onClick={() => {
+                setActiveSpaceId('');
+                void loadWorkspace('', searchQuery);
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                activeSpaceId === ''
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-800/80 text-slate-400 hover:text-white'
+              }`}
+            >
+              全部
+            </button>
+            {spaces.map((sp) => (
+              <button
+                key={sp.id}
+                onClick={() => {
+                  setActiveSpaceId(sp.id);
+                  void loadWorkspace(sp.id, searchQuery);
+                }}
+                className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                  activeSpaceId === sp.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-800/80 text-slate-400 hover:text-white'
+                }`}
+              >
+                {sp.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Multi-Level Collapsible Document-Directory Tree (Drag & Drop to Nest/Move) */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+          {/* Root Dropzone visible while dragging a nested document */}
+          {dragDocId && docsById.get(dragDocId)?.parentId && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverDocId('__ROOT__');
+              }}
+              onDragLeave={() => setDragOverDocId((cur) => (cur === '__ROOT__' ? null : cur))}
+              onDrop={(e) => {
+                e.preventDefault();
+                const moving = dragDocId;
+                setDragDocId(null);
+                setDragOverDocId(null);
+                if (moving) void handleMoveDoc(moving, null);
+              }}
+              className={`mb-1.5 px-2.5 py-1.5 rounded-lg border border-dashed text-[11px] text-center transition ${
+                dragOverDocId === '__ROOT__'
+                  ? 'border-indigo-400 bg-indigo-500/20 text-indigo-300 font-medium'
+                  : 'border-slate-700 bg-slate-950/60 text-slate-400'
+              }`}
+            >
+              {l('松开移至知识库顶层目录', 'Drop here to move to root')}
+            </div>
+          )}
+
+          {treeRows.length === 0 && (
+            <div className="text-center py-8 text-xs text-slate-500">
+              {l('暂无文档，可新建协同文档 / 在线表格，或点击上方「导入」上传 Word/Excel/PDF', 'No documents yet. Create a doc/sheet or import Word/Excel/PDF above.')}
+            </div>
+          )}
+          {treeRows.map(({ doc, depth, childCount, isCollapsed }) => {
+            const isSelected = activeDoc?.id === doc.id;
+            const isDropTarget = dragOverDocId === doc.id && dragDocId !== doc.id;
+            return (
+              <div
+                key={doc.id}
+                draggable
+                onDragStart={(e) => {
+                  setDragDocId(doc.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={() => {
+                  setDragDocId(null);
+                  setDragOverDocId(null);
+                }}
+                onDragOver={(e) => {
+                  if (!dragDocId || dragDocId === doc.id) return;
+                  e.preventDefault();
+                  setDragOverDocId(doc.id);
+                }}
+                onDragLeave={() => setDragOverDocId((cur) => (cur === doc.id ? null : cur))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const moving = dragDocId;
+                  setDragDocId(null);
+                  setDragOverDocId(null);
+                  if (moving && moving !== doc.id) {
+                    void handleMoveDoc(moving, doc.id);
+                  }
+                }}
+                style={{ paddingLeft: `${depth * 14}px` }}
+                className={`group flex items-center gap-0.5 rounded-lg transition ${
+                  isDropTarget ? 'ring-2 ring-indigo-500 bg-indigo-500/15' : ''
+                }`}
+              >
+                {/* Expand / Collapse Chevron */}
+                <button
+                  type="button"
+                  onClick={() => childCount > 0 && toggleCollapseNode(doc.id)}
+                  className={`w-5 h-5 flex items-center justify-center rounded shrink-0 ${
+                    childCount > 0
+                      ? 'text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer'
+                      : 'text-transparent pointer-events-none'
+                  }`}
+                  title={childCount > 0 ? (isCollapsed ? l('展开子文档', 'Expand') : l('折叠子文档', 'Collapse')) : undefined}
+                >
+                  {childCount > 0 &&
+                    (isCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ))}
+                </button>
+
+                <button
+                  onClick={() => void loadDocDetail(doc.id)}
+                  className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-2 ${
+                    isSelected
+                      ? 'bg-indigo-600/20 border border-indigo-500/40 text-white'
+                      : 'hover:bg-slate-800/60 border border-transparent text-slate-300'
+                  } ${depth > 0 ? 'border-l border-slate-700/70' : ''}`}
+                >
+                  <DocTypeIcon type={doc.docType} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                      <span className="truncate">{doc.title}</span>
+                      {childCount > 0 && (
+                        <span className="px-1 py-0.2 rounded bg-slate-800 text-[9px] font-mono text-slate-400 shrink-0">
+                          {childCount}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono truncate">
+                      v{doc.version} · {doc.updatedByName}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCreateChildMenu(doc.id)}
+                  title={l(`在「${doc.title}」下新建子文档`, `New child doc under "${doc.title}"`)}
+                  className={`p-1 rounded hover:bg-indigo-600/25 text-slate-400 hover:text-indigo-300 cursor-pointer shrink-0 transition ${
+                    isSelected ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="p-2.5 border-t border-slate-800 text-[10px] text-slate-500 text-center">
+          {l('文档即目录：点右侧 + 建子文档 · 支持拖拽调整层级', 'Every doc is a folder: click + for sub-docs · Drag to nest')}
+        </div>
+      </aside>
+
+      {/* Main Collaborative Workspace */}
+      <div
+        className={`${
+          !mobileShowTree && activeDoc ? 'flex' : 'hidden'
+        } md:flex flex-1 flex-col min-w-0 overflow-hidden`}
+      >
+        {!activeDoc ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-slate-500 gap-3 p-6">
+            <BookOpen className="w-10 h-10 text-slate-700" />
+            <div className="text-sm text-slate-300 font-medium">{l('NebulaLoom 多格式协同知识库', 'NebulaLoom Collaborative Knowledge Base')}</div>
+            <div className="text-xs text-slate-500">
+              选择左侧文档/表格，或点击左上角「新建」「导入」在线编辑 Word、Excel、PDF 与 Markdown
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Breadcrumb Path Bar (Space / Parent / Current Doc + Quick Create Sub-Doc) */}
+            <div className="px-3 md:px-4 py-1.5 border-b border-slate-800/80 bg-slate-950/40 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0 overflow-hidden">
+              <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setDesktopTreeOpen((v) => !v)}
+                  title={desktopTreeOpen ? l('收起知识库目录', 'Hide Docs Sidebar') : l('展开知识库目录', 'Show Docs Sidebar')}
+                  className="hidden md:inline-flex items-center justify-center p-1 mr-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
+                >
+                  {desktopTreeOpen ? (
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="w-3.5 h-3.5 text-indigo-400" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileShowTree(true)}
+                  className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 mr-1 rounded bg-slate-800 text-slate-200 text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderTree className="w-3 h-3 text-indigo-400" />
+                  {l('目录', 'Tree')}
+                </button>
+                {activeSpaceName && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSpaceId(activeDoc.spaceId);
+                        void loadWorkspace(activeDoc.spaceId, searchQuery);
+                      }}
+                      className="text-slate-400 hover:text-indigo-300 shrink-0 whitespace-nowrap cursor-pointer"
+                    >
+                      {activeSpaceName}
+                    </button>
+                    <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />
+                  </>
+                )}
+                {activeBreadcrumbs.map((crumb, idx) => {
+                  const isLast = idx === activeBreadcrumbs.length - 1;
+                  return (
+                    <div key={crumb.id} className="flex items-center gap-1 min-w-0 shrink-0">
+                      {idx > 0 && <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />}
+                      {isLast ? (
+                        <span className="text-slate-200 font-medium truncate max-w-[180px]">
+                          {crumb.title}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void loadDocDetail(crumb.id)}
+                          className="text-slate-400 hover:text-indigo-300 truncate max-w-[140px] cursor-pointer"
+                        >
+                          {crumb.title}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeDoc.parentId && (
+                  <button
+                    type="button"
+                    onClick={() => void handleMoveDoc(activeDoc.id, null)}
+                    className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer whitespace-nowrap shrink-0"
+                    title={l('将该文档移回知识空间顶层', 'Move this document to root level')}
+                  >
+                    {l('移至顶层', 'Move to Root')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDesktopTreeOpen(true);
+                    openCreateChildMenu(activeDoc.id);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/35 text-indigo-300 text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FilePlus2 className="w-3 h-3 shrink-0" /> {l('新建子文档', 'Add Sub-doc')}
+                </button>
+                {activeChildren.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSubDocsBar((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FolderTree className="w-3 h-3 text-emerald-400 shrink-0" />
+                    {l(`子文档 (${activeChildren.length})`, `Sub-docs (${activeChildren.length})`)}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Top Collaborative Action Bar (Collision-free responsive wrap) */}
+            <div className="px-3 md:px-4 py-2 border-b border-slate-800 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
+              <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-full overflow-hidden">
+                <DocTypeIcon type={activeDoc.docType} />
+                <input
+                  value={editTitle}
+                  readOnly={activeDoc.canEdit === false}
+                  onChange={(e) => {
+                    if (activeDoc.canEdit === false) return;
+                    setEditTitle(e.target.value);
+                    setDirty(true);
+                  }}
+                  className="bg-transparent text-sm font-bold text-white focus:outline-none focus:bg-slate-950 focus:px-2 py-0.5 rounded w-full min-w-[80px] flex-1 truncate"
+                />
+                <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/40 text-indigo-300 text-[10px] font-mono shrink-0">
+                  v{activeDoc.version}
+                </span>
+                {activeDoc.canEdit === false && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] shrink-0">
+                    {l('只读', 'Read-only')}
+                  </span>
+                )}
+
+                {/* Compact Live Online Collaborators Presence Pill */}
+                {collaborators.length > 0 && (
+                  <div
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-300 shrink-0"
+                    title={`${collaborators.length} 人协同：${collaborators.map((c) => `${c.displayName} (${c.mode})`).join('、')}`}
+                  >
+                    <Users className="w-3 h-3 shrink-0" />
+                    <span>{collaborators.length}</span>
+                    <span className="hidden 2xl:inline text-emerald-200 font-medium truncate max-w-[110px]">
+                      · {collaborators.map((c) => c.displayName).join(', ')}
+                    </span>
+                  </div>
+                )}
+                {liveSyncNotice && (
+                  <span className="hidden xl:inline text-[11px] text-emerald-300 animate-pulse shrink-0">
+                    {liveSyncNotice}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-full">
+                {activeDoc.docType !== 'pdf' && activeDoc.canEdit !== false && (
+                  <>
+                    <input
+                      value={changeSummary}
+                      onChange={(e) => setChangeSummary(e.target.value)}
+                      placeholder={l('版本备注...', 'Save note...')}
+                      className="hidden 2xl:block w-28 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                    <button
+                      disabled={saving || !dirty}
+                      onClick={() => void handleSave()}
+                      className="keep-white inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      {saving ? l('保存中', 'Saving') : dirty ? l('保存', 'Save') : l('已保存', 'Saved')}
+                    </button>
+                  </>
+                )}
+
+                {/* Export Dropdown (Word / Excel / PDF / Markdown) */}
+                <div className="relative shrink-0">
+                  <button
+                    onClick={() => setShowExportMenu((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-indigo-400 shrink-0" /> {l('导出', 'Export')}
+                  </button>
+                  {showExportMenu && (
+                    <div className="absolute right-0 top-9 z-30 w-44 rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl space-y-1 text-xs">
+                      {activeDoc.docType === 'richtext' && (
+                        <>
+                          <button
+                            onClick={() => void handleExport('docx')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-indigo-400" /> 导出 Word (.docx)
+                          </button>
+                          <button
+                            onClick={handlePrintPdf}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-rose-400" /> 打印 / 另存 PDF
+                          </button>
+                          <button
+                            onClick={() => void handleExport('md')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-slate-400" /> 导出 Markdown (.md)
+                          </button>
+                        </>
+                      )}
+                      {activeDoc.docType === 'sheet' && (
+                        <>
+                          <button
+                            onClick={() => void handleExport('xlsx')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" /> 导出 Excel (.xlsx)
+                          </button>
+                          <button
+                            onClick={() => void handleExport('csv')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-slate-400" /> 导出 CSV (.csv)
+                          </button>
+                        </>
+                      )}
+                      {activeDoc.docType === 'pdf' && (
+                        <button
+                          onClick={() => void handleExport('pdf_source')}
+                          className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                        >
+                          <FileType2 className="w-3.5 h-3.5 text-rose-400" /> 下载原 PDF 文件
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Interactive Share Modal Trigger (Never auto-sends!) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    setShowShareModal(true);
+                  }}
+                  title={l('选择分享对象、复制链接与管理访问权限', 'Choose recipients, copy link & manage access')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-xs font-medium text-indigo-300 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {activeDoc.shareScope === 'restricted' ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  ) : activeDoc.shareScope === 'public_view' ? (
+                    <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  )}
+                  {l('分享', 'Share')}
+                </button>
+
+                {/* Comments / Annotations Toggle */}
+                <button
+                  onClick={() => setRightDrawer((d) => (d === 'comments' ? 'none' : 'comments'))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer whitespace-nowrap shrink-0 ${
+                    rightDrawer === 'comments'
+                      ? 'bg-indigo-600/20 border-indigo-500/40 text-indigo-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" /> {l('批注', 'Comments')}
+                  {openCommentsCount > 0 && (
+                    <span className="px-1.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                      {openCommentsCount}
+                    </span>
+                  )}
+                </button>
+
+                {/* History Toggle */}
+                <button
+                  onClick={() => setRightDrawer((d) => (d === 'history' ? 'none' : 'history'))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer whitespace-nowrap shrink-0 ${
+                    rightDrawer === 'history'
+                      ? 'bg-indigo-600/20 border-indigo-500/40 text-indigo-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5 shrink-0" /> {l('历史', 'History')} ({revisions.length})
+                </button>
+
+                <button
+                  onClick={() => void handleDeleteDoc()}
+                  title={l('删除文档', 'Delete Document')}
+                  className="p-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Document-as-Directory Sub-Documents Shelf */}
+            {activeChildren.length > 0 && showSubDocsBar && (
+              <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/35 space-y-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-300 inline-flex items-center gap-1.5">
+                    <FolderTree className="w-3.5 h-3.5 text-indigo-400" />
+                    {l(`当前文档下的子文档目录 (${activeChildren.length})`, `Sub-documents (${activeChildren.length})`)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openCreateChildMenu(activeDoc.id)}
+                      className="text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      + {l('新建子文档', 'New Sub-doc')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        importParentIdRef.current = activeDoc.id;
+                        importInputRef.current?.click();
+                      }}
+                      className="text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      + {l('导入文件为子文档', 'Import as Sub-doc')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSubDocsBar(false)}
+                      className="text-slate-500 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeChildren.map((child) => {
+                    const grandCount = (childrenByParent.get(child.id) ?? []).length;
+                    return (
+                      <button
+                        key={child.id}
+                        type="button"
+                        onClick={() => void loadDocDetail(child.id)}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-200 transition cursor-pointer max-w-[240px]"
+                      >
+                        <DocTypeIcon type={child.docType} />
+                        <span className="truncate font-medium">{child.title}</span>
+                        {grandCount > 0 && (
+                          <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] font-mono text-slate-400 shrink-0">
+                            +{grandCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Editor / Sheet / PDF Viewer + Right Drawer */}
+            <div className="flex-1 flex min-h-0 overflow-hidden relative">
+              {activeDoc.docType === 'richtext' && (
+                <RichDocEditor
+                  docId={activeDoc.id}
+                  html={editHtml}
+                  markdown={editMd}
+                  readOnly={activeDoc.canEdit === false}
+                  remoteVersionTick={remoteVersionTick}
+                  paperFooter={
+                    <div className="space-y-2.5 text-xs text-slate-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                            v{activeDoc.version} · {l(`共 ${Math.max(totalRevisions, activeDoc.version)} 次修订`, `${Math.max(totalRevisions, activeDoc.version)} revisions`)}
+                          </span>
+                          <span>
+                            {l('创建者：', 'Created by ')}
+                            <strong className="text-slate-200 font-medium">
+                              {docCreator?.name ?? activeDoc.updatedByName}
+                            </strong>{' '}
+                            <span className="text-slate-500">
+                              ({formatDocTimestamp(docCreator?.createdAt ?? activeDoc.createdAt, 'zh-CN')})
+                            </span>
+                          </span>
+                          <span>
+                            {l('最后更新：', 'Updated by ')}
+                            <strong className="text-slate-200 font-medium">{activeDoc.updatedByName}</strong>{' '}
+                            <span className="text-slate-500">
+                              ({formatDocTimestamp(activeDoc.updatedAt, 'zh-CN')})
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setRightDrawer('history')}
+                          className="text-[11px] text-indigo-400 hover:underline cursor-pointer shrink-0"
+                        >
+                          {l('查看历史版本 →', 'View History →')}
+                        </button>
+                      </div>
+
+                      {docContributors.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-slate-500">
+                            {l(`参与修改人（${docContributors.length} 人）：`, `Contributors (${docContributors.length}):`)}
+                          </span>
+                          {docContributors.map((c) => (
+                            <span
+                              key={c.authorId}
+                              title={`${c.authorName} · ${l(`共修改 ${c.editCount} 次`, `${c.editCount} edit(s)`)} · ${formatDocTimestamp(c.lastEditedAt, 'zh-CN')}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-800 text-slate-300"
+                            >
+                              <span>{c.authorName}</span>
+                              <span className="text-[10px] font-mono text-slate-500">
+                                {c.editCount}次
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  }
+                  onChange={(next) => {
+                    if (activeDoc.canEdit === false) return;
+                    if (next.html !== undefined) setEditHtml(next.html);
+                    if (next.markdown !== undefined) setEditMd(next.markdown);
+                    setDirty(true);
+                    scheduleRichTextBroadcast(next);
+                  }}
+                />
+              )}
+
+              {activeDoc.docType === 'sheet' && (
+                <SpreadsheetEditor
+                  docId={activeDoc.id}
+                  docTitle={editTitle}
+                  workbook={editWorkbook}
+                  remoteVersionTick={remoteVersionTick}
+                  onChange={(nextWb) => {
+                    setEditWorkbook(nextWb);
+                    setDirty(true);
+                  }}
+                  onSnapshotPatch={(nextWb) => {
+                    void invokePluginAction('official.docs', 'broadcast_live_patch', {
+                      docId: activeDoc.id,
+                      patchType: 'sheet_snapshot',
+                      workbook: nextWb,
+                    }).catch(() => {});
+                  }}
+                  onSelectAnchor={(anchor) => setCommentAnchor(anchor)}
+                />
+              )}
+
+              {activeDoc.docType === 'pdf' && (
+                <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-slate-950">
+                  <div className="px-3 md:px-4 py-2 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-300 truncate min-w-0 flex-1">
+                      📕 原生 PDF 协同阅览：{activeDoc.sourceFilename ?? activeDoc.title}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => setRightDrawer('comments')}
+                        className="px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 cursor-pointer"
+                      >
+                        添加页码批注
+                      </button>
+                      {activeDoc.previewUrl && (
+                        <a
+                          href={activeDoc.previewUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200"
+                        >
+                          <ExternalLink className="w-3 h-3" /> 新标签全屏
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  {activeDoc.previewUrl ? (
+                    <iframe
+                      title={activeDoc.title}
+                      src={activeDoc.previewUrl}
+                      className="flex-1 w-full bg-slate-900 border-0"
+                    />
+                  ) : (
+                    <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
+                      PDF 签名预览地址生成失败，请检查对象存储状态
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Right Drawer: Comments & Page/Cell Annotations (Overlays below xl so editor stays wide) */}
+              {rightDrawer === 'comments' && (
+                <aside className="absolute inset-y-0 right-0 z-20 w-72 max-w-[85vw] shadow-2xl xl:static xl:shadow-none xl:w-80 border-l border-slate-800 bg-slate-900/95 xl:bg-slate-900/75 backdrop-blur flex flex-col shrink-0">
+                  <div className="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <MessageSquare className="w-3.5 h-3.5 text-indigo-400 shrink-0" /> 协作评论与批注 ({comments.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRightDrawer('none')}
+                      className="p-1 rounded text-slate-400 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                    {comments.length === 0 && (
+                      <div className="text-center py-8 text-xs text-slate-500">
+                        暂无批注。支持锚定 PDF 页码、Excel 单元格或段落内容实时讨论。
+                      </div>
+                    )}
+                    {comments.map((c) => (
+                      <div
+                        key={c.id}
+                        className={`rounded-xl border p-3 space-y-1.5 text-xs ${
+                          c.resolved
+                            ? 'border-slate-800 bg-slate-950/40 opacity-65'
+                            : 'border-slate-700/80 bg-slate-950/80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white">{c.authorName}</span>
+                          {c.anchor && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
+                              {c.anchor}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">{c.content}</p>
+                        <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
+                          <span>{new Date(c.createdAt).toLocaleString()}</span>
+                          <button
+                            onClick={() => void handleToggleResolve(c)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
+                              c.resolved
+                                ? 'bg-slate-800 text-slate-300'
+                                : 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/35'
+                            }`}
+                          >
+                            {c.resolved ? (
+                              <>
+                                <CheckCircle2 className="w-3 h-3" /> 已解决
+                              </>
+                            ) : (
+                              <>
+                                <Check className="w-3 h-3" /> 标记已解决
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={handleAddComment} className="p-3 border-t border-slate-800 space-y-2 bg-slate-950/60">
+                    <input
+                      value={commentAnchor}
+                      onChange={(e) => setCommentAnchor(e.target.value)}
+                      placeholder={
+                        activeDoc.docType === 'pdf'
+                          ? '锚定位置（如：第 2 页）'
+                          : activeDoc.docType === 'sheet'
+                            ? '锚定单元格（如：Sheet1!E6）'
+                            : '锚定章节（可选）'
+                      }
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-indigo-300"
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder="输入协作批注或修订建议..."
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white resize-none"
+                    />
+                    <button
+                      type="submit"
+                      className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      发送协作批注
+                    </button>
+                  </form>
+                </aside>
+              )}
+
+              {/* Right Drawer: Revision History (Overlays below xl so editor stays wide) */}
+              {rightDrawer === 'history' && (
+                <aside className="absolute inset-y-0 right-0 z-20 w-72 max-w-[85vw] shadow-2xl xl:static xl:shadow-none border-l border-slate-800 bg-slate-900/95 xl:bg-slate-900/75 backdrop-blur p-3.5 overflow-y-auto shrink-0 space-y-3">
+                  <div className="text-xs font-semibold text-white flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-indigo-400" /> 历史版本快照
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRightDrawer('none')}
+                      className="p-1 rounded text-slate-400 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {revisions.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-mono font-semibold text-indigo-300">
+                          v{rev.version}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {new Date(rev.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-200">{rev.changeSummary || '保存快照'}</div>
+                      <div className="text-[11px] text-slate-400">作者：{rev.authorName}</div>
+                      {rev.version !== activeDoc.version && (
+                        <button
+                          onClick={() => void handleRestore(rev)}
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" /> 回滚到此版本
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </aside>
+              )}
+            </div>
+
+            {/* Persistent Bottom Document Metadata, Version & Contributors Bar (RichText / Sheet / PDF) */}
+            <DocMetadataFooter
+              version={activeDoc.version}
+              totalRevisions={totalRevisions}
+              dirty={dirty}
+              createdAt={activeDoc.createdAt}
+              updatedAt={activeDoc.updatedAt}
+              updatedByName={activeDoc.updatedByName}
+              spaceName={activeSpaceName}
+              sourceFilename={activeDoc.sourceFilename}
+              shareScope={activeDoc.shareScope}
+              creator={docCreator}
+              contributors={docContributors}
+              stats={docStats}
+              onOpenHistory={() => setRightDrawer((d) => (d === 'history' ? 'none' : 'history'))}
+              onOpenShare={() => setShowShareModal(true)}
+            />
+          </>
+        )}
+      </div>
+
+      {/* Interactive Document Share & Access Control Modal */}
+      {activeDoc && (
+        <DocShareModal
+          open={showShareModal}
+          docId={activeDoc.id}
+          docTitle={editTitle || activeDoc.title}
+          docVersion={activeDoc.version}
+          currentUserId={currentUserId}
+          onClose={() => setShowShareModal(false)}
+          onShareSettingsChanged={(nextScope, publicToken) => {
+            setActiveDoc((cur) =>
+              cur ? { ...cur, shareScope: nextScope, publicShareToken: publicToken } : cur
+            );
+            setDocs((prev) =>
+              prev.map((d) =>
+                d.id === activeDoc.id
+                  ? { ...d, shareScope: nextScope, publicShareToken: publicToken }
+                  : d
+              )
+            );
+          }}
+          onToast={onToast}
+        />
+      )}
+    </div>
+  );
+}

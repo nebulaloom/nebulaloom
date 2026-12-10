@@ -1,0 +1,334 @@
+export interface WorkspaceSummary {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  ownerUserId: string;
+  roleKeys: string[];
+  memberCount?: number;
+  inviteCode?: string;
+  status?: 'active' | 'archived';
+  createdAt: string;
+}
+
+export interface Principal {
+  id: string;
+  workspaceId: string;
+  type: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  departmentId?: string | null;
+  roles: string[];
+  permissions: string[];
+  isLocalSingleUser?: boolean;
+  federatedHandle?: string;
+  homeServer?: string;
+  isExternal?: boolean;
+}
+
+export interface NavItem {
+  id: string;
+  label: string;
+  icon: string;
+  route: string;
+  order: number;
+  pluginId: string;
+}
+
+export interface SlotContribution {
+  targetSlot: string;
+  id: string;
+  label: string;
+  icon?: string;
+  action: string;
+  description?: string;
+  pluginId: string;
+}
+
+export interface PermissionDecl {
+  pluginId: string;
+  key: string;
+  name: string;
+  description?: string;
+  defaultRoles: string[];
+  riskLevel: 'read' | 'write' | 'critical';
+}
+
+export interface InstalledPlugin {
+  manifest: {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    author: string;
+    category: string;
+    runtime: string;
+    pricing: { model: string; licenseCheck: string; priceLabel?: string };
+    provides: Array<{ capability: string; description?: string }>;
+    consumes: Array<{ capability: string; required?: boolean }>;
+    permissions: { declare: PermissionDecl[]; request: string[] };
+    network: { allowedHosts: string[]; allowPrivateNetwork: boolean };
+    ui: { navItems: NavItem[]; exposeSlots: string[]; injectSlots: SlotContribution[] };
+    ai: { tools: Array<{ name: string; description: string; riskLevel: string }> };
+    sidecar?: { name: string; image: string; protocol: string; ports: number[] };
+  };
+  status: 'installed' | 'enabled' | 'disabled' | 'quarantined' | 'error';
+  grantedPermissions: string[];
+  grantedHosts: string[];
+  signedBy?: string;
+  signatureValid: boolean;
+  licenseStatus: 'not-required' | 'valid' | 'missing' | 'invalid' | 'expired';
+  licenseDetails?: { orgId: string; plan: string; maxSeats: number; expiresAt: string };
+  schemaName?: string;
+  lastError?: string;
+  origin: string;
+}
+
+export interface BootstrapData {
+  authMode: 'local-single-user' | 'multi-user';
+  safeMode: boolean;
+  instanceFingerprint: string;
+  principal: Principal | null;
+  requiresSetupAdmin: boolean;
+  workspaces: WorkspaceSummary[];
+  activeWorkspace: WorkspaceSummary | null;
+  canCreateWorkspace: boolean;
+  allowMemberCreateWorkspace: boolean;
+  navItems: NavItem[];
+  slots: Record<string, SlotContribution[]>;
+  declaredPermissions: PermissionDecl[];
+  plugins: InstalledPlugin[];
+  capabilities: string[];
+  models: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    baseUrl?: string;
+    model: string;
+    isDefault?: boolean;
+    allowSensitiveData?: boolean;
+    hasApiKey: boolean;
+  }>;
+  pendingApprovals: AiApprovalTicket[];
+  tools: Array<{
+    fullName: string;
+    pluginId: string;
+    name: string;
+    description: string;
+    riskLevel: 'read' | 'write' | 'critical';
+    requiredPermission?: string;
+  }>;
+  devLicenseHelperAvailable: boolean;
+}
+
+export interface AiApprovalTicket {
+  ticketId: string;
+  sessionId: string;
+  actorId: string;
+  pluginId: string;
+  toolName: string;
+  riskLevel: string;
+  args: Record<string, unknown>;
+  summary: string;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface InteractiveCard {
+  schemaVersion: 'a2ui/v1';
+  cardId: string;
+  sourcePluginId: string;
+  header: {
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+  };
+  blocks: Array<
+    | { type: 'text'; content: string; muted?: boolean }
+    | { type: 'fields'; items: Array<{ label: string; value: string }> }
+    | { type: 'divider' }
+    | { type: 'status'; label: string; tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger' }
+    | {
+        type: 'actions';
+        actions: Array<{
+          id: string;
+          label: string;
+          style?: 'primary' | 'secondary' | 'danger';
+          pluginId: string;
+          action: string;
+          payload: Record<string, unknown>;
+          disabled?: boolean;
+        }>;
+      }
+  >;
+}
+
+import {
+  getActiveServerToken,
+  getActiveServerUrl,
+  isNativeClient,
+  normalizeServerUrl,
+  resolveApiUrl,
+  resolveMediaUrl,
+  resolveWsUrl,
+  saveServerProfile,
+  setActiveServerId,
+  setActiveServerToken,
+} from './lib/server-connection';
+
+export {
+  getActiveServerToken,
+  isNativeClient,
+  resolveApiUrl,
+  resolveMediaUrl,
+  resolveWsUrl,
+  setActiveServerToken,
+};
+
+export function getApiBaseUrl(): string {
+  return getActiveServerUrl();
+}
+
+export function setApiBaseUrl(url: string): void {
+  const cleaned = normalizeServerUrl(url);
+  if (!cleaned) {
+    setActiveServerId(null);
+  } else {
+    const profile = saveServerProfile({ url: cleaned });
+    setActiveServerId(profile.id);
+  }
+}
+
+export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = getActiveServerToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function apiRequest<T = unknown>(
+  path: string,
+  options: { method?: string; body?: unknown } = {}
+): Promise<T> {
+  const targetUrl = resolveApiUrl(path);
+  const headers = buildAuthHeaders(
+    options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined
+  );
+  const res = await fetch(targetUrl, {
+    method: options.method ?? 'GET',
+    credentials: 'include',
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败 (${res.status})`);
+  }
+  return data;
+}
+
+export function invokePluginAction<T = unknown>(
+  pluginId: string,
+  action: string,
+  payload: Record<string, unknown> = {}
+): Promise<{ ok: boolean; result: T }> {
+  return apiRequest<{ ok: boolean; result: T }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/actions/${encodeURIComponent(action)}`,
+    { method: 'POST', body: payload }
+  );
+}
+
+export function switchWorkspaceApi(workspaceId: string): Promise<{
+  ok: boolean;
+  principal: Principal;
+  workspaces: WorkspaceSummary[];
+}> {
+  return apiRequest(`/api/workspaces/${encodeURIComponent(workspaceId)}/switch`, {
+    method: 'POST',
+  });
+}
+
+export function createWorkspaceApi(input: {
+  name: string;
+  slug?: string;
+  description?: string;
+}): Promise<{
+  ok: boolean;
+  workspace: WorkspaceSummary;
+  principal: Principal;
+  workspaces: WorkspaceSummary[];
+}> {
+  return apiRequest('/api/workspaces', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function joinWorkspaceByInviteCodeApi(inviteCode: string): Promise<{
+  ok: boolean;
+  workspace: WorkspaceSummary;
+  principal: Principal;
+  workspaces: WorkspaceSummary[];
+}> {
+  return apiRequest('/api/workspaces/join', {
+    method: 'POST',
+    body: { inviteCode },
+  });
+}
+
+export function regenerateWorkspaceInviteCodeApi(workspaceId: string): Promise<{
+  ok: boolean;
+  workspaceId: string;
+  inviteCode: string;
+}> {
+  return apiRequest(`/api/workspaces/${encodeURIComponent(workspaceId)}/invite-code`, {
+    method: 'POST',
+  });
+}
+
+export function updateWorkspaceCreationPolicyApi(allowMemberCreateWorkspace: boolean): Promise<{
+  ok: boolean;
+  policy: { allowMemberCreateWorkspace: boolean };
+}> {
+  return apiRequest('/api/workspaces/policy', {
+    method: 'PUT',
+    body: { allowMemberCreateWorkspace },
+  });
+}
+
+import {
+  forceReconnectRealtime,
+  getRealtimeStatus,
+  startRealtimeSyncEngine,
+  subscribeRealtimeEvent,
+  subscribeRealtimeStatus,
+  type RealtimeClientEvent,
+  type RealtimeConnectionState,
+  type RealtimeEventListener,
+  type RealtimeStatusListener,
+  type RealtimeStatusSnapshot,
+} from './lib/realtime-sync';
+
+export {
+  forceReconnectRealtime,
+  getRealtimeStatus,
+  subscribeRealtimeEvent,
+  subscribeRealtimeStatus,
+  type RealtimeClientEvent,
+  type RealtimeConnectionState,
+  type RealtimeEventListener,
+  type RealtimeStatusListener,
+  type RealtimeStatusSnapshot,
+};
+
+export function connectRealtime(
+  onEvent: (event: RealtimeClientEvent) => void,
+  options?: { userId?: string }
+): () => void {
+  return startRealtimeSyncEngine(onEvent, options);
+}

@@ -1,0 +1,2360 @@
+import { randomUUID } from 'node:crypto';
+import type { InteractiveCard, MessagingCapabilityV1 } from '@nebulaloom/protocol';
+import { definePlugin } from '@nebulaloom/sdk';
+
+/**
+ * TyTalk Control Plane DB enforces strict ASCII room identifiers (`[a-zA-Z0-9_-]`, no spaces/CJK).
+ * NebulaLoom stores the user's human-readable Unicode/Chinese title locally while sending a valid
+ * ASCII room slug to TyTalk's `/api/v1/sdk/rooms` endpoint.
+ */
+const TYTALK_API_ROOM_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}$/;
+
+export function buildTytalkApiRoomName(
+  displayTitle: string,
+  channelId: string,
+  mode: 'call' | 'meeting'
+): string {
+  const trimmed = displayTitle.trim();
+  if (TYTALK_API_ROOM_NAME_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const prefix = mode === 'call' ? 'call' : 'mtg';
+  const safeChannel =
+    channelId
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '')
+      .replace(/^[^a-z0-9]+/, '')
+      .slice(0, 18) || 'room';
+  return `nebulaloom-${prefix}-${safeChannel}-${randomUUID().slice(0, 8)}`;
+}
+
+export function buildTytalkUid(username: string, userId: string): string {
+  const safeUser =
+    username
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .replace(/^[^a-zA-Z0-9]+/, '')
+      .slice(0, 24) || 'user';
+  const safeSuffix = userId.replace(/[^a-zA-Z0-9]/g, '').slice(-4) || '0001';
+  return `${safeUser}-${safeSuffix}`;
+}
+
+interface TytalkConfigRow extends Record<string, unknown> {
+  key: string;
+  value: string;
+}
+
+interface TytalkMeetingRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  channel_id: string | null;
+  tytalk_room_id: string;
+  room_name: string;
+  profile: string;
+  slot_count: number;
+  base_url: string;
+  host_id: string;
+  host_name: string;
+  status: 'active' | 'ended';
+  card_id: string | null;
+  call_type?: 'audio' | 'video' | null;
+  mode?: 'call' | 'meeting' | null;
+  created_at: Date | string;
+}
+
+interface CallInviteRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  meeting_id: string;
+  room_id: string;
+  room_name: string;
+  channel_id: string | null;
+  call_type: 'audio' | 'video';
+  inviter_id: string;
+  inviter_name: string;
+  callee_id: string;
+  callee_name: string;
+  status: 'ringing' | 'accepted' | 'declined' | 'missed' | 'cancelled';
+  created_at: Date | string;
+  responded_at: Date | string | null;
+}
+
+interface TytalkRoomResponse {
+  room: {
+    id: string;
+    app_id: string;
+    room_name: string;
+    profile: string;
+    slot_count: number;
+    status: string;
+    room_epoch: number;
+  };
+}
+
+interface TytalkTokenResponse {
+  room_token: string;
+  uid: string;
+  role: string;
+  expires_at?: number;
+  room: TytalkRoomResponse['room'];
+  ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
+}
+
+export interface TytalkJoinSession {
+  provider: 'tytalk';
+  meetingId: string;
+  baseUrl: string;
+  roomId: string;
+  roomName: string;
+  roomToken: string;
+  uid: string;
+  role: string;
+  slotCount: number;
+  iceServers: Array<{ urls: string[]; username?: string; credential?: string }>;
+  channelId?: string | null;
+  callType?: 'audio' | 'video';
+  mode?: 'call' | 'meeting';
+  /** Distinguishes direct/group ringing calls from passive/manual meeting joins */
+  joinSource?: 'caller' | 'callee_accept' | 'meeting_host' | 'manual_join';
+  /** Authoritative initial microphone state decided by the RTC plugin */
+  initialMic?: 'on' | 'off';
+  /** Authoritative initial camera state decided by the RTC plugin */
+  initialCamera?: 'on' | 'off';
+  /** Authoritative room roster snapshot at join time (includes muted participants!) */
+  initialParticipants?: ParticipantMediaState[];
+}
+
+export interface ParticipantNetworkQuality {
+  level: 'excellent' | 'good' | 'fair' | 'poor';
+  rttMs: number | null;
+  lossPct: number;
+  upKbps?: number;
+  downKbps?: number;
+  updatedAt: number;
+}
+
+export interface ParticipantMediaState {
+  uid: string;
+  userId: string;
+  displayName: string;
+  role?: 'moderator' | 'speaker';
+  speaking: boolean;
+  micMuted: boolean;
+  network?: ParticipantNetworkQuality;
+  joinedAt?: number;
+  updatedAt: number;
+}
+
+export type MeetingFileSourceKind = 'upload' | 'doc';
+export type MeetingFileKind = 'doc' | 'sheet' | 'pdf' | 'image' | 'video' | 'audio' | 'file';
+
+interface MeetingSharedFileRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  meeting_id: string;
+  source_kind: string;
+  file_kind: string;
+  title: string;
+  storage_file_id: string | null;
+  doc_id: string | null;
+  mime_type: string | null;
+  size_bytes: number | string;
+  shared_by_id: string;
+  shared_by_name: string;
+  synced_to_chat: boolean;
+  created_at: Date | string;
+}
+
+export interface MeetingSharedFile {
+  id: string;
+  meetingId: string;
+  workspaceId: string;
+  sourceKind: MeetingFileSourceKind;
+  fileKind: MeetingFileKind;
+  title: string;
+  storageFileId: string | null;
+  docId: string | null;
+  mimeType: string | null;
+  sizeBytes: number;
+  sharedById: string;
+  sharedByName: string;
+  syncedToChat: boolean;
+  createdAt: string;
+}
+
+export interface MeetingStagePresentation {
+  meetingId: string;
+  fileId: string;
+  sourceKind: MeetingFileSourceKind;
+  fileKind: MeetingFileKind;
+  title: string;
+  storageFileId: string | null;
+  docId: string | null;
+  mimeType: string | null;
+  presenterId: string;
+  presenterName: string;
+  page: number;
+  scrollPct: number;
+  sheetIndex: number;
+  zoom: number;
+  startedAt: number;
+  updatedAt: number;
+}
+
+function inferMeetingFileKind(input: {
+  sourceKind: MeetingFileSourceKind;
+  docType?: string | null;
+  mimeType?: string | null;
+  title?: string | null;
+}): MeetingFileKind {
+  const docType = (input.docType ?? '').toLowerCase();
+  if (docType === 'sheet') return 'sheet';
+  if (docType === 'pdf') return 'pdf';
+  if (docType === 'richtext' || docType === 'doc') return 'doc';
+
+  const mime = (input.mimeType ?? '').toLowerCase();
+  const title = (input.title ?? '').toLowerCase();
+  if (mime === 'application/pdf' || title.endsWith('.pdf')) return 'pdf';
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/.test(title)) return 'image';
+  if (mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv)$/.test(title)) return 'video';
+  if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac)$/.test(title)) return 'audio';
+  if (
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    /\.(xlsx?|csv|ods)$/.test(title)
+  ) {
+    return 'sheet';
+  }
+  if (input.sourceKind === 'doc') return 'doc';
+  return 'file';
+}
+
+function formatMeetingFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '在线文档';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function meetingFileKindLabel(kind: MeetingFileKind): string {
+  switch (kind) {
+    case 'doc':
+      return '知识库文档';
+    case 'sheet':
+      return '在线表格';
+    case 'pdf':
+      return 'PDF 文档';
+    case 'image':
+      return '图片';
+    case 'video':
+      return '视频';
+    case 'audio':
+      return '音频';
+    default:
+      return '附件文件';
+  }
+}
+
+function buildMeetingCard(row: TytalkMeetingRow, endedReason?: string): InteractiveCard {
+  const active = row.status === 'active';
+  const isCall = row.mode === 'call';
+  const isAudioCall = row.call_type === 'audio';
+  const kindLabel = isCall ? (isAudioCall ? '语音通话' : '视频通话') : 'TyTalk 音视频会议';
+  const blocks: InteractiveCard['blocks'] = [
+    {
+      type: 'fields',
+      items: [
+        { label: isCall ? '通话主题' : '房间名称', value: row.room_name },
+        { label: '发起人', value: row.host_name },
+        { label: '房间 ID', value: row.tytalk_room_id },
+        {
+          label: '媒体类型',
+          value: isAudioCall
+            ? `高清语音通话（可随时开启视频/屏幕共享）`
+            : `${row.slot_count} 路音频 + Simulcast 视频/屏幕共享`,
+        },
+      ],
+    },
+    {
+      type: 'status',
+      label: active
+        ? isCall
+          ? '通话进行中 · 点击即可加入，通话内可继续呼叫其他成员'
+          : '会议进行中 · 仅创建者可手动结束，全员离开后自动结束'
+        : endedReason || (isCall ? '通话已结束' : '会议已结束'),
+      tone: active ? 'success' : 'neutral',
+    },
+  ];
+
+  if (active) {
+    blocks.push({
+      type: 'actions',
+      actions: [
+        {
+          id: `tytalk_join_${row.id}`,
+          label: isCall ? (isAudioCall ? '加入语音通话' : '加入视频通话') : '加入视频会议',
+          style: 'primary',
+          pluginId: 'official.rtc-tytalk',
+          action: 'join_meeting',
+          payload: { roomId: row.tytalk_room_id, meetingId: row.id },
+        },
+      ],
+    });
+  }
+
+  return {
+    schemaVersion: 'a2ui/v1',
+    cardId: row.card_id ?? `card_${row.id}`,
+    sourcePluginId: 'official.rtc-tytalk',
+    header: {
+      title: `${kindLabel}：${row.room_name}`,
+      subtitle: `${row.host_name} 发起了${kindLabel}`,
+      badge: active ? (isAudioCall ? '语音通话中' : 'TyTalk 实时通话') : '已结束',
+      tone: active ? 'info' : 'neutral',
+    },
+    blocks,
+  };
+}
+
+/**
+ * Official TyTalk Real-Time Voice / Video / Screen-Share Plugin.
+ * Implements `cap:rtc/v1` using TyTalk's real backend SDK APIs:
+ *  - POST /api/v1/sdk/rooms          (X-App-Id / X-App-Secret)
+ *  - POST /api/v1/sdk/rooms/:id/token
+ *  - POST /api/v1/sdk/rooms/:id/close
+ *  - POST /api/v1/sdk/rooms/:id/kick
+ * App Secret is encrypted at rest inside NebulaLoom's AES-256-GCM Secret Vault.
+ */
+export const rtcTytalkPlugin = definePlugin({
+  manifest: {
+    id: 'official.rtc-tytalk',
+    name: '音视频会议（TyTalk 实时引擎）',
+    version: '1.0.0',
+    description:
+      '原生对接 TyTalk 云端/自部署实时音视频引擎（48kHz Opus 语音池、Simulcast 多路视频、1080p 屏幕共享与立体声音乐），实现 cap:rtc/v1 能力接口与群聊顶栏一键拉起。',
+    author: 'NebulaLoom Official',
+    category: 'rtc',
+    runtime: 'sidecar-bridge',
+    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '开源免费 · 对接 TyTalk' },
+    provides: [
+      {
+        capability: 'cap:rtc/v1',
+        description: '基于 TyTalk 的实时语音、视频与屏幕共享会议室控制面能力',
+      },
+    ],
+    consumes: [{ capability: 'cap:messaging/v1', required: false }],
+    permissions: {
+      declare: [
+        {
+          key: 'rtc.meeting.start',
+          name: '发起与加入音视频会议',
+          defaultRoles: ['owner', 'admin', 'manager', 'member', 'intern'],
+          riskLevel: 'write',
+        },
+        {
+          key: 'rtc.tytalk.configure',
+          name: '配置 TyTalk 服务地址与 App 密钥',
+          defaultRoles: ['owner', 'admin'],
+          riskLevel: 'critical',
+        },
+      ],
+      request: ['im.message.send'],
+    },
+    network: {
+      allowedHosts: ['app.tytalk.cn', '*.tytalk.cn'],
+      allowPrivateNetwork: false,
+    },
+    database: { isolatedSchema: true },
+    ui: {
+      navItems: [
+        {
+          id: 'tytalk-rtc',
+          label: 'TyTalk 会议',
+          icon: 'video',
+          route: '/tytalk',
+          order: 25,
+          requiredPermission: 'rtc.meeting.start',
+        },
+      ],
+      exposeSlots: [],
+      injectSlots: [
+        {
+          targetSlot: 'im.header.actions',
+          id: 'tytalk_start_call_in_chat',
+          label: 'TyTalk 音视频',
+          icon: 'video',
+          action: 'start_meeting',
+          description: '在当前会话拉起 TyTalk 实时音视频/屏幕共享会议并推送入会卡片',
+          requiredPermission: 'rtc.meeting.start',
+        },
+      ],
+    },
+    ai: {
+      tools: [
+        {
+          name: 'start_tytalk_meeting',
+          description: '在指定群聊（或全员协同群）发起一场 TyTalk 音视频会议并发送入会卡片',
+          riskLevel: 'write',
+          requiredPermission: 'rtc.meeting.start',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              channelId: { type: 'string', description: '目标群聊 ID（默认 chn_general）' },
+              roomName: { type: 'string', description: '会议室名称' },
+            },
+          },
+        },
+      ],
+    },
+  },
+
+  async setup(ctx) {
+    await ctx.db.exec(`
+      CREATE TABLE IF NOT EXISTS config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS meetings (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT,
+        tytalk_room_id TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        profile TEXT NOT NULL DEFAULT 'av_meeting',
+        slot_count INTEGER NOT NULL DEFAULT 8,
+        base_url TEXT NOT NULL,
+        host_id TEXT NOT NULL,
+        host_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        card_id TEXT,
+        call_type TEXT NOT NULL DEFAULT 'video',
+        mode TEXT NOT NULL DEFAULT 'meeting',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      ALTER TABLE meetings ADD COLUMN IF NOT EXISTS call_type TEXT NOT NULL DEFAULT 'video';
+      ALTER TABLE meetings ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'meeting';
+
+      CREATE TABLE IF NOT EXISTS call_invites (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        meeting_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        channel_id TEXT,
+        call_type TEXT NOT NULL DEFAULT 'video',
+        inviter_id TEXT NOT NULL,
+        inviter_name TEXT NOT NULL,
+        callee_id TEXT NOT NULL,
+        callee_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ringing',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        responded_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_call_invites_callee_status ON call_invites(callee_id, status);
+      CREATE INDEX IF NOT EXISTS idx_call_invites_meeting ON call_invites(meeting_id);
+
+      CREATE TABLE IF NOT EXISTS meeting_shared_files (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        meeting_id TEXT NOT NULL,
+        source_kind TEXT NOT NULL DEFAULT 'upload',
+        file_kind TEXT NOT NULL DEFAULT 'file',
+        title TEXT NOT NULL,
+        storage_file_id TEXT,
+        doc_id TEXT,
+        mime_type TEXT,
+        size_bytes BIGINT NOT NULL DEFAULT 0,
+        shared_by_id TEXT NOT NULL,
+        shared_by_name TEXT NOT NULL,
+        synced_to_chat BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_meeting_shared_files_meeting
+        ON meeting_shared_files(meeting_id, created_at DESC);
+    `);
+
+    const getConfigValues = async () => {
+      const rows = await ctx.db.query<TytalkConfigRow>('SELECT key, value FROM config');
+      const map = new Map(rows.map((r) => [r.key, r.value]));
+      const baseUrl = (
+        map.get('baseUrl') ??
+        process.env.NEBULALOOM_TYTALK_URL ??
+        'https://app.tytalk.cn'
+      ).replace(/\/+$/, '');
+      const appId = (map.get('appId') ?? process.env.NEBULALOOM_TYTALK_APP_ID ?? '').trim();
+      const defaultProfile = map.get('defaultProfile') ?? 'av_meeting';
+      const defaultSlotCount = Number(map.get('defaultSlotCount') ?? 8) || 8;
+      const appSecret =
+        (await ctx.secrets.get('app_secret')) ?? process.env.NEBULALOOM_TYTALK_APP_SECRET ?? '';
+      return { baseUrl, appId, appSecret: appSecret.trim(), defaultProfile, defaultSlotCount };
+    };
+
+    const fetchWithRetry = async (url: string, init?: RequestInit, retries = 3): Promise<Response> => {
+      let lastErr: unknown;
+      for (let attempt = 1; attempt <= retries; attempt++) {
+        try {
+          return await fetch(url, {
+            ...init,
+            signal: init?.signal ?? AbortSignal.timeout(15_000),
+          });
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, 250 * attempt));
+          }
+        }
+      }
+      const e = lastErr as Error & { cause?: { code?: string; message?: string } };
+      const detail = [e?.cause?.code, e?.cause?.message].filter(Boolean).join(', ');
+      throw new Error(
+        `连接 TyTalk 服务失败 [${url}]: ${e?.message ?? String(lastErr)}${detail ? ` (${detail})` : ''}`
+      );
+    };
+
+    const tytalkApiFetch = async <T>(
+      baseUrl: string,
+      path: string,
+      appId: string,
+      appSecret: string,
+      body?: Record<string, unknown>
+    ): Promise<T> => {
+      if (!appId || !appSecret) {
+        throw new Error(
+          '尚未配置 TyTalk App ID / App Secret。请先前往左侧「TyTalk 会议」页面填写你的 TyTalk App 凭证（支持 https://app.tytalk.cn 或自部署 TyTalk 地址）。'
+        );
+      }
+      const endpoint = `${baseUrl}${path}`;
+      const res = await fetchWithRetry(endpoint, {
+        method: body !== undefined ? 'POST' : 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-App-Id': appId,
+          'X-App-Secret': appSecret,
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let parsed: unknown;
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        parsed = { error: text };
+      }
+      if (!res.ok) {
+        const errMsg =
+          (parsed as { error?: string; message?: string })?.error ??
+          (parsed as { message?: string })?.message ??
+          text.slice(0, 200);
+        throw new Error(`TyTalk API 错误 (${res.status}): ${errMsg}`);
+      }
+      return parsed as T;
+    };
+
+    const PARTICIPANT_HEARTBEAT_TTL_MS = 16_000;
+    const CALL_RING_TIMEOUT_MS = 45_000;
+    // Active participant tracking per meetingId (shared via ctx.ephemeral/Redis in HA mode; local Map fallback)
+    const activeParticipants = new Map<string, Map<string, number>>();
+    const participantMediaStates = new Map<string, Map<string, ParticipantMediaState>>();
+    const everHadPeer = new Set<string>();
+    const ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const endedReasons = new Map<string, string>();
+
+    const listMeetingMediaStates = (meetingId: string): ParticipantMediaState[] => {
+      const map = participantMediaStates.get(meetingId);
+      if (!map) return [];
+      const now = Date.now();
+      const out: ParticipantMediaState[] = [];
+      for (const [uid, st] of map.entries()) {
+        if (now - st.updatedAt > PARTICIPANT_HEARTBEAT_TTL_MS * 2) {
+          map.delete(uid);
+        } else {
+          out.push(st);
+        }
+      }
+      return out;
+    };
+
+    const upsertParticipantMediaState = (
+      meetingId: string,
+      state: ParticipantMediaState
+    ): ParticipantMediaState => {
+      let map = participantMediaStates.get(meetingId);
+      if (!map) {
+        map = new Map();
+        participantMediaStates.set(meetingId, map);
+      }
+      // Replace any older uid entry belonging to the same userId (e.g. reconnect)
+      for (const [existingUid, existing] of map.entries()) {
+        if (existing.userId === state.userId && existingUid !== state.uid) {
+          map.delete(existingUid);
+        }
+      }
+      map.set(state.uid, state);
+      return state;
+    };
+
+    const removeParticipantMediaState = (meetingId: string, userId: string): void => {
+      const map = participantMediaStates.get(meetingId);
+      if (!map) return;
+      for (const [uid, st] of map.entries()) {
+        if (st.userId === userId) {
+          map.delete(uid);
+        }
+      }
+      if (map.size === 0) participantMediaStates.delete(meetingId);
+    };
+    let sweepTimer: ReturnType<typeof setInterval> | null = null;
+    let disposed = false;
+    const activeStageByMeeting = new Map<string, MeetingStagePresentation>();
+
+    const serializeSharedFile = (r: MeetingSharedFileRow): MeetingSharedFile => ({
+      id: r.id,
+      meetingId: r.meeting_id,
+      workspaceId: r.workspace_id,
+      sourceKind: r.source_kind === 'doc' ? 'doc' : 'upload',
+      fileKind: (
+        ['doc', 'sheet', 'pdf', 'image', 'video', 'audio', 'file'].includes(r.file_kind)
+          ? r.file_kind
+          : 'file'
+      ) as MeetingFileKind,
+      title: r.title,
+      storageFileId: r.storage_file_id,
+      docId: r.doc_id,
+      mimeType: r.mime_type,
+      sizeBytes: Number(r.size_bytes) || 0,
+      sharedById: r.shared_by_id,
+      sharedByName: r.shared_by_name,
+      syncedToChat: Boolean(r.synced_to_chat),
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    });
+
+    const serializeInvite = (r: CallInviteRow) => ({
+      inviteId: r.id,
+      meetingId: r.meeting_id,
+      roomId: r.room_id,
+      roomName: r.room_name,
+      channelId: r.channel_id,
+      callType: (r.call_type === 'audio' ? 'audio' : 'video') as 'audio' | 'video',
+      inviterId: r.inviter_id,
+      inviterName: r.inviter_name,
+      calleeId: r.callee_id,
+      calleeName: r.callee_name,
+      status: r.status,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+      respondedAt: r.responded_at
+        ? typeof r.responded_at === 'string'
+          ? r.responded_at
+          : r.responded_at.toISOString()
+        : null,
+    });
+
+    const clearRingTimer = (inviteId: string) => {
+      const t = ringTimers.get(inviteId);
+      if (t) {
+        clearTimeout(t);
+        ringTimers.delete(inviteId);
+      }
+    };
+
+    const createAndDispatchInvites = async (input: {
+      meeting: TytalkMeetingRow;
+      inviter: Parameters<typeof ctx.security.assertPermission>[0];
+      calleeIds: string[];
+      callType: 'audio' | 'video';
+    }) => {
+      const uniqueCallees = Array.from(
+        new Set(input.calleeIds.map((id) => String(id).trim()).filter((id) => id && id !== input.inviter.id))
+      ).slice(0, 32);
+      if (uniqueCallees.length === 0) return [];
+
+      const directory = ctx.identity.getDirectoryProvider();
+      const createdInvites: Array<ReturnType<typeof serializeInvite>> = [];
+
+      for (const calleeId of uniqueCallees) {
+        const user = await directory.getUserById(calleeId).catch(() => null);
+        const calleeName = user?.displayName ?? calleeId;
+
+        // Cancel any previous still-ringing invite for the same meeting & callee
+        const prevRinging = await ctx.db.query<{ id: string }>(
+          `UPDATE call_invites
+           SET status = 'cancelled', responded_at = NOW()
+           WHERE meeting_id = $1 AND callee_id = $2 AND status = 'ringing'
+           RETURNING id`,
+          [input.meeting.id, calleeId]
+        );
+        for (const p of prevRinging) clearRingTimer(p.id);
+
+        const inviteId = `inv_${randomUUID().slice(0, 10)}`;
+        const rows = await ctx.db.query<CallInviteRow>(
+          `INSERT INTO call_invites
+           (id, workspace_id, meeting_id, room_id, room_name, channel_id, call_type, inviter_id, inviter_name, callee_id, callee_name, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'ringing')
+           RETURNING *`,
+          [
+            inviteId,
+            input.inviter.workspaceId,
+            input.meeting.id,
+            input.meeting.tytalk_room_id,
+            input.meeting.room_name,
+            input.meeting.channel_id,
+            input.callType,
+            input.inviter.id,
+            input.inviter.displayName,
+            calleeId,
+            calleeName,
+          ]
+        );
+        const serialized = serializeInvite(rows[0]!);
+        createdInvites.push(serialized);
+
+        // Push instant targeted ringing notification to callee (including room mode so client pre-captures accurately)
+        ctx.events.publish(
+          'rtc.call.incoming',
+          {
+            ...serialized,
+            mode: input.meeting.mode === 'call' ? ('call' as const) : ('meeting' as const),
+          },
+          [calleeId]
+        );
+
+        // Schedule auto-miss expiration after 45s
+        const timer = setTimeout(() => {
+          ringTimers.delete(inviteId);
+          if (disposed) return;
+          void (async () => {
+            const missedRows = await ctx.db.query<CallInviteRow>(
+              `UPDATE call_invites
+               SET status = 'missed', responded_at = NOW()
+               WHERE id = $1 AND status = 'ringing'
+               RETURNING *`,
+              [inviteId]
+            );
+            if (missedRows[0]) {
+              const payload = serializeInvite(missedRows[0]);
+              ctx.events.publish('rtc.call.missed', payload, [input.inviter.id, calleeId]);
+              const mtgRows = await ctx.db.query<TytalkMeetingRow>(
+                'SELECT * FROM meetings WHERE id = $1',
+                [input.meeting.id]
+              );
+              const mtg = mtgRows[0];
+              if (mtg && mtg.status === 'active') {
+                await maybeAutoEndCall(
+                  mtg,
+                  {
+                    id: calleeId,
+                    type: 'system',
+                    username: 'system',
+                    displayName: missedRows[0].callee_name || '对方',
+                    workspaceId: mtg.workspace_id,
+                    roles: ['member'],
+                    permissions: ['*'],
+                  },
+                  'call_missed'
+                );
+              }
+            }
+          })().catch(() => {});
+        }, CALL_RING_TIMEOUT_MS);
+        timer.unref?.();
+        ringTimers.set(inviteId, timer);
+      }
+
+      if (createdInvites.length > 0) {
+        ctx.events.publish('rtc.call.invited', {
+          meetingId: input.meeting.id,
+          roomId: input.meeting.tytalk_room_id,
+          invites: createdInvites,
+        });
+      }
+      return createdInvites;
+    };
+
+    const getActiveCount = async (meetingId: string): Promise<number> => {
+      if (ctx.ephemeral) {
+        const entries = await ctx.ephemeral.hgetall<number>(`participants:${meetingId}`);
+        const now = Date.now();
+        return Object.values(entries).filter((ts) => now - Number(ts) <= PARTICIPANT_HEARTBEAT_TTL_MS)
+          .length;
+      }
+      const map = activeParticipants.get(meetingId);
+      if (!map) return 0;
+      const now = Date.now();
+      for (const [uid, ts] of map.entries()) {
+        if (now - ts > PARTICIPANT_HEARTBEAT_TTL_MS) {
+          map.delete(uid);
+        }
+      }
+      return map.size;
+    };
+
+    const markParticipantActive = async (meetingId: string, userId: string): Promise<number> => {
+      if (ctx.ephemeral) {
+        await ctx.ephemeral.hset(
+          `participants:${meetingId}`,
+          userId,
+          Date.now(),
+          PARTICIPANT_HEARTBEAT_TTL_MS
+        );
+        const count = await getActiveCount(meetingId);
+        if (count >= 2) everHadPeer.add(meetingId);
+        return count;
+      }
+      let map = activeParticipants.get(meetingId);
+      if (!map) {
+        map = new Map();
+        activeParticipants.set(meetingId, map);
+      }
+      map.set(userId, Date.now());
+      const count = await getActiveCount(meetingId);
+      if (count >= 2) everHadPeer.add(meetingId);
+      return count;
+    };
+
+    const removeParticipant = async (meetingId: string, userId: string): Promise<number> => {
+      removeParticipantMediaState(meetingId, userId);
+      if (ctx.ephemeral) {
+        await ctx.ephemeral.hdel(`participants:${meetingId}`, userId);
+      } else {
+        activeParticipants.get(meetingId)?.delete(userId);
+      }
+      return getActiveCount(meetingId);
+    };
+
+    const clearParticipants = async (meetingId: string): Promise<void> => {
+      activeParticipants.delete(meetingId);
+      participantMediaStates.delete(meetingId);
+      everHadPeer.delete(meetingId);
+      if (ctx.ephemeral) {
+        await ctx.ephemeral.del(`participants:${meetingId}`);
+      }
+    };
+
+    const serializeMeeting = async (r: TytalkMeetingRow, viewerId?: string) => ({
+      id: r.id,
+      channelId: r.channel_id,
+      roomId: r.tytalk_room_id,
+      roomName: r.room_name,
+      profile: r.profile,
+      slotCount: Number(r.slot_count),
+      baseUrl: r.base_url,
+      hostId: r.host_id,
+      hostName: r.host_name,
+      status: r.status,
+      cardId: r.card_id,
+      callType: (r.call_type === 'audio' ? 'audio' : 'video') as 'audio' | 'video',
+      mode: (r.mode === 'call' ? 'call' : 'meeting') as 'call' | 'meeting',
+      activeCount: r.status === 'active' ? await getActiveCount(r.id) : 0,
+      canEnd: viewerId ? r.host_id === viewerId : false,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    });
+
+    type EndMeetingReason =
+      | 'creator_ended'
+      | 'all_left'
+      | 'peer_left'
+      | 'call_declined'
+      | 'call_missed';
+
+    const finalizeMeeting = async (
+      existing: TytalkMeetingRow,
+      options: {
+        actor: Parameters<typeof ctx.security.assertPermission>[0];
+        reason: EndMeetingReason;
+      }
+    ) => {
+      await clearParticipants(existing.id);
+      if (activeStageByMeeting.has(existing.id)) {
+        activeStageByMeeting.delete(existing.id);
+        ctx.events.publish('rtc.meeting.stage_doc_changed', {
+          meetingId: existing.id,
+          stage: null,
+        });
+      }
+      endedReasons.set(existing.id, options.reason);
+      if (endedReasons.size > 500) {
+        const firstKey = endedReasons.keys().next().value;
+        if (firstKey) endedReasons.delete(firstKey);
+      }
+      // Dismiss any pending ringing call invites immediately
+      const pendingInvites = await ctx.db.query<CallInviteRow>(
+        `UPDATE call_invites
+         SET status = 'cancelled', responded_at = NOW()
+         WHERE meeting_id = $1 AND status = 'ringing'
+         RETURNING *`,
+        [existing.id]
+      );
+      for (const inv of pendingInvites) {
+        clearRingTimer(inv.id);
+        ctx.events.publish('rtc.call.cancelled', serializeInvite(inv), [inv.callee_id, inv.inviter_id]);
+      }
+      if (existing.status === 'ended') {
+        return serializeMeeting(existing, options.actor.id);
+      }
+      const cfg = await getConfigValues();
+      if (cfg.appId && cfg.appSecret) {
+        await tytalkApiFetch(
+          existing.base_url || cfg.baseUrl,
+          `/api/v1/sdk/rooms/${encodeURIComponent(existing.tytalk_room_id)}/close`,
+          cfg.appId,
+          cfg.appSecret,
+          {}
+        ).catch(() => {});
+      }
+
+      const updatedRows = await ctx.db.query<TytalkMeetingRow>(
+        `UPDATE meetings SET status = 'ended' WHERE id = $1 RETURNING *`,
+        [existing.id]
+      );
+      const updated = updatedRows[0]!;
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      let endCard: InteractiveCard | undefined;
+      if (messaging && updated.card_id) {
+        const endSummary =
+          options.reason === 'all_left'
+            ? '会议已自动结束（所有参会人已离开）'
+            : options.reason === 'peer_left'
+              ? '通话已结束（对方已离开）'
+              : options.reason === 'call_declined'
+                ? '通话已结束（对方已拒绝接听）'
+                : options.reason === 'call_missed'
+                  ? '通话已结束（对方暂未接听）'
+                  : `会议已由创建者（${updated.host_name}）结束`;
+        endCard = buildMeetingCard(updated, endSummary);
+        await messaging.updateInteractiveCard({
+          cardId: updated.card_id,
+          card: endCard,
+        });
+        if (updated.channel_id) {
+          await messaging
+            .sendTextMessage({
+              channelId: updated.channel_id,
+              senderId: 'system',
+              text: `📹 TyTalk 会议「${updated.room_name}」${endSummary}`,
+            })
+            .catch(() => {});
+        }
+      }
+      await ctx.security.audit({
+        principal: options.actor,
+        action:
+          options.reason === 'creator_ended'
+            ? 'rtc.tytalk.meeting.end'
+            : 'rtc.tytalk.meeting.auto_end',
+        resource: updated.id,
+        decision: 'allow',
+        metadata: { roomId: updated.tytalk_room_id, reason: options.reason },
+      });
+      const serialized = await serializeMeeting(updated, options.actor.id);
+      ctx.events.publish('rtc.tytalk.ended', {
+        ...serialized,
+        endReason: options.reason,
+        endedByName: options.actor.displayName,
+        ...(endCard ? { updatedCard: endCard } : {}),
+      });
+      return serialized;
+    };
+
+    const isDirectOneOnOneSession = (
+      existing: TytalkMeetingRow,
+      invites: Array<Pick<CallInviteRow, 'callee_id' | 'status'>>
+    ): boolean => {
+      if (existing.channel_id?.startsWith('chn_dm_')) return true;
+      return existing.mode === 'call' && new Set(invites.map((i) => i.callee_id)).size <= 1;
+    };
+
+    const maybeAutoEndCall = async (
+      existing: TytalkMeetingRow,
+      actor: Parameters<typeof ctx.security.assertPermission>[0],
+      reason: 'peer_left' | 'call_declined' | 'call_missed'
+    ) => {
+      if (existing.status !== 'active') {
+        return null;
+      }
+      const invites = await ctx.db.query<Pick<CallInviteRow, 'callee_id' | 'status'>>(
+        'SELECT callee_id, status FROM call_invites WHERE meeting_id = $1',
+        [existing.id]
+      );
+      const isDirectCall = isDirectOneOnOneSession(existing, invites);
+      if (existing.mode !== 'call' && !isDirectCall) {
+        return null;
+      }
+      const hasRinging = invites.some((i) => i.status === 'ringing');
+      if (hasRinging) {
+        return null;
+      }
+      const remaining = await getActiveCount(existing.id);
+      if (remaining === 0) {
+        return finalizeMeeting(existing, { actor, reason: 'all_left' });
+      }
+      if (reason === 'peer_left') {
+        if (remaining <= 1 && isDirectCall) {
+          return finalizeMeeting(existing, { actor, reason: 'peer_left' });
+        }
+        return null;
+      }
+      const hasAccepted = invites.some((i) => i.status === 'accepted');
+      if (!hasAccepted && remaining <= 1) {
+        return finalizeMeeting(existing, { actor, reason });
+      }
+      return null;
+    };
+
+    // Periodically sweep active meetings whose participants all timed out (or 1-on-1 calls whose peer dropped offline)
+    sweepTimer = setInterval(() => {
+      if (disposed) return;
+      void (async () => {
+        const activeRows = await ctx.db.query<TytalkMeetingRow>(
+          `SELECT * FROM meetings WHERE status = 'active' LIMIT 100`
+        );
+        const now = Date.now();
+        for (const mtg of activeRows) {
+          const createdMs = new Date(mtg.created_at).getTime();
+          if (Number.isFinite(createdMs) && now - createdMs < PARTICIPANT_HEARTBEAT_TTL_MS) {
+            continue;
+          }
+          const remaining = await getActiveCount(mtg.id);
+          const sysActor = {
+            id: 'system',
+            workspaceId: mtg.workspace_id,
+            type: 'system' as const,
+            username: 'system',
+            displayName: 'System',
+            roles: ['system'],
+            permissions: ['*'],
+          };
+          if (remaining === 0) {
+            await finalizeMeeting(mtg, { actor: sysActor, reason: 'all_left' });
+            continue;
+          }
+          if (remaining === 1) {
+            const invites = await ctx.db.query<Pick<CallInviteRow, 'callee_id' | 'status'>>(
+              'SELECT callee_id, status FROM call_invites WHERE meeting_id = $1',
+              [mtg.id]
+            );
+            const hadPeer = everHadPeer.has(mtg.id) || invites.some((i) => i.status === 'accepted');
+            const hasRinging = invites.some((i) => i.status === 'ringing');
+            if (hadPeer && !hasRinging && isDirectOneOnOneSession(mtg, invites)) {
+              await finalizeMeeting(mtg, { actor: sysActor, reason: 'peer_left' });
+            }
+          }
+        }
+      })().catch(() => {});
+    }, 10_000);
+    sweepTimer.unref?.();
+
+    // ==================== Core RTC Actions ====================
+
+    ctx.actions.register('get_config', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const cfg = await getConfigValues();
+      return {
+        baseUrl: cfg.baseUrl,
+        appId: cfg.appId,
+        hasAppSecret: Boolean(cfg.appSecret),
+        defaultProfile: cfg.defaultProfile,
+        defaultSlotCount: cfg.defaultSlotCount,
+      };
+    });
+
+    ctx.actions.register('save_config', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.tytalk.configure');
+      const baseUrl = String(payload.baseUrl ?? 'https://app.tytalk.cn')
+        .trim()
+        .replace(/\/+$/, '');
+      if (!/^https?:\/\/.+/.test(baseUrl)) {
+        throw new Error('TyTalk 服务地址必须以 http:// 或 https:// 开头');
+      }
+      const appId = String(payload.appId ?? '').trim();
+      const appSecret = payload.appSecret !== undefined ? String(payload.appSecret).trim() : '';
+      const defaultProfile = String(payload.defaultProfile ?? 'av_meeting');
+      const defaultSlotCount = Math.min(16, Math.max(2, Number(payload.defaultSlotCount ?? 8) || 8));
+
+      const pairs: Array<[string, string]> = [
+        ['baseUrl', baseUrl],
+        ['appId', appId],
+        ['defaultProfile', defaultProfile],
+        ['defaultSlotCount', String(defaultSlotCount)],
+      ];
+      for (const [k, v] of pairs) {
+        await ctx.db.query(
+          `INSERT INTO config (key, value) VALUES ($1, $2)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [k, v]
+        );
+      }
+      if (appSecret) {
+        await ctx.secrets.set('app_secret', appSecret);
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.config.save',
+        resource: baseUrl,
+        decision: 'allow',
+        metadata: { appId, updatedSecret: Boolean(appSecret) },
+      });
+
+      const saved = await getConfigValues();
+      return {
+        baseUrl: saved.baseUrl,
+        appId: saved.appId,
+        hasAppSecret: Boolean(saved.appSecret),
+        defaultProfile: saved.defaultProfile,
+        defaultSlotCount: saved.defaultSlotCount,
+      };
+    });
+
+    ctx.actions.register('test_connection', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const cfg = await getConfigValues();
+      const start = Date.now();
+      let readyz: { ok?: boolean; nodes?: number } = {};
+      try {
+        const res = await fetchWithRetry(`${cfg.baseUrl}/readyz`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        readyz = (await res.json().catch(() => ({}))) as { ok?: boolean; nodes?: number };
+        if (!res.ok) {
+          return {
+            ok: false,
+            latencyMs: Date.now() - start,
+            baseUrl: cfg.baseUrl,
+            error: `readyz 返回 HTTP ${res.status}`,
+          };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          baseUrl: cfg.baseUrl,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      let authVerified = false;
+      let authMessage = '未填写 App ID / App Secret（仅验证了集群在线状态）';
+      if (cfg.appId && cfg.appSecret) {
+        try {
+          const probe = await tytalkApiFetch<TytalkRoomResponse>(
+            cfg.baseUrl,
+            '/api/v1/sdk/rooms',
+            cfg.appId,
+            cfg.appSecret,
+            {
+              room_name: 'nebulaloom-health-probe',
+              profile: cfg.defaultProfile,
+              slot_count: cfg.defaultSlotCount,
+              publish_policy: 'open',
+              get_or_create: true,
+            }
+          );
+          authVerified = Boolean(probe.room?.id);
+          authMessage = `App 凭证鉴权成功（探测房间 ID: ${probe.room.id}）`;
+        } catch (err) {
+          return {
+            ok: false,
+            latencyMs: Date.now() - start,
+            baseUrl: cfg.baseUrl,
+            nodes: readyz.nodes ?? 0,
+            authVerified: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        baseUrl: cfg.baseUrl,
+        nodes: readyz.nodes ?? 0,
+        authVerified,
+        message: `TyTalk 集群在线（${readyz.nodes ?? 0} 个媒体节点）· ${authMessage}`,
+      };
+    });
+
+    const startMeetingFn = async (
+      payload: Record<string, unknown>,
+      principal: Parameters<typeof ctx.security.assertPermission>[0]
+    ): Promise<{ meeting: Awaited<ReturnType<typeof serializeMeeting>>; session: TytalkJoinSession }> => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const cfg = await getConfigValues();
+      const defaultChannel =
+        principal.workspaceId === 'ws_default'
+          ? 'chn_general'
+          : `chn_general_${principal.workspaceId}`;
+      const channelId = payload.channelId ? String(payload.channelId) : defaultChannel;
+      const callType: 'audio' | 'video' = payload.callType === 'audio' ? 'audio' : 'video';
+      const mode: 'call' | 'meeting' = payload.mode === 'call' ? 'call' : 'meeting';
+      const rawName = String(payload.roomName ?? '').trim();
+      const apiRoomName = buildTytalkApiRoomName(rawName, channelId, mode);
+      const displayRoomName = rawName || apiRoomName;
+      const profile = String(payload.profile ?? cfg.defaultProfile);
+      const slotCount = Number(payload.slotCount ?? cfg.defaultSlotCount) || 8;
+
+      // 1. Create or get room on real TyTalk Control Plane using strict ASCII room_name
+      const created = await tytalkApiFetch<TytalkRoomResponse>(
+        cfg.baseUrl,
+        '/api/v1/sdk/rooms',
+        cfg.appId,
+        cfg.appSecret,
+        {
+          room_name: apiRoomName,
+          profile,
+          slot_count: slotCount,
+          publish_policy: 'open',
+          get_or_create: true,
+        }
+      );
+      const rm = created.room;
+
+      // 2. Mint moderator room token for the meeting host
+      const uid = buildTytalkUid(principal.username, principal.id);
+      const minted = await tytalkApiFetch<TytalkTokenResponse>(
+        cfg.baseUrl,
+        `/api/v1/sdk/rooms/${encodeURIComponent(rm.id)}/token`,
+        cfg.appId,
+        cfg.appSecret,
+        {
+          uid,
+          role: 'moderator',
+          ttl_sec: 14400,
+        }
+      );
+
+      const id = `tymtg_${randomUUID().slice(0, 8)}`;
+      const cardId = `card_${id}`;
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        `INSERT INTO meetings
+         (id, workspace_id, channel_id, tytalk_room_id, room_name, profile, slot_count, base_url, host_id, host_name, status, card_id, call_type, mode)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13)
+         RETURNING *`,
+        [
+          id,
+          principal.workspaceId,
+          channelId,
+          rm.id,
+          displayRoomName,
+          rm.profile || profile,
+          rm.slot_count || slotCount,
+          cfg.baseUrl,
+          principal.id,
+          principal.displayName,
+          cardId,
+          callType,
+          mode,
+        ]
+      );
+      const saved = rows[0]!;
+
+      // 3. Push clickable A2UI Interactive Meeting Card into IM channel
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (messaging && channelId) {
+        const canSend = ctx.security.checkPermission(principal, 'im.message.send');
+        if (canSend.allowed) {
+          await messaging.sendInteractiveCard({
+            channelId,
+            senderId: principal.id,
+            card: buildMeetingCard(saved),
+          });
+        }
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.meeting.start',
+        resource: rm.id,
+        decision: 'allow',
+        metadata: {
+          channelId,
+          roomName: displayRoomName,
+          tytalkRoomName: rm.room_name || apiRoomName,
+          baseUrl: cfg.baseUrl,
+          callType,
+          mode,
+        },
+      });
+
+      const joinSource = mode === 'call' ? ('caller' as const) : ('meeting_host' as const);
+      const initialMic: 'on' | 'off' = mode === 'call' ? 'on' : 'off';
+      const initialCamera: 'on' | 'off' = mode === 'call' && callType === 'video' ? 'on' : 'off';
+
+      await markParticipantActive(saved.id, principal.id);
+      const nowMs = Date.now();
+      upsertParticipantMediaState(saved.id, {
+        uid: minted.uid,
+        userId: principal.id,
+        displayName: principal.displayName,
+        role: 'moderator',
+        speaking: initialMic === 'on',
+        micMuted: initialMic !== 'on',
+        joinedAt: nowMs,
+        updatedAt: nowMs,
+      });
+      const initialParticipants = listMeetingMediaStates(saved.id);
+
+      const session: TytalkJoinSession = {
+        provider: 'tytalk',
+        meetingId: saved.id,
+        baseUrl: cfg.baseUrl,
+        roomId: rm.id,
+        roomName: displayRoomName,
+        roomToken: minted.room_token,
+        uid: minted.uid,
+        role: minted.role,
+        slotCount: rm.slot_count || slotCount,
+        iceServers: minted.ice_servers ?? [],
+        channelId,
+        callType,
+        mode,
+        joinSource,
+        initialMic,
+        initialCamera,
+        initialParticipants,
+      };
+      const serialized = await serializeMeeting(saved, principal.id);
+      ctx.events.publish('rtc.tytalk.started', serialized);
+      ctx.events.publish('rtc.tytalk.roster', {
+        meetingId: saved.id,
+        participants: initialParticipants,
+      });
+      return { meeting: serialized, session };
+    };
+
+    const joinMeetingCore = async (
+      payload: Record<string, unknown>,
+      principal: Parameters<typeof ctx.security.assertPermission>[0],
+      options?: {
+        joinSource?: 'callee_accept' | 'manual_join';
+        callTypeOverride?: 'audio' | 'video';
+      }
+    ): Promise<{ session: TytalkJoinSession; meeting?: TytalkMeetingRow }> => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const cfg = await getConfigValues();
+      const roomId = String(payload.roomId ?? '').trim();
+      const meetingId = payload.meetingId ? String(payload.meetingId) : '';
+
+      let row: TytalkMeetingRow | undefined;
+      if (meetingId) {
+        const r = await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [
+          meetingId,
+        ]);
+        row = r[0];
+      } else if (roomId) {
+        const r = await ctx.db.query<TytalkMeetingRow>(
+          'SELECT * FROM meetings WHERE tytalk_room_id = $1 ORDER BY created_at DESC LIMIT 1',
+          [roomId]
+        );
+        row = r[0];
+      }
+
+      const targetRoomId = row?.tytalk_room_id || roomId;
+      if (!targetRoomId) throw new Error('缺少 TyTalk roomId');
+      if (row && row.status === 'ended') {
+        // Self-heal any stale interactive card in IM so the ended state is reflected immediately
+        if (row.card_id) {
+          const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+          await messaging
+            ?.updateInteractiveCard({
+              cardId: row.card_id,
+              card: buildMeetingCard(row, '该会议或通话已结束'),
+            })
+            .catch(() => {});
+        }
+        throw new Error('该会议或通话已结束');
+      }
+
+      const baseUrl = row?.base_url || cfg.baseUrl;
+      // Strict host rule: ONLY the meeting creator gets moderator role
+      const isCreator = Boolean(row && row.host_id === principal.id);
+      const uid = buildTytalkUid(principal.username, principal.id);
+
+      const minted = await tytalkApiFetch<TytalkTokenResponse>(
+        baseUrl,
+        `/api/v1/sdk/rooms/${encodeURIComponent(targetRoomId)}/token`,
+        cfg.appId,
+        cfg.appSecret,
+        {
+          uid,
+          role: isCreator ? 'moderator' : 'speaker',
+          ttl_sec: 14400,
+        }
+      );
+
+      const joinSource = options?.joinSource ?? 'manual_join';
+      const effectiveCallType: 'audio' | 'video' =
+        options?.callTypeOverride ?? (row?.call_type === 'audio' ? 'audio' : 'video');
+      // Policy:
+      //  - Answering a direct or group call (`callee_accept`) ALWAYS unmutes mic immediately (and camera for video calls)
+      //  - Manually joining a shared meeting/call from chat card or room ID (`manual_join`) ALWAYS starts muted
+      const initialMic: 'on' | 'off' = joinSource === 'callee_accept' ? 'on' : 'off';
+      const initialCamera: 'on' | 'off' =
+        joinSource === 'callee_accept' && row?.mode === 'call' && effectiveCallType === 'video'
+          ? 'on'
+          : 'off';
+
+      let initialParticipants: ParticipantMediaState[] = [];
+      if (row) {
+        const activeCount = await markParticipantActive(row.id, principal.id);
+        const nowMs = Date.now();
+        const joinerState = upsertParticipantMediaState(row.id, {
+          uid: minted.uid,
+          userId: principal.id,
+          displayName: principal.displayName,
+          role: isCreator ? 'moderator' : 'speaker',
+          speaking: initialMic === 'on',
+          micMuted: initialMic !== 'on',
+          joinedAt: nowMs,
+          updatedAt: nowMs,
+        });
+        initialParticipants = listMeetingMediaStates(row.id);
+        ctx.events.publish('rtc.tytalk.participants', {
+          meetingId: row.id,
+          activeCount,
+        });
+        ctx.events.publish('rtc.tytalk.media_state', {
+          meetingId: row.id,
+          state: joinerState,
+        });
+        ctx.events.publish('rtc.tytalk.roster', {
+          meetingId: row.id,
+          participants: initialParticipants,
+        });
+      }
+
+      const session: TytalkJoinSession = {
+        provider: 'tytalk',
+        meetingId: row?.id ?? targetRoomId,
+        baseUrl,
+        roomId: targetRoomId,
+        roomName: row?.room_name ?? minted.room?.room_name ?? targetRoomId,
+        roomToken: minted.room_token,
+        uid: minted.uid,
+        role: isCreator ? 'moderator' : 'speaker',
+        slotCount: minted.room?.slot_count ?? row?.slot_count ?? cfg.defaultSlotCount,
+        iceServers: minted.ice_servers ?? [],
+        channelId: row?.channel_id,
+        callType: effectiveCallType,
+        mode: row?.mode === 'call' ? 'call' : 'meeting',
+        joinSource,
+        initialMic,
+        initialCamera,
+        initialParticipants,
+      };
+      return { session, meeting: row };
+    };
+
+    ctx.actions.register('start_meeting', async (payload, { principal }) =>
+      startMeetingFn(payload, principal)
+    );
+
+    ctx.actions.register('start_call', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const callType: 'audio' | 'video' = payload.callType === 'audio' ? 'audio' : 'video';
+      const calleeIds = Array.isArray(payload.calleeIds)
+        ? payload.calleeIds.map(String).filter((id) => id && id !== principal.id)
+        : [];
+      const started = await startMeetingFn(
+        {
+          ...payload,
+          callType,
+          mode: 'call',
+          roomName:
+            String(payload.roomName ?? '').trim() ||
+            `${principal.displayName} 发起的${callType === 'audio' ? '语音' : '视频'}通话`,
+        },
+        principal
+      );
+
+      const mtgRows = await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [
+        started.meeting.id,
+      ]);
+      const invites = mtgRows[0]
+        ? await createAndDispatchInvites({
+            meeting: mtgRows[0],
+            inviter: principal,
+            calleeIds,
+            callType,
+          })
+        : [];
+
+      return { ...started, invites };
+    });
+
+    ctx.actions.register('invite_to_call', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      const calleeIds = Array.isArray(payload.calleeIds)
+        ? payload.calleeIds.map(String).filter(Boolean)
+        : [];
+      if (!meetingId || calleeIds.length === 0) {
+        throw new Error('请选择要邀请呼叫的成员');
+      }
+      const rows = await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [
+        meetingId,
+      ]);
+      const mtg = rows[0];
+      if (!mtg || mtg.status !== 'active') {
+        throw new Error('当前通话已结束或不存在，无法继续呼叫成员');
+      }
+      const callType: 'audio' | 'video' = mtg.call_type === 'audio' ? 'audio' : 'video';
+      const invites = await createAndDispatchInvites({
+        meeting: mtg,
+        inviter: principal,
+        calleeIds,
+        callType,
+      });
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.call.invite',
+        resource: mtg.id,
+        decision: 'allow',
+        metadata: { calleeIds: invites.map((i) => i.calleeId) },
+      });
+
+      return { meetingId: mtg.id, invites };
+    });
+
+    ctx.actions.register('respond_call', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const inviteId = String(payload.inviteId ?? '').trim();
+      const meetingId = String(payload.meetingId ?? '').trim();
+      const decision = payload.decision === 'accept' ? 'accept' : 'decline';
+
+      const invRows = inviteId
+        ? await ctx.db.query<CallInviteRow>('SELECT * FROM call_invites WHERE id = $1', [inviteId])
+        : meetingId
+          ? await ctx.db.query<CallInviteRow>(
+              `SELECT * FROM call_invites
+               WHERE meeting_id = $1 AND callee_id = $2
+               ORDER BY created_at DESC LIMIT 1`,
+              [meetingId, principal.id]
+            )
+          : [];
+      const invite = invRows[0];
+      if (!invite) throw new Error('未找到对应的通话呼叫记录');
+      if (invite.callee_id !== principal.id) {
+        const err = new Error('无权响应他人的通话呼叫');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      clearRingTimer(invite.id);
+
+      if (decision === 'decline') {
+        const updatedRows = await ctx.db.query<CallInviteRow>(
+          `UPDATE call_invites SET status = 'declined', responded_at = NOW() WHERE id = $1 RETURNING *`,
+          [invite.id]
+        );
+        const updated = serializeInvite(updatedRows[0]!);
+        ctx.events.publish('rtc.call.declined', updated);
+        const mtgRows = await ctx.db.query<TytalkMeetingRow>(
+          'SELECT * FROM meetings WHERE id = $1',
+          [invite.meeting_id]
+        );
+        const autoEndedMeeting = mtgRows[0]
+          ? await maybeAutoEndCall(mtgRows[0], principal, 'call_declined')
+          : null;
+        return {
+          accepted: false,
+          status: 'declined' as const,
+          invite: updated,
+          autoEnded: Boolean(autoEndedMeeting),
+        };
+      }
+
+      const mtgRows = await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [
+        invite.meeting_id,
+      ]);
+      const mtg = mtgRows[0];
+      if (!mtg || mtg.status !== 'active') {
+        await ctx.db.query(
+          `UPDATE call_invites SET status = 'missed', responded_at = NOW() WHERE id = $1`,
+          [invite.id]
+        );
+        throw new Error('该通话已结束');
+      }
+
+      const updatedRows = await ctx.db.query<CallInviteRow>(
+        `UPDATE call_invites SET status = 'accepted', responded_at = NOW() WHERE id = $1 RETURNING *`,
+        [invite.id]
+      );
+      const updated = serializeInvite(updatedRows[0]!);
+      const { session } = await joinMeetingCore(
+        { meetingId: mtg.id, roomId: mtg.tytalk_room_id },
+        principal,
+        { joinSource: 'callee_accept', callTypeOverride: updated.callType }
+      );
+      ctx.events.publish('rtc.call.answered', updated);
+      return {
+        accepted: true,
+        status: 'accepted' as const,
+        invite: updated,
+        session,
+        callType: updated.callType,
+      };
+    });
+
+    ctx.actions.register('cancel_call_invite', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const inviteId = String(payload.inviteId ?? '').trim();
+      if (!inviteId) throw new Error('缺少 inviteId');
+      clearRingTimer(inviteId);
+      const rows = await ctx.db.query<CallInviteRow>(
+        `UPDATE call_invites SET status = 'cancelled', responded_at = NOW()
+         WHERE id = $1 AND status = 'ringing' RETURNING *`,
+        [inviteId]
+      );
+      if (rows[0]) {
+        const serialized = serializeInvite(rows[0]);
+        ctx.events.publish('rtc.call.cancelled', serialized, [
+          rows[0].callee_id,
+          rows[0].inviter_id,
+        ]);
+        return { ok: true, invite: serialized };
+      }
+      return { ok: true };
+    });
+
+    ctx.actions.register('list_call_invites', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) return { invites: [] };
+      const rows = await ctx.db.query<CallInviteRow>(
+        `SELECT * FROM call_invites WHERE meeting_id = $1 ORDER BY created_at DESC LIMIT 50`,
+        [meetingId]
+      );
+      return { invites: rows.map(serializeInvite) };
+    });
+
+    ctx.actions.register('list_pending_incoming_calls', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const rows = await ctx.db.query<CallInviteRow>(
+        `SELECT ci.*
+         FROM call_invites ci
+         JOIN meetings m ON m.id = ci.meeting_id
+         WHERE ci.callee_id = $1
+           AND ci.status = 'ringing'
+           AND m.status = 'active'
+           AND ci.created_at > NOW() - INTERVAL '60 seconds'
+         ORDER BY ci.created_at DESC LIMIT 5`,
+        [principal.id]
+      );
+      return { invites: rows.map(serializeInvite) };
+    });
+
+    ctx.actions.register('join_meeting', async (payload, { principal }) => {
+      const { session } = await joinMeetingCore(payload, principal, {
+        joinSource: 'manual_join',
+      });
+      return { session };
+    });
+
+    ctx.actions.register('update_media_state', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      const uid = String(payload.uid ?? '').trim();
+      if (!meetingId || !uid) return { ok: false };
+      const speaking = Boolean(payload.speaking);
+      const micMuted = payload.micMuted === undefined ? !speaking : Boolean(payload.micMuted);
+      const existingPrev = participantMediaStates.get(meetingId)?.get(uid);
+      const state = upsertParticipantMediaState(meetingId, {
+        uid,
+        userId: principal.id,
+        displayName: principal.displayName,
+        role: existingPrev?.role ?? 'speaker',
+        speaking,
+        micMuted: !speaking || micMuted,
+        network: existingPrev?.network,
+        joinedAt: existingPrev?.joinedAt ?? Date.now(),
+        updatedAt: Date.now(),
+      });
+      const mediaStates = listMeetingMediaStates(meetingId);
+      ctx.events.publish('rtc.tytalk.media_state', { meetingId, state });
+      ctx.events.publish('rtc.tytalk.roster', { meetingId, participants: mediaStates });
+      return { ok: true, state, mediaStates };
+    });
+
+    ctx.actions.register('update_network_quality', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      const uid = String(payload.uid ?? '').trim();
+      if (!meetingId || !uid) return { ok: false };
+      const rawLevel = String(payload.level ?? 'good');
+      const level: ParticipantNetworkQuality['level'] =
+        rawLevel === 'excellent' || rawLevel === 'good' || rawLevel === 'fair' || rawLevel === 'poor'
+          ? rawLevel
+          : 'good';
+      const rttMs =
+        typeof payload.rttMs === 'number' && Number.isFinite(payload.rttMs)
+          ? Math.max(0, Math.round(payload.rttMs))
+          : null;
+      const lossPct =
+        typeof payload.lossPct === 'number' && Number.isFinite(payload.lossPct)
+          ? Math.max(0, Math.min(100, Math.round(payload.lossPct * 10) / 10))
+          : 0;
+      const upKbps =
+        typeof payload.upKbps === 'number' && Number.isFinite(payload.upKbps)
+          ? Math.max(0, Math.round(payload.upKbps))
+          : undefined;
+      const downKbps =
+        typeof payload.downKbps === 'number' && Number.isFinite(payload.downKbps)
+          ? Math.max(0, Math.round(payload.downKbps))
+          : undefined;
+
+      const network: ParticipantNetworkQuality = {
+        level,
+        rttMs,
+        lossPct,
+        upKbps,
+        downKbps,
+        updatedAt: Date.now(),
+      };
+      const existingPrev = participantMediaStates.get(meetingId)?.get(uid);
+      const state = upsertParticipantMediaState(meetingId, {
+        uid,
+        userId: principal.id,
+        displayName: principal.displayName,
+        role: existingPrev?.role ?? 'speaker',
+        speaking: existingPrev?.speaking ?? false,
+        micMuted: existingPrev?.micMuted ?? true,
+        network,
+        joinedAt: existingPrev?.joinedAt ?? Date.now(),
+        updatedAt: Date.now(),
+      });
+      // Ephemeral broadcast (excluded from DB event journal) so peers immediately see each other's signal bars
+      ctx.events.publish('rtc.tytalk.network', {
+        meetingId,
+        uid,
+        userId: principal.id,
+        displayName: principal.displayName,
+        network,
+      });
+      return { ok: true, state };
+    });
+
+    ctx.actions.register('meeting_heartbeat', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) return { activeCount: 0, ended: false, mediaStates: [] };
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1',
+        [meetingId]
+      );
+      const existing = rows[0];
+      if (!existing || existing.status === 'ended') {
+        await clearParticipants(meetingId);
+        return {
+          activeCount: 0,
+          ended: true,
+          endReason: endedReasons.get(meetingId) ?? 'ended',
+          mediaStates: [],
+        };
+      }
+      const count = await markParticipantActive(meetingId, principal.id);
+      // Keep participant's roster/media state fresh alongside heartbeat (and auto-seed older clients!)
+      const existingMap = participantMediaStates.get(meetingId);
+      let foundSelfInRoster = false;
+      if (existingMap) {
+        for (const st of existingMap.values()) {
+          if (st.userId === principal.id) {
+            st.updatedAt = Date.now();
+            foundSelfInRoster = true;
+          }
+        }
+      }
+      if (!foundSelfInRoster) {
+        const fallbackUid =
+          typeof payload.uid === 'string' && payload.uid.trim()
+            ? payload.uid.trim()
+            : buildTytalkUid(principal.username, principal.id);
+        const nowMs = Date.now();
+        upsertParticipantMediaState(meetingId, {
+          uid: fallbackUid,
+          userId: principal.id,
+          displayName: principal.displayName,
+          role: existing.host_id === principal.id ? 'moderator' : 'speaker',
+          speaking: false,
+          micMuted: true,
+          joinedAt: nowMs,
+          updatedAt: nowMs,
+        });
+        ctx.events.publish('rtc.tytalk.roster', {
+          meetingId,
+          participants: listMeetingMediaStates(meetingId),
+        });
+      }
+      if (count <= 1) {
+        const invites = await ctx.db.query<Pick<CallInviteRow, 'callee_id' | 'status'>>(
+          'SELECT callee_id, status FROM call_invites WHERE meeting_id = $1',
+          [meetingId]
+        );
+        const hadPeer = everHadPeer.has(meetingId) || invites.some((i) => i.status === 'accepted');
+        const hasRinging = invites.some((i) => i.status === 'ringing');
+        if (hadPeer && !hasRinging && isDirectOneOnOneSession(existing, invites)) {
+          await finalizeMeeting(existing, { actor: principal, reason: 'peer_left' });
+          return {
+            activeCount: 0,
+            ended: true,
+            endReason: 'peer_left',
+            mediaStates: [],
+          };
+        }
+      }
+      return {
+        activeCount: count,
+        ended: false,
+        mediaStates: listMeetingMediaStates(meetingId),
+      };
+    });
+
+    ctx.actions.register('leave_meeting', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = payload.meetingId ? String(payload.meetingId).trim() : '';
+      const roomId = payload.roomId ? String(payload.roomId).trim() : '';
+
+      const rows = meetingId
+        ? await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [meetingId])
+        : roomId
+          ? await ctx.db.query<TytalkMeetingRow>(
+              'SELECT * FROM meetings WHERE tytalk_room_id = $1 ORDER BY created_at DESC LIMIT 1',
+              [roomId]
+            )
+          : [];
+      const existing = rows[0];
+      if (!existing || existing.status === 'ended') {
+        return { left: true, remainingCount: 0, autoEnded: false };
+      }
+
+      const remaining = await removeParticipant(existing.id, principal.id);
+
+      // Auto-end meeting as soon as the last participant leaves, OR immediately when the peer leaves ANY 1-on-1 DM / direct call!
+      if (remaining === 0) {
+        const ended = await finalizeMeeting(existing, { actor: principal, reason: 'all_left' });
+        return {
+          left: true,
+          remainingCount: 0,
+          autoEnded: true,
+          endReason: 'all_left' as const,
+          meeting: ended,
+        };
+      }
+      const endedCall = await maybeAutoEndCall(existing, principal, 'peer_left');
+      if (endedCall) {
+        return {
+          left: true,
+          remainingCount: 0,
+          autoEnded: true,
+          endReason: 'peer_left' as const,
+          meeting: endedCall,
+        };
+      }
+
+      ctx.events.publish('rtc.tytalk.participants', {
+        meetingId: existing.id,
+        activeCount: remaining,
+      });
+      ctx.events.publish('rtc.tytalk.roster', {
+        meetingId: existing.id,
+        participants: listMeetingMediaStates(existing.id),
+      });
+      return { left: true, remainingCount: remaining, autoEnded: false };
+    });
+
+    ctx.actions.register('end_meeting', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const roomId = String(payload.roomId ?? '').trim();
+      const meetingId = payload.meetingId ? String(payload.meetingId) : '';
+
+      const rows = meetingId
+        ? await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [meetingId])
+        : await ctx.db.query<TytalkMeetingRow>(
+            'SELECT * FROM meetings WHERE tytalk_room_id = $1 ORDER BY created_at DESC LIMIT 1',
+            [roomId]
+          );
+      const existing = rows[0];
+      if (!existing) throw new Error('未找到目标会议');
+
+      // Enforce strict creator-only end rule
+      if (existing.host_id !== principal.id) {
+        await ctx.security.audit({
+          principal,
+          action: 'rtc.tytalk.meeting.end',
+          resource: existing.id,
+          decision: 'deny',
+          reason: `Only meeting creator (${existing.host_id}) can manually end this meeting`,
+        });
+        const err = new Error(
+          `仅会议创建者（${existing.host_name}）可以手动结束会议，其他人请点击「离开会议」；所有人离开后会议将自动结束。`
+        );
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const updated = await finalizeMeeting(existing, { actor: principal, reason: 'creator_ended' });
+      return { meeting: updated };
+    });
+
+    ctx.actions.register('list_meetings', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 30',
+        [principal.workspaceId]
+      );
+      const meetings = await Promise.all(rows.map((r) => serializeMeeting(r, principal.id)));
+      return { meetings };
+    });
+
+    // -----------------------------------------------------------------------
+    // In-Meeting File Sharing (Mode A: File Drawer) & Stage Presentation (Mode B)
+    // -----------------------------------------------------------------------
+    const loadWorkspaceMeeting = async (meetingId: string, workspaceId: string) => {
+      const cleanId = meetingId.trim();
+      if (!cleanId) throw new Error('缺少 meetingId');
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2',
+        [cleanId, workspaceId]
+      );
+      const meeting = rows[0];
+      if (!meeting) throw new Error('未找到目标会议');
+      return meeting;
+    };
+
+    const isMeetingFileManager = (
+      principal: Parameters<typeof ctx.security.assertPermission>[0],
+      meeting: TytalkMeetingRow,
+      ownerId: string
+    ) =>
+      ownerId === principal.id ||
+      meeting.host_id === principal.id ||
+      principal.roles.includes('admin') ||
+      principal.permissions.includes('*');
+
+    ctx.actions.register('list_meeting_files', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      const rows = await ctx.db.query<MeetingSharedFileRow>(
+        `SELECT * FROM meeting_shared_files
+         WHERE meeting_id = $1 AND workspace_id = $2
+         ORDER BY created_at DESC LIMIT 100`,
+        [meeting.id, principal.workspaceId]
+      );
+      const activeStage =
+        meeting.status === 'active' ? (activeStageByMeeting.get(meeting.id) ?? null) : null;
+      return {
+        files: rows.map(serializeSharedFile),
+        activeStage,
+      };
+    });
+
+    ctx.actions.register('share_meeting_file', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      if (meeting.status !== 'active') {
+        throw new Error('当前会议已结束，无法继续共享文件');
+      }
+
+      const sourceKind: MeetingFileSourceKind = payload.sourceKind === 'doc' ? 'doc' : 'upload';
+      const title = String(payload.title ?? '').trim().slice(0, 180);
+      if (!title) throw new Error('文件名或文档标题不能为空');
+
+      const storageFileId = payload.storageFileId ? String(payload.storageFileId).trim() : null;
+      const docId = payload.docId ? String(payload.docId).trim() : null;
+      const docType = payload.docType ? String(payload.docType).trim() : null;
+      const mimeType = payload.mimeType ? String(payload.mimeType).trim().slice(0, 140) : null;
+      const sizeBytes = Math.max(0, Math.round(Number(payload.sizeBytes ?? 0) || 0));
+      const syncToChat = Boolean(payload.syncToChat);
+      const presentImmediately = Boolean(payload.presentImmediately);
+
+      if (sourceKind === 'upload' && !storageFileId) {
+        throw new Error('本地上传文件缺少 storageFileId');
+      }
+      if (sourceKind === 'doc' && !docId) {
+        throw new Error('知识库文档共享缺少 docId');
+      }
+
+      const fileKind = inferMeetingFileKind({ sourceKind, docType, mimeType, title });
+      const fileId = `mfile_${randomUUID().slice(0, 10)}`;
+
+      let syncedToChat = false;
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (syncToChat && meeting.channel_id && messaging) {
+        const canSend = ctx.security.checkPermission(principal, 'im.message.send');
+        if (canSend.allowed) {
+          const shareCard: InteractiveCard = {
+            schemaVersion: 'a2ui/v1',
+            cardId: `card_${fileId}`,
+            sourcePluginId: 'official.rtc-tytalk',
+            header: {
+              title: `会议共享文件 · ${title}`,
+              subtitle: `来自会议「${meeting.room_name}」`,
+              badge: meetingFileKindLabel(fileKind),
+              tone: 'info',
+            },
+            blocks: [
+              {
+                type: 'fields',
+                items: [
+                  { label: '文件名称', value: title },
+                  { label: '类型 / 大小', value: `${meetingFileKindLabel(fileKind)} · ${formatMeetingFileSize(sizeBytes)}` },
+                  { label: '共享人', value: principal.displayName },
+                  { label: '来源', value: sourceKind === 'doc' ? 'NebulaLoom 知识库文档' : '会中上传文件' },
+                ],
+              },
+              {
+                type: 'status',
+                label: presentImmediately
+                  ? '已在会议主舞台投屏演示，参会人可实时跟看'
+                  : '已同步沉淀到本群，进入会议「文件」抽屉可随时预览或投屏演示',
+                tone: 'success',
+              },
+            ],
+          };
+          await messaging
+            .sendInteractiveCard({
+              channelId: meeting.channel_id,
+              senderId: principal.id,
+              card: shareCard,
+            })
+            .then(() => {
+              syncedToChat = true;
+            })
+            .catch(() => {});
+        }
+      }
+
+      const rows = await ctx.db.query<MeetingSharedFileRow>(
+        `INSERT INTO meeting_shared_files
+         (id, workspace_id, meeting_id, source_kind, file_kind, title, storage_file_id, doc_id, mime_type, size_bytes, shared_by_id, shared_by_name, synced_to_chat)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING *`,
+        [
+          fileId,
+          principal.workspaceId,
+          meeting.id,
+          sourceKind,
+          fileKind,
+          title,
+          storageFileId,
+          docId,
+          mimeType,
+          sizeBytes,
+          principal.id,
+          principal.displayName,
+          syncedToChat,
+        ]
+      );
+      const file = serializeSharedFile(rows[0]!);
+
+      ctx.events.publish('rtc.meeting.file_shared', {
+        meetingId: meeting.id,
+        file,
+      });
+
+      let activeStage: MeetingStagePresentation | null = activeStageByMeeting.get(meeting.id) ?? null;
+      if (presentImmediately) {
+        const now = Date.now();
+        activeStage = {
+          meetingId: meeting.id,
+          fileId: file.id,
+          sourceKind: file.sourceKind,
+          fileKind: file.fileKind,
+          title: file.title,
+          storageFileId: file.storageFileId,
+          docId: file.docId,
+          mimeType: file.mimeType,
+          presenterId: principal.id,
+          presenterName: principal.displayName,
+          page: 1,
+          scrollPct: 0,
+          sheetIndex: 0,
+          zoom: 1,
+          startedAt: now,
+          updatedAt: now,
+        };
+        activeStageByMeeting.set(meeting.id, activeStage);
+        ctx.events.publish('rtc.meeting.stage_doc_changed', {
+          meetingId: meeting.id,
+          stage: activeStage,
+        });
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.file.share',
+        resource: file.id,
+        decision: 'allow',
+        metadata: {
+          meetingId: meeting.id,
+          sourceKind,
+          fileKind,
+          title,
+          syncedToChat,
+          presentImmediately,
+        },
+      });
+
+      return { file, activeStage };
+    });
+
+    ctx.actions.register('remove_meeting_file', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      const fileId = String(payload.fileId ?? '').trim();
+      if (!fileId) throw new Error('缺少 fileId');
+
+      const existingRows = await ctx.db.query<MeetingSharedFileRow>(
+        `SELECT * FROM meeting_shared_files
+         WHERE id = $1 AND meeting_id = $2 AND workspace_id = $3`,
+        [fileId, meeting.id, principal.workspaceId]
+      );
+      const fileRow = existingRows[0];
+      if (!fileRow) throw new Error('未找到指定的会议文件');
+
+      if (!isMeetingFileManager(principal, meeting, fileRow.shared_by_id)) {
+        const err = new Error('仅文件上传者、会议主持人或管理员可以移除此文件');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      await ctx.db.query(
+        'DELETE FROM meeting_shared_files WHERE id = $1 AND meeting_id = $2',
+        [fileId, meeting.id]
+      );
+
+      ctx.events.publish('rtc.meeting.file_removed', {
+        meetingId: meeting.id,
+        fileId,
+      });
+
+      let stageCleared = false;
+      const currentStage = activeStageByMeeting.get(meeting.id);
+      if (currentStage && currentStage.fileId === fileId) {
+        activeStageByMeeting.delete(meeting.id);
+        stageCleared = true;
+        ctx.events.publish('rtc.meeting.stage_doc_changed', {
+          meetingId: meeting.id,
+          stage: null,
+        });
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.file.remove',
+        resource: fileId,
+        decision: 'allow',
+        metadata: { meetingId: meeting.id, title: fileRow.title, stageCleared },
+      });
+
+      return { removed: true, fileId, stageCleared };
+    });
+
+    ctx.actions.register('start_stage_presentation', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      if (meeting.status !== 'active') {
+        throw new Error('当前会议已结束，无法投屏演示文件');
+      }
+      const fileId = String(payload.fileId ?? '').trim();
+      if (!fileId) throw new Error('缺少 fileId');
+
+      const rows = await ctx.db.query<MeetingSharedFileRow>(
+        `SELECT * FROM meeting_shared_files
+         WHERE id = $1 AND meeting_id = $2 AND workspace_id = $3`,
+        [fileId, meeting.id, principal.workspaceId]
+      );
+      const fileRow = rows[0];
+      if (!fileRow) throw new Error('未找到可演示的会议文件');
+      const file = serializeSharedFile(fileRow);
+
+      const page = Math.max(1, Math.round(Number(payload.page ?? 1) || 1));
+      const sheetIndex = Math.max(0, Math.round(Number(payload.sheetIndex ?? 0) || 0));
+      const rawZoom = Number(payload.zoom ?? 1);
+      const zoom = Number.isFinite(rawZoom) ? Math.min(2.5, Math.max(0.5, rawZoom)) : 1;
+      const now = Date.now();
+
+      const stage: MeetingStagePresentation = {
+        meetingId: meeting.id,
+        fileId: file.id,
+        sourceKind: file.sourceKind,
+        fileKind: file.fileKind,
+        title: file.title,
+        storageFileId: file.storageFileId,
+        docId: file.docId,
+        mimeType: file.mimeType,
+        presenterId: principal.id,
+        presenterName: principal.displayName,
+        page,
+        scrollPct: 0,
+        sheetIndex,
+        zoom,
+        startedAt: now,
+        updatedAt: now,
+      };
+
+      activeStageByMeeting.set(meeting.id, stage);
+      ctx.events.publish('rtc.meeting.stage_doc_changed', {
+        meetingId: meeting.id,
+        stage,
+      });
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.stage.start',
+        resource: file.id,
+        decision: 'allow',
+        metadata: { meetingId: meeting.id, title: file.title, fileKind: file.fileKind },
+      });
+
+      return { stage };
+    });
+
+    ctx.actions.register('sync_stage_presentation', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      const stage = activeStageByMeeting.get(meeting.id);
+      if (!stage) {
+        return { ok: false, stage: null };
+      }
+      if (payload.fileId && String(payload.fileId).trim() !== stage.fileId) {
+        return { ok: false, stage };
+      }
+      if (!isMeetingFileManager(principal, meeting, stage.presenterId)) {
+        const err = new Error('仅当前主讲人或会议主持人可以同步演示进度');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      if (payload.page !== undefined) {
+        const nextPage = Math.round(Number(payload.page));
+        if (Number.isFinite(nextPage) && nextPage >= 1) stage.page = nextPage;
+      }
+      if (payload.scrollPct !== undefined) {
+        const nextScroll = Number(payload.scrollPct);
+        if (Number.isFinite(nextScroll)) {
+          stage.scrollPct = Math.min(1, Math.max(0, Number(nextScroll.toFixed(4))));
+        }
+      }
+      if (payload.sheetIndex !== undefined) {
+        const nextSheet = Math.round(Number(payload.sheetIndex));
+        if (Number.isFinite(nextSheet) && nextSheet >= 0) stage.sheetIndex = nextSheet;
+      }
+      if (payload.zoom !== undefined) {
+        const nextZoom = Number(payload.zoom);
+        if (Number.isFinite(nextZoom)) {
+          stage.zoom = Math.min(2.5, Math.max(0.5, Number(nextZoom.toFixed(2))));
+        }
+      }
+      stage.updatedAt = Date.now();
+
+      ctx.events.publish('rtc.meeting.stage_doc_sync', {
+        meetingId: meeting.id,
+        fileId: stage.fileId,
+        presenterId: stage.presenterId,
+        page: stage.page,
+        scrollPct: stage.scrollPct,
+        sheetIndex: stage.sheetIndex,
+        zoom: stage.zoom,
+        updatedAt: stage.updatedAt,
+      });
+
+      return { ok: true, stage };
+    });
+
+    ctx.actions.register('stop_stage_presentation', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meeting = await loadWorkspaceMeeting(
+        String(payload.meetingId ?? ''),
+        principal.workspaceId
+      );
+      const current = activeStageByMeeting.get(meeting.id);
+      if (!current) {
+        return { stopped: true, stage: null };
+      }
+      if (!isMeetingFileManager(principal, meeting, current.presenterId)) {
+        const err = new Error('仅当前主讲人、会议主持人或管理员可以停止文档投屏');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      activeStageByMeeting.delete(meeting.id);
+      ctx.events.publish('rtc.meeting.stage_doc_changed', {
+        meetingId: meeting.id,
+        stage: null,
+      });
+
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.stage.stop',
+        resource: current.fileId,
+        decision: 'allow',
+        metadata: { meetingId: meeting.id, title: current.title },
+      });
+
+      return { stopped: true, stage: null };
+    });
+
+    // Register standard cap:rtc/v1 capability
+    ctx.capabilities.register('cap:rtc/v1', {
+      provider: 'tytalk',
+      startMeeting: async (input: {
+        channelId?: string;
+        hostId: string;
+        hostName: string;
+        workspaceId?: string;
+      }) => {
+        const fakePrincipal = {
+          id: input.hostId,
+          workspaceId: input.workspaceId || 'ws_default',
+          type: 'user' as const,
+          username: input.hostId,
+          displayName: input.hostName,
+          roles: ['member'],
+          permissions: ['rtc.meeting.start', 'im.message.send'],
+        };
+        return startMeetingFn({ channelId: input.channelId }, fakePrincipal);
+      },
+    });
+
+    // AI Tool registration
+    ctx.tools.register('start_tytalk_meeting', async (args, { principal }) =>
+      startMeetingFn(args, principal)
+    );
+
+    ctx.events.subscribe('kernel.shutdown', () => {
+      disposed = true;
+      if (sweepTimer) clearInterval(sweepTimer);
+      for (const t of ringTimers.values()) clearTimeout(t);
+      ringTimers.clear();
+      activeStageByMeeting.clear();
+    });
+  },
+
+  async teardown() {
+    // Cleanup handled via disposers/unref timer
+  },
+
+  async exportData(ctx) {
+    const meetings = await ctx.db.query('SELECT * FROM meetings ORDER BY created_at ASC');
+    const sharedFiles = await ctx.db.query(
+      'SELECT * FROM meeting_shared_files ORDER BY created_at ASC'
+    );
+    return { meetings, sharedFiles };
+  },
+});

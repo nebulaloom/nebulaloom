@@ -1,0 +1,335 @@
+import vm from 'node:vm';
+import { PluginManifestSchema, type Principal } from '@nebulaloom/protocol';
+import { definePlugin, type NebulaLoomPlugin, type PluginContext } from '@nebulaloom/sdk';
+import { scanPluginSource } from '@nebulaloom/security';
+
+export interface SandboxDryRunReport {
+  ok: boolean;
+  setupOk: boolean;
+  renderPageOk: boolean;
+  registeredActions: string[];
+  registeredTools: string[];
+  tablesCreated: string[];
+  renderPagePreview?: Record<string, unknown>;
+  warnings: string[];
+  errors: string[];
+}
+
+/**
+ * Evaluates a dynamic (AI-generated or marketplace JS) plugin module inside
+ * a restricted VM sandbox that has ZERO access to process, require, fs,
+ * child_process, or raw fetch. Only `definePlugin` and standard JS built-ins exist.
+ */
+export function loadSandboxedPluginModule(sourceCode: string, filename = 'sandbox-plugin.js'): NebulaLoomPlugin {
+  let exportedPlugin: NebulaLoomPlugin | null = null;
+
+  const sandboxGlobals = Object.create(null) as Record<string, unknown>;
+  sandboxGlobals.definePlugin = (opts: Parameters<typeof definePlugin>[0]) => {
+    const plugin = definePlugin(opts);
+    exportedPlugin = plugin;
+    return plugin;
+  };
+  sandboxGlobals.exports = {};
+  sandboxGlobals.module = { exports: sandboxGlobals.exports };
+  sandboxGlobals.JSON = JSON;
+  sandboxGlobals.Math = Math;
+  sandboxGlobals.Date = Date;
+  sandboxGlobals.Array = Array;
+  sandboxGlobals.Object = Object;
+  sandboxGlobals.Number = Number;
+  sandboxGlobals.String = String;
+  sandboxGlobals.Boolean = Boolean;
+  sandboxGlobals.Map = Map;
+  sandboxGlobals.Set = Set;
+  sandboxGlobals.Promise = Promise;
+  sandboxGlobals.Error = Error;
+  sandboxGlobals.TypeError = TypeError;
+  sandboxGlobals.RangeError = RangeError;
+  sandboxGlobals.RegExp = RegExp;
+  sandboxGlobals.URL = URL;
+  sandboxGlobals.URLSearchParams = URLSearchParams;
+  sandboxGlobals.Intl = Intl;
+  sandboxGlobals.parseInt = parseInt;
+  sandboxGlobals.parseFloat = parseFloat;
+  sandboxGlobals.isNaN = isNaN;
+  sandboxGlobals.isFinite = isFinite;
+  sandboxGlobals.encodeURIComponent = encodeURIComponent;
+  sandboxGlobals.decodeURIComponent = decodeURIComponent;
+  sandboxGlobals.crypto = {
+    randomUUID: () => crypto.randomUUID(),
+  };
+
+  const context = vm.createContext(sandboxGlobals, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const script = new vm.Script(sourceCode, { filename });
+  script.runInContext(context, { timeout: 1500 });
+
+  const modExports = (sandboxGlobals.module as { exports?: unknown }).exports as
+    | NebulaLoomPlugin
+    | { default?: NebulaLoomPlugin }
+    | undefined;
+
+  const candidate =
+    exportedPlugin ??
+    (modExports && 'manifest' in modExports ? modExports : modExports?.default);
+
+  if (!candidate || typeof candidate.setup !== 'function' || !candidate.manifest) {
+    throw new Error('Sandboxed plugin did not export a valid NebulaLoomPlugin via definePlugin()');
+  }
+
+  // Re-validate manifest and run static security scan before returning
+  const manifest = PluginManifestSchema.parse(candidate.manifest);
+  const scan = scanPluginSource(manifest, sourceCode);
+  if (!scan.passed) {
+    const criticals = scan.findings
+      .filter((f) => f.severity === 'critical')
+      .map((f) => `${f.ruleId}: ${f.message}`)
+      .join('; ');
+    const err = new Error(`[Security Scanner Blocked] ${criticals}`);
+    err.name = 'PluginSecurityScanError';
+    throw err;
+  }
+
+  return {
+    manifest,
+    setup: candidate.setup,
+    teardown: candidate.teardown,
+    exportData: candidate.exportData,
+  };
+}
+
+/**
+ * Executes a real in-memory runtime smoke test of a compiled sandboxed plugin:
+ * 1. Runs `setup(ctx)` against an isolated ephemeral mock context (capturing tables, actions, tools).
+ * 2. Verifies manifest ↔ runtime consistency (declared AI tools, `/custom/<id>` nav route).
+ * 3. Invokes `render_page` (if registered) and validates its `a2ui/page-v1` document contract.
+ */
+export async function dryRunSandboxedPlugin(
+  plugin: NebulaLoomPlugin
+): Promise<SandboxDryRunReport> {
+  const registeredActions = new Map<
+    string,
+    (payload: Record<string, unknown>, meta: { principal: Principal }) => Promise<unknown> | unknown
+  >();
+  const registeredTools: string[] = [];
+  const tablesCreated: string[] = [];
+  const warnings: string[] = [];
+  const errors: string[] = [];
+
+  const mockPrincipal: Principal = {
+    id: 'usr_dryrun_admin',
+    workspaceId: 'ws_dryrun',
+    type: 'user',
+    username: 'studio_verifier',
+    displayName: 'Studio Dry-Run Admin',
+    roles: ['owner', 'admin'],
+    permissions: ['*'],
+  };
+
+  const captureTables = (sql: string) => {
+    const matches = sql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)/gi);
+    for (const m of matches) {
+      if (m[1] && !tablesCreated.includes(m[1])) {
+        tablesCreated.push(m[1]);
+      }
+    }
+  };
+
+  const mockCtx: PluginContext = {
+    pluginId: plugin.manifest.id,
+    manifest: plugin.manifest,
+    db: {
+      schemaName: `dryrun_${plugin.manifest.id.replace(/[^a-z0-9]/gi, '_')}`,
+      exec: async (sql: string) => {
+        if (typeof sql !== 'string' || !sql.trim()) {
+          throw new Error('ctx.db.exec requires a non-empty SQL string');
+        }
+        captureTables(sql);
+      },
+      query: async <T extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string
+      ): Promise<T[]> => {
+        if (typeof sql !== 'string' || !sql.trim()) {
+          throw new Error('ctx.db.query requires a non-empty SQL string');
+        }
+        captureTables(sql);
+        return [] as T[];
+      },
+    },
+    events: {
+      publish: () => {},
+      subscribe: () => () => {},
+    },
+    hooks: {
+      on: () => () => {},
+      emit: async <T = Record<string, unknown>>(_hookName: string, payload: T) => payload,
+    },
+    entities: {
+      setExtension: async () => {},
+      getExtensions: async () => ({}),
+    },
+    actions: {
+      register: (actionName, handler) => {
+        if (!actionName || typeof handler !== 'function') {
+          throw new Error(`Invalid ctx.actions.register("${actionName}")`);
+        }
+        registeredActions.set(
+          actionName,
+          handler as (payload: Record<string, unknown>, meta: { principal: Principal }) => Promise<unknown> | unknown
+        );
+      },
+      invoke: async <T = unknown>(
+        targetPluginId: string,
+        actionName: string,
+        payload: Record<string, unknown>,
+        principal: Principal
+      ): Promise<T> => {
+        if (targetPluginId === plugin.manifest.id) {
+          const fn = registeredActions.get(actionName);
+          if (fn) {
+            return (await fn(payload ?? {}, { principal })) as T;
+          }
+        }
+        return {} as T;
+      },
+    },
+    tools: {
+      register: (toolName, handler) => {
+        if (!toolName || typeof handler !== 'function') {
+          throw new Error(`Invalid ctx.tools.register("${toolName}")`);
+        }
+        registeredTools.push(toolName);
+      },
+    },
+    capabilities: {
+      register: () => {},
+      get: () => null,
+      require: <T>(cap: string): T => {
+        throw new Error(`Capability "${cap}" is unavailable during dry-run verification`);
+      },
+      list: () => [],
+    },
+    security: {
+      checkPermission: () => ({ allowed: true, reason: 'dry-run' }),
+      assertPermission: () => {},
+      listDeclaredPermissions: () => [],
+      audit: async () => {},
+    },
+    identity: {
+      getIdentityProvider: () => ({
+        mode: 'local-single-user',
+        resolveSession: async () => mockPrincipal,
+      }),
+      getDirectoryProvider: () => ({
+        listUsers: async () => [],
+        getUserById: async () => null,
+        listDepartments: async () => [],
+        listRoles: async () => [],
+        resolvePermissionsForRoles: async () => ['*'],
+      }),
+    },
+    search: {
+      registerProvider: () => () => {},
+      indexDocument: () => {},
+      removeDocument: () => {},
+    },
+    secrets: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+      listKeys: async () => [],
+    },
+    network: {
+      fetch: async () => {
+        throw new Error('Outbound network fetch is stubbed during dry-run verification');
+      },
+    },
+    ephemeral: {
+      hset: async () => {},
+      hdel: async () => {},
+      hgetall: async () => ({}),
+      del: async () => {},
+    },
+    logger: {
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    },
+  };
+
+  let setupOk = false;
+  try {
+    await Promise.race([
+      Promise.resolve(plugin.setup(mockCtx)),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('setup(ctx) exceeded 3000ms dry-run timeout')), 3000)
+      ),
+    ]);
+    setupOk = true;
+  } catch (err) {
+    errors.push(`setup(ctx) runtime failure: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // Check navItems route contract
+  const expectedRoute = `/custom/${plugin.manifest.id}`;
+  if (plugin.manifest.ui.navItems.length === 0) {
+    warnings.push(`manifest.ui.navItems is empty; add route "${expectedRoute}" so users can open the plugin in the sidebar`);
+  } else if (!plugin.manifest.ui.navItems.some((n) => n.route === expectedRoute)) {
+    warnings.push(`manifest.ui.navItems route should be "${expectedRoute}" to render inside NebulaLoom CustomPluginView`);
+  }
+
+  // Check declared AI tools vs registered ctx.tools
+  for (const declaredTool of plugin.manifest.ai.tools) {
+    if (!registeredTools.includes(declaredTool.name)) {
+      errors.push(
+        `Manifest declares AI tool "${declaredTool.name}", but setup(ctx) never called ctx.tools.register('${declaredTool.name}', ...)`
+      );
+    }
+  }
+
+  // Dry-run render_page if present
+  let renderPageOk = false;
+  let renderPagePreview: Record<string, unknown> | undefined;
+  const renderPageFn = registeredActions.get('render_page');
+  if (!renderPageFn) {
+    warnings.push(
+      'Plugin did not register action "render_page" (a2ui/page-v1); it will fall back to basic legacy record view'
+    );
+  } else if (setupOk) {
+    try {
+      const page = (await Promise.race([
+        Promise.resolve(renderPageFn({ tab: 'all', search: '' }, { principal: mockPrincipal })),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('render_page exceeded 2000ms dry-run timeout')), 2000)
+        ),
+      ])) as Record<string, unknown> | null;
+
+      if (!page || typeof page !== 'object') {
+        errors.push('render_page must return an object matching a2ui/page-v1 schema');
+      } else if (page.schemaVersion !== 'a2ui/page-v1') {
+        errors.push(`render_page returned schemaVersion="${String(page.schemaVersion)}", expected "a2ui/page-v1"`);
+      } else if (!Array.isArray(page.items)) {
+        errors.push('render_page must return an `items` array');
+      } else {
+        renderPageOk = true;
+        renderPagePreview = page;
+      }
+    } catch (err) {
+      errors.push(`render_page runtime failure: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return {
+    ok: setupOk && errors.length === 0,
+    setupOk,
+    renderPageOk,
+    registeredActions: [...registeredActions.keys()],
+    registeredTools,
+    tablesCreated,
+    renderPagePreview,
+    warnings,
+    errors,
+  };
+}

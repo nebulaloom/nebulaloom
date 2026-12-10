@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024" fill="none">
+  <defs>
+    <linearGradient id="olm-a" x1="100" y1="100" x2="412" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="olm-b" x1="412" y1="100" x2="100" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <clipPath id="olm-tb">
+      <rect x="176" y="70" width="160" height="145"/>
+      <rect x="176" y="297" width="160" height="145"/>
+    </clipPath>
+    <clipPath id="olm-lr">
+      <rect x="70" y="176" width="145" height="160"/>
+      <rect x="297" y="176" width="145" height="160"/>
+    </clipPath>
+  </defs>
+
+  <g transform="translate(256 256) rotate(-45)">
+    <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="url(#olm-b)" stroke-width="38"/>
+  </g>
+  <g transform="translate(256 256) rotate(45)">
+    <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="url(#olm-a)" stroke-width="38"/>
+  </g>
+  <g clip-path="url(#olm-tb)">
+    <g transform="translate(256 256) rotate(45)">
+      <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="#0F172A" stroke-opacity="0.22" stroke-width="56"/>
+      <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="url(#olm-a)" stroke-width="38"/>
+    </g>
+  </g>
+  <g clip-path="url(#olm-lr)">
+    <g transform="translate(256 256) rotate(-45)">
+      <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="#0F172A" stroke-opacity="0.22" stroke-width="56"/>
+      <rect x="-152" y="-68" width="304" height="136" rx="46" stroke="url(#olm-b)" stroke-width="38"/>
+    </g>
+  </g>
+  <circle cx="256" cy="256" r="16" fill="#38BDF8"/>
+</svg>

@@ -1,0 +1,545 @@
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Hash,
+  LogIn,
+  Play,
+  Radio,
+  Settings2,
+  ShieldCheck,
+  Square,
+  Video,
+  X,
+} from 'lucide-react';
+import { invokePluginAction } from '../api';
+import { MediaDiagnosticsPanel } from '../components/MediaDiagnosticsPanel';
+import type { TytalkJoinSession } from '../components/TytalkRoomPanel';
+import { useI18n } from '../i18n';
+
+interface TytalkConfigState {
+  baseUrl: string;
+  appId: string;
+  hasAppSecret: boolean;
+  defaultProfile: string;
+  defaultSlotCount: number;
+}
+
+interface TytalkMeetingRecord {
+  id: string;
+  channelId: string | null;
+  roomId: string;
+  roomName: string;
+  slotCount: number;
+  baseUrl: string;
+  hostId: string;
+  hostName: string;
+  status: 'active' | 'ended';
+  activeCount?: number;
+  canEnd?: boolean;
+  createdAt: string;
+}
+
+export function TytalkView({
+  canConfigure = true,
+  realtimeTick = 0,
+  onJoinSession,
+  onToast,
+}: {
+  canConfigure?: boolean;
+  realtimeTick?: number;
+  onJoinSession: (session: TytalkJoinSession) => void;
+  onToast: (msg: string, tone?: 'info' | 'error') => void;
+}) {
+  const { l } = useI18n();
+  const [config, setConfig] = useState<TytalkConfigState>({
+    baseUrl: 'https://app.tytalk.cn',
+    appId: '',
+    hasAppSecret: false,
+    defaultProfile: 'av_meeting',
+    defaultSlotCount: 8,
+  });
+  const [appSecretInput, setAppSecretInput] = useState('');
+  const [showConfigDrawer, setShowConfigDrawer] = useState(false);
+  const [showMediaDiag, setShowMediaDiag] = useState(false);
+  const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>([]);
+  const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedChannelId, setSelectedChannelId] = useState('chn_general');
+  const [roomName, setRoomName] = useState('');
+  const [joinRoomIdInput, setJoinRoomIdInput] = useState('');
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+    latencyMs?: number;
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const loadAll = async () => {
+    try {
+      const [cfgRes, mtgRes, chRes] = await Promise.all([
+        invokePluginAction<TytalkConfigState>('official.rtc-tytalk', 'get_config'),
+        invokePluginAction<{ meetings: TytalkMeetingRecord[] }>('official.rtc-tytalk', 'list_meetings'),
+        invokePluginAction<{ channels: Array<{ id: string; name: string }> }>(
+          'official.im',
+          'list_channels'
+        ).catch(() => null),
+      ]);
+      setConfig(cfgRes.result);
+      setMeetings(mtgRes.result.meetings);
+      if (chRes?.result.channels?.length) {
+        setChannels(chRes.result.channels);
+      }
+      // Auto-expand config ONLY if admin hasn't configured credentials yet
+      if (canConfigure && (!cfgRes.result.appId || !cfgRes.result.hasAppSecret)) {
+        setShowConfigDrawer(true);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  useEffect(() => {
+    void loadAll();
+  }, [realtimeTick]);
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<TytalkConfigState>(
+        'official.rtc-tytalk',
+        'save_config',
+        {
+          baseUrl: config.baseUrl,
+          appId: config.appId,
+          appSecret: appSecretInput || undefined,
+          defaultProfile: config.defaultProfile,
+          defaultSlotCount: config.defaultSlotCount,
+        }
+      );
+      setConfig(res.result);
+      setAppSecretInput('');
+      onToast('TyTalk 服务配置已保存（App Secret 已通过 AES-256-GCM 加密托管）');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<{
+        ok: boolean;
+        latencyMs: number;
+        message?: string;
+        error?: string;
+      }>('official.rtc-tytalk', 'test_connection');
+      setTestResult(res.result);
+      onToast(
+        res.result.ok ? res.result.message || 'TyTalk 连接正常' : res.result.error || '连接失败',
+        res.result.ok ? 'info' : 'error'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartMeeting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<{ session: TytalkJoinSession }>(
+        'official.rtc-tytalk',
+        'start_meeting',
+        {
+          roomName: roomName.trim() || undefined,
+          channelId: selectedChannelId || undefined,
+        }
+      );
+      setRoomName('');
+      await loadAll();
+      onJoinSession(res.result.session);
+      onToast('会议已发起，入会邀请卡片已同步发送至群聊');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinById = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = joinRoomIdInput.trim();
+    if (!target) return;
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<{ session: TytalkJoinSession }>(
+        'official.rtc-tytalk',
+        'join_meeting',
+        { roomId: target }
+      );
+      setJoinRoomIdInput('');
+      onJoinSession(res.result.session);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinExisting = async (m: TytalkMeetingRecord) => {
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<{ session: TytalkJoinSession }>(
+        'official.rtc-tytalk',
+        'join_meeting',
+        { roomId: m.roomId, meetingId: m.id }
+      );
+      onJoinSession(res.result.session);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEndExisting = async (m: TytalkMeetingRecord) => {
+    try {
+      await invokePluginAction('official.rtc-tytalk', 'end_meeting', {
+        roomId: m.roomId,
+        meetingId: m.id,
+      });
+      await loadAll();
+      onToast(`会议「${m.roomName}」已结束`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const activeMeetings = meetings.filter((m) => m.status === 'active');
+  const historyMeetings = meetings.filter((m) => m.status !== 'active');
+
+  return (
+    <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-6 overflow-y-auto h-full">
+      {/* Clean Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Video className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-xl font-bold text-white">{l('视频会议', 'Video Meetings')}</h2>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              TyTalk RTC
+            </span>
+          </div>
+          <p className="text-xs text-slate-400 mt-1">
+            {l(
+              '默认语音静音入会、不弹多余黑屏窗口；支持一键开关麦、按需开启高清视频、1080p 屏幕共享与右下角小窗悬浮。',
+              'Join cleanly muted with avatar tiles (zero blank black boxes); one-click mic toggle, on-demand HD video, 1080p screen share, and floating mini-capsule.'
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowMediaDiag(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer transition"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            {l('设备与权限自检', 'Device & Permission Check')}
+          </button>
+
+          {canConfigure && (
+            <button
+              onClick={() => setShowConfigDrawer((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer transition ${
+                showConfigDrawer
+                  ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                  : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" /> {l('服务接入配置', 'Server Settings')}
+              {config.hasAppSecret && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible Admin Server Config Drawer */}
+      {canConfigure && showConfigDrawer && (
+        <form
+          onSubmit={handleSaveConfig}
+          className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 space-y-3.5 shadow-xl"
+        >
+          <div className="flex items-center justify-between">
+            <div className="text-sm font-semibold text-white flex items-center gap-2">
+              <Settings2 className="w-4 h-4 text-indigo-400" /> TyTalk 集群与 App 凭证（管理员）
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowConfigDrawer(false)}
+              className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">TyTalk 控制面地址</label>
+              <input
+                required
+                value={config.baseUrl}
+                onChange={(e) => setConfig({ ...config, baseUrl: e.target.value })}
+                placeholder="https://app.tytalk.cn"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">默认语音麦位数 (Slot Count)</label>
+              <input
+                type="number"
+                min={2}
+                max={16}
+                value={config.defaultSlotCount}
+                onChange={(e) => setConfig({ ...config, defaultSlotCount: Number(e.target.value) })}
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">X-App-Id</label>
+              <input
+                value={config.appId}
+                onChange={(e) => setConfig({ ...config, appId: e.target.value })}
+                placeholder="输入 TyTalk App ID"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">X-App-Secret（留空保留原密钥）</label>
+              <input
+                type="password"
+                value={appSecretInput}
+                onChange={(e) => setAppSecretInput(e.target.value)}
+                placeholder={config.hasAppSecret ? '已通过 AES-256 加密托管' : '输入 App Secret'}
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+            >
+              保存配置
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleTest()}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+            >
+              测试集群连通性
+            </button>
+            <a
+              href={config.baseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs text-indigo-400 hover:underline ml-auto"
+            >
+              打开 TyTalk 控制台 ↗
+            </a>
+          </div>
+
+          {testResult && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs font-mono border ${
+                testResult.ok
+                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                  : 'bg-rose-950/60 border-rose-500/40 text-rose-300'
+              }`}
+            >
+              {testResult.ok
+                ? `✅ (${testResult.latencyMs}ms) ${testResult.message}`
+                : `❌ (${testResult.latencyMs}ms) ${testResult.error}`}
+            </div>
+          )}
+        </form>
+      )}
+
+      {/* Hero Action Cards (Feishu / DingTalk Meeting Launcher) */}
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+        <form
+          onSubmit={handleStartMeeting}
+          className="md:col-span-3 rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/50 via-slate-900 to-slate-900 p-5 space-y-4 shadow-lg"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-600/30">
+              <Radio className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">{l('发起快速会议', 'New Instant Meeting')}</div>
+              <div className="text-[11px] text-slate-400">
+                {l('创建实时会议并推送邀请卡片到选定群聊', 'Launch a real-time room and send an invite card to chat')}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              value={roomName}
+              onChange={(e) => setRoomName(e.target.value)}
+              placeholder={l('会议主题（留空自动命名）', 'Meeting topic (optional)')}
+              className="rounded-xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+            <select
+              value={selectedChannelId}
+              onChange={(e) => setSelectedChannelId(e.target.value)}
+              className="rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">{l('仅创建会议（不发群通知）', 'No channel notification')}</option>
+              {channels.length === 0 && <option value="chn_general"># General</option>}
+              {channels.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {l('通知：', 'Notify: ')}{c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shadow"
+          >
+            {l('立即发起并进入会议室', 'Start & Join Meeting')}
+          </button>
+        </form>
+
+        <form
+          onSubmit={handleJoinById}
+          className="md:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex flex-col justify-between space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center">
+              <LogIn className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">{l('通过会议号加入', 'Join by Room ID')}</div>
+              <div className="text-[11px] text-slate-400">
+                {l('输入同事分享的 Room ID 秒速入会', 'Enter a shared Room ID to join instantly')}
+              </div>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Hash className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              required
+              value={joinRoomIdInput}
+              onChange={(e) => setJoinRoomIdInput(e.target.value)}
+              placeholder={l('输入会议号（如 rm_xxx）', 'Enter Room ID (e.g. rm_xxx)')}
+              className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+          >
+            {l('加入会议', 'Join Meeting')}
+          </button>
+        </form>
+      </div>
+
+      {/* Active Ongoing Meetings */}
+      {activeMeetings.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> 进行中的会议（{activeMeetings.length}）
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {activeMeetings.map((m) => (
+              <div
+                key={m.id}
+                className="rounded-2xl border border-emerald-500/30 bg-emerald-950/15 p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-white truncate">{m.roomName}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {l('发起人：', 'Host: ')}{m.hostName}
+                    {typeof m.activeCount === 'number' && (
+                      <span className="ml-1.5 text-emerald-300">
+                        · {l(`${m.activeCount} 人在线`, `${m.activeCount} online`)}
+                      </span>
+                    )}
+                    {' · '}
+                    <span className="font-mono">{m.roomId}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    disabled={busy}
+                    onClick={() => void handleJoinExisting(m)}
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" /> {l('加入', 'Join')}
+                  </button>
+                  {m.canEnd && (
+                    <button
+                      onClick={() => void handleEndExisting(m)}
+                      title={l('结束会议（仅创建者可见）', 'End meeting (Host only)')}
+                      className="p-2 rounded-xl bg-rose-950/70 hover:bg-rose-900/70 border border-rose-500/30 text-rose-300 cursor-pointer"
+                    >
+                      <Square className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Meeting History */}
+      <div className="space-y-2.5">
+        <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          历史会议记录（{historyMeetings.length}）
+        </div>
+        {historyMeetings.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+            暂无历史会议记录。点击上方「发起快速会议」或在群聊顶栏点击「TyTalk 音视频」即可体验。
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-800/80 rounded-2xl border border-slate-800 bg-slate-900/50 overflow-hidden">
+            {historyMeetings.map((m) => (
+              <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-200 truncate">{m.roomName}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    发起人：{m.hostName} · {new Date(m.createdAt).toLocaleString()}
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 shrink-0">
+                  已结束
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <MediaDiagnosticsPanel
+        open={showMediaDiag}
+        onClose={() => setShowMediaDiag(false)}
+        onToast={onToast}
+      />
+    </div>
+  );
+}

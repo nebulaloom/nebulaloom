@@ -1,0 +1,14 @@
+{
+  "name": "openclaw-channel-nebulaloom",
+  "version": "0.1.0",
+  "description": "Official OpenClaw Channel Plugin for NebulaLoom (1-on-1 DM & Group Bot via WebSocket Stream + Bot HTTP API)",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.mjs",
+  "openclaw": {
+    "extensions": ["./src/index.mjs"]
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

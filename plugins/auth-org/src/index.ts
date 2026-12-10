@@ -1,0 +1,2185 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  AuthCredentials,
+  AuthSession,
+  CreateWorkspaceInput,
+  Department,
+  DirectoryProviderContract,
+  DirectoryUser,
+  IdentityProviderContract,
+  Principal,
+  RoleDefinition,
+  WorkspaceCreationPolicy,
+  WorkspaceSummary,
+} from '@nebulaloom/protocol';
+import { definePlugin } from '@nebulaloom/sdk';
+import { generateSecureToken, hashPassword, sha256Hex, verifyPassword } from '@nebulaloom/security';
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_WS = 'ws_default';
+
+interface WorkspaceRow extends Record<string, unknown> {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  owner_user_id: string;
+  invite_code: string | null;
+  status: 'active' | 'archived';
+  created_at: Date | string;
+}
+
+interface MembershipJoinedRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  phone?: string | null;
+  job_title?: string | null;
+  employee_no?: string | null;
+  password_hash: string;
+  department_id: string | null;
+  roles_json: string;
+  direct_grants_json?: string | null;
+  direct_denies_json?: string | null;
+  status: 'active' | 'disabled';
+  account_status?: 'active' | 'disabled';
+  last_login_at?: Date | string | null;
+  created_at: Date | string;
+}
+
+type UserRow = MembershipJoinedRow;
+
+function generateInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const raw = randomUUID().replace(/-/g, '');
+  let out = 'OL-';
+  for (let i = 0; i < 8; i++) {
+    if (i === 4) out += '-';
+    const byte = parseInt(raw.slice(i * 2, i * 2 + 2), 16);
+    out += chars[byte % chars.length]!;
+  }
+  return out;
+}
+
+function slugifyWorkspace(raw: string): string {
+  const base = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return base || `team-${randomUUID().slice(0, 6)}`;
+}
+
+interface RoleRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  role_key: string;
+  name: string;
+  description: string | null;
+  permissions_json: string;
+  is_system: boolean;
+}
+
+interface DeptRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  name: string;
+  parent_id: string | null;
+  leader_user_id?: string | null;
+  description?: string | null;
+  created_at: Date | string;
+}
+
+function parseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function uniqueStrings(items: string[]): string[] {
+  return Array.from(new Set(items.map((s) => s.trim()).filter(Boolean)));
+}
+
+function toIsoOrNull(v: Date | string | null | undefined): string | null {
+  if (!v) return null;
+  return typeof v === 'string' ? v : v.toISOString();
+}
+
+export const authOrgPlugin = definePlugin({
+  manifest: {
+    id: 'official.auth-org',
+    name: '账号、组织与动态权限中心',
+    version: '1.0.0',
+    description:
+      '安装并启用后，将平台从个人免登录模式无缝升级为企业级多账号登录、组织架构与按角色动态配置权限模式。',
+    author: 'NebulaLoom Official',
+    category: 'auth',
+    runtime: 'in-process-trusted',
+    pricing: { model: 'free', licenseCheck: 'none' },
+    provides: [
+      { capability: 'cap:identity/v1', description: '多账号登录与会话认证' },
+      { capability: 'cap:directory/v1', description: '组织部门树、成员与角色权限解析' },
+    ],
+    permissions: {
+      declare: [
+        {
+          key: 'org.users.manage',
+          name: '管理组织成员与账号',
+          defaultRoles: ['admin'],
+          riskLevel: 'critical',
+        },
+        {
+          key: 'org.roles.manage',
+          name: '配置角色与插件权限矩阵',
+          defaultRoles: ['admin'],
+          riskLevel: 'critical',
+        },
+        {
+          key: 'org.departments.manage',
+          name: '管理组织架构部门树',
+          defaultRoles: ['admin'],
+          riskLevel: 'write',
+        },
+        {
+          key: 'org.directory.read',
+          name: '查看企业通讯录',
+          defaultRoles: ['admin', 'manager', 'member', 'intern'],
+          riskLevel: 'read',
+        },
+      ],
+      request: [],
+    },
+    database: { isolatedSchema: true },
+    ui: {
+      navItems: [
+        {
+          id: 'org-directory',
+          label: '组织与权限',
+          icon: 'users',
+          route: '/org',
+          order: 30,
+          requiredPermission: 'org.directory.read',
+        },
+      ],
+      exposeSlots: ['org.user.profile.extra'],
+      injectSlots: [],
+    },
+  },
+
+  async setup(ctx) {
+    await ctx.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        owner_user_id TEXT NOT NULL DEFAULT 'system',
+        invite_code TEXT UNIQUE,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_memberships (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        department_id TEXT,
+        roles_json TEXT NOT NULL DEFAULT '["member"]',
+        direct_grants_json TEXT NOT NULL DEFAULT '[]',
+        direct_denies_json TEXT NOT NULL DEFAULT '[]',
+        job_title TEXT,
+        employee_no TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ws_memberships_user ON workspace_memberships (user_id);
+
+      CREATE TABLE IF NOT EXISTS auth_system_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS departments (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        parent_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS roles (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        role_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        permissions_json TEXT NOT NULL,
+        is_system BOOLEAN NOT NULL DEFAULT FALSE,
+        UNIQUE (workspace_id, role_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        email TEXT,
+        password_hash TEXT NOT NULL,
+        department_id TEXT,
+        roles_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        active_workspace_id TEXT NOT NULL DEFAULT 'ws_default',
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS synced_permission_keys (
+        workspace_id TEXT NOT NULL,
+        perm_key TEXT NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, perm_key)
+      );
+
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS job_title TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_no TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS direct_grants_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS direct_denies_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+
+      ALTER TABLE departments ADD COLUMN IF NOT EXISTS leader_user_id TEXT;
+      ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
+
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS active_workspace_id TEXT NOT NULL DEFAULT 'ws_default';
+    `);
+
+    const rootDeptIdFor = (wsId: string) => (wsId === DEFAULT_WS ? 'dept_hq' : `dept_hq_${wsId}`);
+    const defaultMemberDeptIdFor = (wsId: string) =>
+      wsId === DEFAULT_WS ? 'dept_eng' : `dept_core_${wsId}`;
+    const roleIdFor = (wsId: string, roleKey: string) =>
+      wsId === DEFAULT_WS ? `role_${roleKey}` : `role_${wsId}_${roleKey}`;
+
+    const seedWorkspaceBaseline = async (wsId: string, workspaceName?: string) => {
+      const existingWsRoles = await ctx.db.query<{ c: string }>(
+        'SELECT COUNT(*)::text AS c FROM roles WHERE workspace_id = $1',
+        [wsId]
+      );
+      if (Number(existingWsRoles[0]?.c ?? 0) === 0) {
+        const seedRoles = [
+          {
+            id: roleIdFor(wsId, 'admin'),
+            key: 'admin',
+            name: '超级管理员',
+            description: '拥有全部核心与插件管理权限',
+            permissions: ['*'],
+            isSystem: true,
+          },
+          {
+            id: roleIdFor(wsId, 'manager'),
+            key: 'manager',
+            name: '部门主管',
+            description: '可建群、审批下属申请、查看通讯录与使用 AI 助手',
+            permissions: [
+              'org.directory.read',
+              'im.chat.read',
+              'im.message.send',
+              'im.group.create',
+              'oa.approval.read',
+              'oa.approval.create',
+              'oa.approval.approve',
+              'core.ai.use',
+            ],
+            isSystem: true,
+          },
+          {
+            id: roleIdFor(wsId, 'member'),
+            key: 'member',
+            name: '正式员工',
+            description: '支持单聊/建群、发起审批、查看通讯录与使用 AI 助手',
+            permissions: [
+              'org.directory.read',
+              'im.chat.read',
+              'im.message.send',
+              'im.group.create',
+              'oa.approval.read',
+              'oa.approval.create',
+              'core.ai.use',
+            ],
+            isSystem: true,
+          },
+          {
+            id: roleIdFor(wsId, 'intern'),
+            key: 'intern',
+            name: '实习生 / 访客（受限角色）',
+            description: '允许参与群聊和发起申请，但禁止建群、审批与访问管理功能',
+            permissions: [
+              'org.directory.read',
+              'im.chat.read',
+              'im.message.send',
+              'oa.approval.read',
+              'oa.approval.create',
+              'core.ai.use',
+            ],
+            isSystem: false,
+          },
+        ];
+
+        for (const r of seedRoles) {
+          await ctx.db.query(
+            `INSERT INTO roles (id, workspace_id, role_key, name, description, permissions_json, is_system)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+            [r.id, wsId, r.key, r.name, r.description, JSON.stringify(r.permissions), r.isSystem]
+          );
+        }
+
+        const seededBaselineKeys = [
+          'org.directory.read',
+          'im.chat.read',
+          'im.message.send',
+          'im.group.create',
+          'oa.approval.read',
+          'oa.approval.create',
+          'oa.approval.approve',
+          'core.ai.use',
+        ];
+        for (const key of seededBaselineKeys) {
+          await ctx.db.query(
+            `INSERT INTO synced_permission_keys (workspace_id, perm_key)
+             VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [wsId, key]
+          );
+        }
+      }
+
+      const existingDepts = await ctx.db.query<{ c: string }>(
+        'SELECT COUNT(*)::text AS c FROM departments WHERE workspace_id = $1',
+        [wsId]
+      );
+      if (Number(existingDepts[0]?.c ?? 0) === 0) {
+        const rootId = rootDeptIdFor(wsId);
+        const seedDepts =
+          wsId === DEFAULT_WS
+            ? [
+                { id: 'dept_hq', name: '总经办', parentId: null },
+                { id: 'dept_eng', name: '研发中心', parentId: 'dept_hq' },
+                { id: 'dept_admin', name: '行政与财务部', parentId: 'dept_hq' },
+              ]
+            : [
+                { id: rootId, name: workspaceName ? `${workspaceName}（总部）` : '团队总部', parentId: null },
+                { id: defaultMemberDeptIdFor(wsId), name: '核心业务组', parentId: rootId },
+              ];
+        for (const d of seedDepts) {
+          await ctx.db.query(
+            `INSERT INTO departments (id, workspace_id, name, parent_id)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+            [d.id, wsId, d.name, d.parentId]
+          );
+        }
+      }
+    };
+
+    // Ensure default workspace exists & losslessly backfill all historical users into workspace_memberships
+    const defaultWsRows = await ctx.db.query<WorkspaceRow>(
+      'SELECT * FROM workspaces WHERE id = $1',
+      [DEFAULT_WS]
+    );
+    if (defaultWsRows.length === 0) {
+      const firstAdmins = await ctx.db.query<{ id: string }>(
+        `SELECT id FROM users WHERE workspace_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [DEFAULT_WS]
+      );
+      await ctx.db.query(
+        `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
+         VALUES ($1, 'default', '默认团队', '组织默认工作空间', $2, $3, 'active')
+         ON CONFLICT (id) DO NOTHING`,
+        [DEFAULT_WS, firstAdmins[0]?.id ?? 'system', generateInviteCode()]
+      );
+    }
+    await ctx.db.query(`
+      INSERT INTO workspace_memberships
+        (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, job_title, employee_no, status, joined_at)
+      SELECT
+        workspace_id,
+        id,
+        department_id,
+        roles_json,
+        COALESCE(direct_grants_json, '[]'),
+        COALESCE(direct_denies_json, '[]'),
+        job_title,
+        employee_no,
+        status,
+        created_at
+      FROM users
+      ON CONFLICT (workspace_id, user_id) DO NOTHING
+    `);
+    await ctx.db.query(
+      `INSERT INTO auth_system_settings (key, value_json)
+       VALUES ('workspace_creation_policy', $1)
+       ON CONFLICT (key) DO NOTHING`,
+      [JSON.stringify({ allowMemberCreateWorkspace: false })]
+    );
+
+    await seedWorkspaceBaseline(DEFAULT_WS);
+
+    const syncedRows = await ctx.db.query<{ workspace_id: string; perm_key: string }>(
+      'SELECT workspace_id, perm_key FROM synced_permission_keys'
+    );
+    const syncedKeyCache = new Set<string>(
+      syncedRows.map((r) => `${r.workspace_id}:${r.perm_key}`)
+    );
+    let syncInFlight: Promise<void> | null = null;
+
+    /**
+     * One-time idempotent sync of newly installed plugins' `defaultRoles` into
+     * existing workspace roles. Once a permission key is recorded in
+     * `synced_permission_keys`, subsequent manual revocations by admins via
+     * `upsert_role` are permanently respected and never overwritten.
+     */
+    const syncNewPluginDefaultPermissions = async (workspaceId = DEFAULT_WS): Promise<void> => {
+      const findUnsynced = () =>
+        ctx.security
+          .listDeclaredPermissions()
+          .filter((d) => !syncedKeyCache.has(`${workspaceId}:${d.key}`));
+
+      if (findUnsynced().length === 0) return;
+
+      while (syncInFlight) {
+        await syncInFlight;
+        if (findUnsynced().length === 0) return;
+      }
+
+      const run = async () => {
+        const unsynced = findUnsynced();
+        if (unsynced.length === 0) return;
+
+        const persistedRows = await ctx.db.query<{ perm_key: string }>(
+          'SELECT perm_key FROM synced_permission_keys WHERE workspace_id = $1',
+          [workspaceId]
+        );
+        const dbSynced = new Set(persistedRows.map((r) => r.perm_key));
+        for (const key of dbSynced) {
+          syncedKeyCache.add(`${workspaceId}:${key}`);
+        }
+
+        const roleRows = await ctx.db.query<RoleRow>(
+          'SELECT * FROM roles WHERE workspace_id = $1',
+          [workspaceId]
+        );
+        const nonAdminRoles = roleRows.filter((r) => r.role_key !== 'admin');
+        const rolePermSets = new Map<string, Set<string>>();
+        const existingAcrossNonAdmin = new Set<string>();
+        for (const r of nonAdminRoles) {
+          const set = new Set(JSON.parse(r.permissions_json) as string[]);
+          rolePermSets.set(r.id, set);
+          for (const p of set) existingAcrossNonAdmin.add(p);
+        }
+
+        const dirtyRoleIds = new Set<string>();
+        for (const decl of unsynced) {
+          if (!dbSynced.has(decl.key)) {
+            if (!existingAcrossNonAdmin.has(decl.key)) {
+              const defaultRoleSet = new Set(decl.defaultRoles ?? []);
+              for (const role of nonAdminRoles) {
+                if (defaultRoleSet.has(role.role_key)) {
+                  const permSet = rolePermSets.get(role.id)!;
+                  if (!permSet.has(decl.key)) {
+                    permSet.add(decl.key);
+                    dirtyRoleIds.add(role.id);
+                  }
+                }
+              }
+            }
+            await ctx.db.query(
+              `INSERT INTO synced_permission_keys (workspace_id, perm_key)
+               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+              [workspaceId, decl.key]
+            );
+            dbSynced.add(decl.key);
+          }
+          syncedKeyCache.add(`${workspaceId}:${decl.key}`);
+        }
+
+        for (const roleId of dirtyRoleIds) {
+          const updatedPerms = [...rolePermSets.get(roleId)!];
+          await ctx.db.query(
+            'UPDATE roles SET permissions_json = $1 WHERE id = $2',
+            [JSON.stringify(updatedPerms), roleId]
+          );
+        }
+      };
+
+      syncInFlight = run().finally(() => {
+        syncInFlight = null;
+      });
+      await syncInFlight;
+    };
+
+    await syncNewPluginDefaultPermissions(DEFAULT_WS);
+    ctx.events.subscribe('kernel.plugin.changed', () => {
+      void ctx.db
+        .query<{ id: string }>(`SELECT id FROM workspaces WHERE status = 'active'`)
+        .then(async (wsList) => {
+          for (const ws of wsList) {
+            await syncNewPluginDefaultPermissions(ws.id);
+          }
+        })
+        .catch(() => {});
+    });
+
+    const resolvePermissionsForRoles = async (
+      workspaceId: string,
+      roleKeys: string[]
+    ): Promise<string[]> => {
+      if (roleKeys.length === 0) return [];
+      await syncNewPluginDefaultPermissions(workspaceId);
+      const rows = await ctx.db.query<RoleRow>(
+        'SELECT * FROM roles WHERE workspace_id = $1',
+        [workspaceId]
+      );
+      const roleSet = new Set(roleKeys);
+      const permSet = new Set<string>();
+      for (const row of rows) {
+        if (roleSet.has(row.role_key)) {
+          const perms = JSON.parse(row.permissions_json) as string[];
+          for (const p of perms) permSet.add(p);
+        }
+      }
+      return [...permSet];
+    };
+
+    const resolveEffectivePermissions = async (
+      workspaceId: string,
+      roleKeys: string[],
+      directGrants: string[] = [],
+      directDenies: string[] = []
+    ): Promise<string[]> => {
+      const rolePerms = await resolvePermissionsForRoles(workspaceId, roleKeys);
+      if (rolePerms.includes('*')) {
+        return ['*'];
+      }
+      const denySet = new Set(directDenies);
+      const effective = new Set<string>();
+      for (const p of rolePerms) {
+        if (!denySet.has(p)) effective.add(p);
+      }
+      for (const p of directGrants) {
+        if (p !== '*' && !denySet.has(p)) effective.add(p);
+      }
+      return [...effective];
+    };
+
+    const MEMBER_SELECT = `
+      SELECT
+        u.id,
+        m.workspace_id,
+        u.username,
+        u.display_name,
+        u.email,
+        u.phone,
+        m.job_title,
+        m.employee_no,
+        u.password_hash,
+        m.department_id,
+        m.roles_json,
+        m.direct_grants_json,
+        m.direct_denies_json,
+        m.status,
+        u.status AS account_status,
+        u.last_login_at,
+        COALESCE(m.joined_at, u.created_at) AS created_at
+      FROM workspace_memberships m
+      JOIN users u ON u.id = m.user_id
+    `;
+
+    const loadMemberRow = async (
+      workspaceId: string,
+      userId: string
+    ): Promise<MembershipJoinedRow | null> => {
+      const rows = await ctx.db.query<MembershipJoinedRow>(
+        `${MEMBER_SELECT} WHERE m.workspace_id = $1 AND m.user_id = $2`,
+        [workspaceId, userId]
+      );
+      return rows[0] ?? null;
+    };
+
+    const getWorkspaceCreationPolicy = async (): Promise<WorkspaceCreationPolicy> => {
+      const rows = await ctx.db.query<{ value_json: string }>(
+        `SELECT value_json FROM auth_system_settings WHERE key = 'workspace_creation_policy'`
+      );
+      if (rows[0]?.value_json) {
+        try {
+          const parsed = JSON.parse(rows[0].value_json) as { allowMemberCreateWorkspace?: boolean };
+          return { allowMemberCreateWorkspace: Boolean(parsed.allowMemberCreateWorkspace) };
+        } catch {
+          // fallback
+        }
+      }
+      return { allowMemberCreateWorkspace: false };
+    };
+
+    const listUserWorkspaces = async (userId: string): Promise<WorkspaceSummary[]> => {
+      const rows = await ctx.db.query<
+        WorkspaceRow & { roles_json: string; member_count: string }
+      >(
+        `SELECT w.*, m.roles_json,
+                (SELECT COUNT(*)::text FROM workspace_memberships mc WHERE mc.workspace_id = w.id AND mc.status = 'active') AS member_count
+         FROM workspace_memberships m
+         JOIN workspaces w ON w.id = m.workspace_id
+         WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
+         ORDER BY CASE WHEN w.id = 'ws_default' THEN 0 ELSE 1 END, w.created_at ASC`,
+        [userId]
+      );
+      return rows.map((r) => {
+        const roleKeys = parseStringArray(r.roles_json);
+        const isWsAdmin = roleKeys.includes('admin') || roleKeys.includes('owner');
+        return {
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          description: r.description ?? undefined,
+          ownerUserId: r.owner_user_id,
+          roleKeys,
+          memberCount: Number(r.member_count ?? 0),
+          inviteCode: isWsAdmin ? (r.invite_code ?? undefined) : undefined,
+          status: r.status,
+          createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+        };
+      });
+    };
+
+    const assertRetainsActiveAdmin = async (
+      workspaceId: string,
+      simulateChange: (user: UserRow) => { status: 'active' | 'disabled'; roles: string[] }
+    ): Promise<void> => {
+      const allUsers = await ctx.db.query<UserRow>(
+        `${MEMBER_SELECT} WHERE m.workspace_id = $1`,
+        [workspaceId]
+      );
+      let activeAdmins = 0;
+      for (const u of allUsers) {
+        const next = simulateChange(u);
+        if (next.status === 'active' && next.roles.includes('admin')) {
+          activeAdmins++;
+        }
+      }
+      if (activeAdmins === 0) {
+        throw new Error('当前团队至少必须保留 1 名处于启用状态的超级管理员（admin），操作已阻止以防锁定');
+      }
+    };
+
+    const userRowToPrincipal = async (row: UserRow): Promise<Principal> => {
+      const roles = parseStringArray(row.roles_json);
+      const directGrants = parseStringArray(row.direct_grants_json);
+      const directDenies = parseStringArray(row.direct_denies_json);
+      const permissions = await resolveEffectivePermissions(
+        row.workspace_id,
+        roles,
+        directGrants,
+        directDenies
+      );
+      return {
+        id: row.id,
+        workspaceId: row.workspace_id,
+        type: 'user',
+        username: row.username,
+        displayName: row.display_name,
+        email: row.email ?? undefined,
+        departmentId: row.department_id,
+        roles,
+        permissions,
+        isLocalSingleUser: false,
+      };
+    };
+
+    const serializeDirectoryUser = (r: UserRow, activeSessionCount?: number): DirectoryUser => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      username: r.username,
+      displayName: r.display_name,
+      email: r.email ?? undefined,
+      phone: r.phone ?? undefined,
+      jobTitle: r.job_title ?? undefined,
+      employeeNo: r.employee_no ?? undefined,
+      departmentId: r.department_id,
+      roles: parseStringArray(r.roles_json),
+      directGrants: parseStringArray(r.direct_grants_json),
+      directDenies: parseStringArray(r.direct_denies_json),
+      status: r.status,
+      lastLoginAt: toIsoOrNull(r.last_login_at),
+      activeSessionCount,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    });
+
+    const issueSession = async (userRow: UserRow, activeWorkspaceId?: string): Promise<AuthSession> => {
+      const targetWs = activeWorkspaceId || userRow.workspace_id || DEFAULT_WS;
+      const member = (await loadMemberRow(targetWs, userRow.id)) ?? userRow;
+      const token = generateSecureToken(32);
+      const tokenHash = sha256Hex(token);
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+      await ctx.db.query(
+        'INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at) VALUES ($1, $2, $3, $4)',
+        [tokenHash, userRow.id, member.workspace_id, expiresAt]
+      );
+      const principal = await userRowToPrincipal(member);
+      return { token, principal, expiresAt };
+    };
+
+    const identityProvider: IdentityProviderContract = {
+      mode: 'multi-user',
+      hasUsers: async () => {
+        const rows = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users');
+        return Number(rows[0]?.c ?? 0) > 0;
+      },
+      resolveSession: async (token?: string | null, preferredWorkspaceId?: string | null) => {
+        if (!token) return null;
+        const tokenHash = sha256Hex(token);
+        const sessRows = await ctx.db.query<{
+          user_id: string;
+          active_workspace_id: string | null;
+          expires_at: Date | string;
+          account_status: string;
+        }>(
+          `SELECT s.user_id, s.active_workspace_id, s.expires_at, u.status AS account_status
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = $1`,
+          [tokenHash]
+        );
+        const sess = sessRows[0];
+        if (!sess || sess.account_status !== 'active') return null;
+        if (new Date(sess.expires_at).getTime() <= Date.now()) {
+          await ctx.db.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
+          return null;
+        }
+
+        const candidateWsIds = uniqueStrings([
+          preferredWorkspaceId ?? '',
+          sess.active_workspace_id ?? '',
+        ]);
+        for (const wsId of candidateWsIds) {
+          const member = await loadMemberRow(wsId, sess.user_id);
+          if (member && member.status === 'active') {
+            return userRowToPrincipal(member);
+          }
+        }
+        // Fallback to any active workspace membership for this user
+        const fallbackRows = await ctx.db.query<MembershipJoinedRow>(
+          `${MEMBER_SELECT}
+           JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
+           ORDER BY CASE WHEN m.workspace_id = 'ws_default' THEN 0 ELSE 1 END, m.joined_at ASC
+           LIMIT 1`,
+          [sess.user_id]
+        );
+        const fallback = fallbackRows[0];
+        if (!fallback) return null;
+        await ctx.db.query(
+          'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
+          [fallback.workspace_id, tokenHash]
+        );
+        return userRowToPrincipal(fallback);
+      },
+      authenticate: async (creds: AuthCredentials) => {
+        const rows = await ctx.db.query<UserRow>(
+          'SELECT * FROM users WHERE username = $1',
+          [creds.username.trim().toLowerCase()]
+        );
+        const user = rows[0];
+        if (!user || !verifyPassword(creds.password, user.password_hash)) {
+          throw new Error('用户名或密码错误');
+        }
+        if (user.status !== 'active') {
+          throw new Error('该账号已被管理员停用，请联系组织管理员');
+        }
+        const activeMemberships = await ctx.db.query<MembershipJoinedRow>(
+          `${MEMBER_SELECT}
+           JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
+           ORDER BY CASE WHEN m.workspace_id = $2 THEN 0 ELSE 1 END, m.joined_at ASC
+           LIMIT 1`,
+          [user.id, user.workspace_id]
+        );
+        const primaryMember = activeMemberships[0];
+        if (!primaryMember) {
+          throw new Error('该账号在所有团队中均已被停用，请联系管理员');
+        }
+        await ctx.db.query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+        return issueSession(
+          { ...primaryMember, last_login_at: new Date().toISOString() },
+          primaryMember.workspace_id
+        );
+      },
+      revokeSession: async (token: string) => {
+        await ctx.db.query('DELETE FROM sessions WHERE token_hash = $1', [sha256Hex(token)]);
+      },
+      listUserWorkspaces,
+      switchSessionWorkspace: async (token: string, workspaceId: string) => {
+        const tokenHash = sha256Hex(token);
+        const sessRows = await ctx.db.query<{ user_id: string }>(
+          'SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > NOW()',
+          [tokenHash]
+        );
+        const userId = sessRows[0]?.user_id;
+        if (!userId) throw new Error('会话已失效，请重新登录');
+        const wsRows = await ctx.db.query<WorkspaceRow>(
+          `SELECT * FROM workspaces WHERE id = $1 AND status = 'active'`,
+          [workspaceId]
+        );
+        if (wsRows.length === 0) throw new Error('目标团队不存在或已归档');
+        const member = await loadMemberRow(workspaceId, userId);
+        if (!member || member.status !== 'active') {
+          throw new Error('您不是该团队的有效成员，无法切换');
+        }
+        await ctx.db.query(
+          'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
+          [workspaceId, tokenHash]
+        );
+        return userRowToPrincipal(member);
+      },
+      createWorkspace: async (
+        actor: Principal,
+        input: CreateWorkspaceInput,
+        sessionToken?: string | null
+      ) => {
+        const policy = await getWorkspaceCreationPolicy();
+        const isAdminActor =
+          actor.roles.includes('admin') ||
+          actor.roles.includes('owner') ||
+          actor.permissions.includes('*') ||
+          actor.permissions.includes('core.plugins.manage');
+        if (!isAdminActor && !policy.allowMemberCreateWorkspace) {
+          throw new Error('当前系统仅允许管理员创建新团队，可在组织权限设置中放开给普通成员');
+        }
+        const name = String(input.name ?? '').trim();
+        const description = String(input.description ?? '').trim();
+        if (!name || name.length > 60) {
+          throw new Error('团队名称不能为空且不超过 60 字');
+        }
+        let slug = slugifyWorkspace(input.slug || name);
+        const slugConflict = await ctx.db.query<{ id: string }>(
+          'SELECT id FROM workspaces WHERE slug = $1',
+          [slug]
+        );
+        if (slugConflict.length > 0) {
+          slug = `${slug.slice(0, 24)}-${randomUUID().slice(0, 6)}`;
+        }
+        const wsId = `ws_${randomUUID().slice(0, 8)}`;
+        const inviteCode = generateInviteCode();
+        await ctx.db.query(
+          `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+          [wsId, slug, name, description, actor.id, inviteCode]
+        );
+        await seedWorkspaceBaseline(wsId, name);
+        await syncNewPluginDefaultPermissions(wsId);
+        await ctx.db.query(
+          `INSERT INTO workspace_memberships
+           (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+           VALUES ($1, $2, $3, $4, '[]', '[]', 'active')`,
+          [wsId, actor.id, rootDeptIdFor(wsId), JSON.stringify(['admin'])]
+        );
+        if (sessionToken) {
+          await ctx.db.query(
+            'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
+            [wsId, sha256Hex(sessionToken)]
+          );
+        }
+        const member = (await loadMemberRow(wsId, actor.id))!;
+        const principal = await userRowToPrincipal(member);
+        const allWs = await listUserWorkspaces(actor.id);
+        const workspace = allWs.find((w) => w.id === wsId) ?? {
+          id: wsId,
+          slug,
+          name,
+          description: description || undefined,
+          ownerUserId: actor.id,
+          roleKeys: ['admin'],
+          memberCount: 1,
+          inviteCode,
+          status: 'active' as const,
+          createdAt: new Date().toISOString(),
+        };
+        await ctx.security.audit({
+          principal,
+          action: 'workspace.create',
+          resource: wsId,
+          decision: 'allow',
+          metadata: { name, slug },
+        });
+        return { workspace, principal };
+      },
+      joinWorkspaceByInviteCode: async (
+        actor: Principal,
+        inviteCodeRaw: string,
+        sessionToken?: string | null
+      ) => {
+        const code = String(inviteCodeRaw ?? '').trim().toUpperCase();
+        if (!code) throw new Error('请输入有效的团队邀请码');
+        const wsRows = await ctx.db.query<WorkspaceRow>(
+          `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active'`,
+          [code]
+        );
+        const ws = wsRows[0];
+        if (!ws) throw new Error('邀请码无效或团队不存在，请向团队管理员确认最新邀请码');
+
+        const existing = await loadMemberRow(ws.id, actor.id);
+        if (existing) {
+          if (existing.status !== 'active') {
+            throw new Error('您在该团队中的成员状态已被停用，请联系该团队管理员恢复');
+          }
+        } else {
+          await seedWorkspaceBaseline(ws.id, ws.name);
+          await syncNewPluginDefaultPermissions(ws.id);
+          await ctx.db.query(
+            `INSERT INTO workspace_memberships
+             (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+             VALUES ($1, $2, $3, $4, '[]', '[]', 'active')
+             ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+            [ws.id, actor.id, defaultMemberDeptIdFor(ws.id), JSON.stringify(['member'])]
+          );
+        }
+        if (sessionToken) {
+          await ctx.db.query(
+            'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
+            [ws.id, sha256Hex(sessionToken)]
+          );
+        }
+        const member = (await loadMemberRow(ws.id, actor.id))!;
+        const principal = await userRowToPrincipal(member);
+        const allWs = await listUserWorkspaces(actor.id);
+        const workspace = allWs.find((w) => w.id === ws.id)!;
+        await ctx.security.audit({
+          principal,
+          action: 'workspace.join',
+          resource: ws.id,
+          decision: 'allow',
+          metadata: { workspaceName: ws.name, alreadyMember: Boolean(existing) },
+        });
+        ctx.events.publish('org.updated', { entity: 'user', action: 'join', id: actor.id }, undefined, ws.id);
+        return { workspace, principal };
+      },
+      getWorkspaceCreationPolicy,
+      setWorkspaceCreationPolicy: async (actor: Principal, policy: WorkspaceCreationPolicy) => {
+        const isAdminActor =
+          actor.roles.includes('admin') ||
+          actor.roles.includes('owner') ||
+          actor.permissions.includes('*') ||
+          actor.permissions.includes('core.plugins.manage') ||
+          actor.permissions.includes('org.users.manage');
+        if (!isAdminActor) {
+          throw new Error('仅管理员可修改「新建团队」系统策略');
+        }
+        const next: WorkspaceCreationPolicy = {
+          allowMemberCreateWorkspace: Boolean(policy.allowMemberCreateWorkspace),
+        };
+        await ctx.db.query(
+          `INSERT INTO auth_system_settings (key, value_json, updated_at)
+           VALUES ('workspace_creation_policy', $1, NOW())
+           ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+          [JSON.stringify(next)]
+        );
+        await ctx.security.audit({
+          principal: actor,
+          action: 'workspace.policy.update',
+          decision: 'allow',
+          metadata: { ...next },
+        });
+        return next;
+      },
+      regenerateWorkspaceInviteCode: async (actor: Principal, workspaceId: string) => {
+        ctx.security.assertPermission(actor, 'org.users.manage');
+        if (workspaceId !== actor.workspaceId) {
+          throw new Error('只能在当前激活的团队中重置邀请码');
+        }
+        const nextCode = generateInviteCode();
+        await ctx.db.query('UPDATE workspaces SET invite_code = $1 WHERE id = $2', [
+          nextCode,
+          workspaceId,
+        ]);
+        await ctx.security.audit({
+          principal: actor,
+          action: 'workspace.invite_code.regenerate',
+          resource: workspaceId,
+          decision: 'allow',
+        });
+        return { workspaceId, inviteCode: nextCode };
+      },
+    };
+
+    const directoryProvider: DirectoryProviderContract = {
+      listUsers: async (workspaceId: string): Promise<DirectoryUser[]> => {
+        const [rows, sessRows] = await Promise.all([
+          ctx.db.query<UserRow>(
+            `${MEMBER_SELECT} WHERE m.workspace_id = $1 ORDER BY m.joined_at ASC, u.created_at ASC`,
+            [workspaceId]
+          ),
+          ctx.db.query<{ user_id: string; cnt: string }>(
+            'SELECT user_id, COUNT(*)::text AS cnt FROM sessions WHERE expires_at > NOW() GROUP BY user_id'
+          ),
+        ]);
+        const sessMap = new Map(sessRows.map((s) => [s.user_id, Number(s.cnt)]));
+        return rows.map((r) => serializeDirectoryUser(r, sessMap.get(r.id) ?? 0));
+      },
+      getUserById: async (userId: string): Promise<DirectoryUser | null> => {
+        const rows = await ctx.db.query<UserRow>(
+          `${MEMBER_SELECT} WHERE u.id = $1 ORDER BY CASE WHEN m.workspace_id = 'ws_default' THEN 0 ELSE 1 END, m.joined_at ASC LIMIT 1`,
+          [userId]
+        );
+        const r = rows[0];
+        if (!r) {
+          const rawRows = await ctx.db.query<UserRow>('SELECT * FROM users WHERE id = $1', [userId]);
+          if (!rawRows[0]) return null;
+          return serializeDirectoryUser(rawRows[0], 0);
+        }
+        const sess = await ctx.db.query<{ cnt: string }>(
+          'SELECT COUNT(*)::text AS cnt FROM sessions WHERE user_id = $1 AND expires_at > NOW()',
+          [userId]
+        );
+        return serializeDirectoryUser(r, Number(sess[0]?.cnt ?? 0));
+      },
+      listDepartments: async (workspaceId: string): Promise<Department[]> => {
+        const rows = await ctx.db.query<DeptRow>(
+          'SELECT * FROM departments WHERE workspace_id = $1 ORDER BY created_at ASC',
+          [workspaceId]
+        );
+        return rows.map((d) => ({
+          id: d.id,
+          workspaceId: d.workspace_id,
+          name: d.name,
+          parentId: d.parent_id,
+          leaderUserId: d.leader_user_id ?? null,
+          description: d.description ?? undefined,
+          createdAt: typeof d.created_at === 'string' ? d.created_at : d.created_at.toISOString(),
+        }));
+      },
+      listRoles: async (workspaceId: string): Promise<RoleDefinition[]> => {
+        await syncNewPluginDefaultPermissions(workspaceId);
+        const rows = await ctx.db.query<RoleRow>(
+          'SELECT * FROM roles WHERE workspace_id = $1 ORDER BY is_system DESC, role_key ASC',
+          [workspaceId]
+        );
+        return rows.map((r) => ({
+          id: r.id,
+          workspaceId: r.workspace_id,
+          key: r.role_key,
+          name: r.name,
+          description: r.description ?? undefined,
+          permissions: JSON.parse(r.permissions_json) as string[],
+          isSystem: r.is_system,
+        }));
+      },
+      resolvePermissionsForRoles,
+    };
+
+    ctx.capabilities.register('cap:identity/v1', identityProvider);
+    ctx.capabilities.register('cap:directory/v1', directoryProvider);
+
+    // ==================== Actions ====================
+
+    /** First-time super admin setup when auth plugin is newly enabled */
+    ctx.actions.register('setup_admin', async (payload) => {
+      const hasAny = await identityProvider.hasUsers!();
+      if (hasAny) {
+        throw new Error('超级管理员已初始化，请直接登录');
+      }
+      const username = String(payload.username ?? 'admin').trim().toLowerCase();
+      const displayName = String(payload.displayName ?? '超级管理员').trim();
+      const password = String(payload.password ?? '');
+      const email = payload.email ? String(payload.email) : `${username}@company.local`;
+
+      const id = `usr_${randomUUID().slice(0, 10)}`;
+      const hash = hashPassword(password);
+
+      await ctx.db.query(
+        `INSERT INTO users (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'dept_hq', $7, 'active')`,
+        [id, DEFAULT_WS, username, displayName, email, hash, JSON.stringify(['admin'])]
+      );
+      await ctx.db.query(
+        `INSERT INTO workspace_memberships (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+         VALUES ($1, $2, 'dept_hq', $3, '[]', '[]', 'active')
+         ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+        [DEFAULT_WS, id, JSON.stringify(['admin'])]
+      );
+      await ctx.db.query(
+        `UPDATE workspaces SET owner_user_id = $1 WHERE id = $2 AND owner_user_id = 'system'`,
+        [id, DEFAULT_WS]
+      );
+
+      const member = (await loadMemberRow(DEFAULT_WS, id))!;
+      const session = await issueSession(member, DEFAULT_WS);
+      await ctx.security.audit({
+        principal: session.principal,
+        action: 'auth.setup_admin',
+        decision: 'allow',
+        metadata: { username },
+      });
+      return session;
+    });
+
+    ctx.actions.register('login', async (payload) => {
+      const username = String(payload.username ?? '').trim();
+      const password = String(payload.password ?? '');
+      const session = await identityProvider.authenticate!({ username, password });
+      await ctx.security.audit({
+        principal: session.principal,
+        action: 'auth.login',
+        decision: 'allow',
+      });
+      return session;
+    });
+
+    ctx.actions.register('create_user', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const username = String(payload.username ?? '').trim().toLowerCase();
+      const displayName = String(payload.displayName ?? username).trim();
+      const password = String(payload.password ?? '');
+      const email =
+        payload.email !== undefined && String(payload.email).trim()
+          ? String(payload.email).trim()
+          : `${username}@company.local`;
+      const phone = payload.phone ? String(payload.phone).trim() : null;
+      const jobTitle = payload.jobTitle ? String(payload.jobTitle).trim() : null;
+      const employeeNo = payload.employeeNo ? String(payload.employeeNo).trim() : null;
+      const departmentId =
+        payload.departmentId === null || payload.departmentId === ''
+          ? null
+          : payload.departmentId
+            ? String(payload.departmentId)
+            : defaultMemberDeptIdFor(principal.workspaceId);
+      const roles =
+        Array.isArray(payload.roles) && payload.roles.length > 0
+          ? uniqueStrings(payload.roles.map(String))
+          : ['member'];
+      const directGrants = Array.isArray(payload.directGrants)
+        ? uniqueStrings(payload.directGrants.map(String)).filter((p) => p !== '*')
+        : [];
+      const directDenies = Array.isArray(payload.directDenies)
+        ? uniqueStrings(payload.directDenies.map(String)).filter((p) => p !== '*')
+        : [];
+
+      if (!/^[a-z0-9._-]{2,32}$/.test(username)) {
+        throw new Error('用户名仅支持 2-32 位小写字母、数字和 ._-');
+      }
+      if (!displayName || displayName.length > 60) {
+        throw new Error('显示姓名不能为空且不超过 60 字');
+      }
+      if (password.length < 6) {
+        throw new Error('初始密码长度至少为 6 位');
+      }
+      const existing = await ctx.db.query<{ id: string }>(
+        'SELECT id FROM users WHERE username = $1',
+        [username]
+      );
+      if (existing.length > 0) {
+        throw new Error(`用户名 @${username} 已存在，请更换其他登录名`);
+      }
+
+      const id = `usr_${randomUUID().slice(0, 10)}`;
+      const hash = hashPassword(password);
+      await ctx.db.query(
+        `INSERT INTO users
+         (id, workspace_id, username, display_name, email, phone, job_title, employee_no, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active')`,
+        [
+          id,
+          principal.workspaceId,
+          username,
+          displayName,
+          email,
+          phone,
+          jobTitle,
+          employeeNo,
+          hash,
+          departmentId,
+          JSON.stringify(roles),
+          JSON.stringify(directGrants),
+          JSON.stringify(directDenies),
+        ]
+      );
+      await ctx.db.query(
+        `INSERT INTO workspace_memberships
+         (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, job_title, employee_no, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')
+         ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+        [
+          principal.workspaceId,
+          id,
+          departmentId,
+          JSON.stringify(roles),
+          JSON.stringify(directGrants),
+          JSON.stringify(directDenies),
+          jobTitle,
+          employeeNo,
+        ]
+      );
+
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.create',
+        resource: id,
+        decision: 'allow',
+        metadata: { username, roles, departmentId, jobTitle },
+      });
+
+      const createdRow = await loadMemberRow(principal.workspaceId, id);
+      const created = createdRow ? serializeDirectoryUser(createdRow, 0) : await directoryProvider.getUserById(id);
+      ctx.events.publish('org.updated', { entity: 'user', action: 'create', id });
+      return { user: created };
+    });
+
+    /** Invite/add an existing account on this server into the current workspace by exact username */
+    ctx.actions.register('add_existing_member', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const username = String(payload.username ?? '').trim().toLowerCase().replace(/^@/, '');
+      if (!username) throw new Error('请输入要加入本团队的账号用户名');
+      const roles =
+        Array.isArray(payload.roles) && payload.roles.length > 0
+          ? uniqueStrings(payload.roles.map(String))
+          : ['member'];
+      const departmentId =
+        payload.departmentId === null || payload.departmentId === ''
+          ? null
+          : payload.departmentId
+            ? String(payload.departmentId)
+            : defaultMemberDeptIdFor(principal.workspaceId);
+
+      const userRows = await ctx.db.query<UserRow>(
+        `SELECT * FROM users WHERE username = $1 AND status = 'active'`,
+        [username]
+      );
+      const account = userRows[0];
+      if (!account) {
+        throw new Error(`未找到处于启用状态的账号 @${username}`);
+      }
+      const existing = await loadMemberRow(principal.workspaceId, account.id);
+      if (existing) {
+        if (existing.status === 'active') {
+          throw new Error(`@${username} 已经是当前团队成员`);
+        }
+        await ctx.db.query(
+          `UPDATE workspace_memberships SET status = 'active', roles_json = $1, department_id = $2 WHERE workspace_id = $3 AND user_id = $4`,
+          [JSON.stringify(roles), departmentId, principal.workspaceId, account.id]
+        );
+      } else {
+        await ctx.db.query(
+          `INSERT INTO workspace_memberships
+           (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+           VALUES ($1, $2, $3, $4, '[]', '[]', 'active')`,
+          [principal.workspaceId, account.id, departmentId, JSON.stringify(roles)]
+        );
+      }
+      await ctx.security.audit({
+        principal,
+        action: 'org.member.add_existing',
+        resource: account.id,
+        decision: 'allow',
+        metadata: { username, roles, departmentId },
+      });
+      const added = await loadMemberRow(principal.workspaceId, account.id);
+      ctx.events.publish('org.updated', { entity: 'user', action: 'add_existing', id: account.id });
+      return { user: added ? serializeDirectoryUser(added, 0) : null };
+    });
+
+    /** Admin comprehensive member edit (profile, department, roles, direct permission overrides, status) */
+    ctx.actions.register('update_user', async (payload, { principal }) => {
+      const userId = String(payload.userId ?? '').trim();
+      if (!userId) throw new Error('缺少目标成员 userId');
+
+      const touchesProfileOrAccount =
+        payload.displayName !== undefined ||
+        payload.email !== undefined ||
+        payload.phone !== undefined ||
+        payload.jobTitle !== undefined ||
+        payload.employeeNo !== undefined ||
+        payload.departmentId !== undefined ||
+        payload.status !== undefined;
+      const touchesPermissions =
+        payload.roles !== undefined ||
+        payload.directGrants !== undefined ||
+        payload.directDenies !== undefined;
+
+      if (touchesProfileOrAccount || !touchesPermissions) {
+        ctx.security.assertPermission(principal, 'org.users.manage');
+      }
+      if (touchesPermissions) {
+        ctx.security.assertPermission(principal, 'org.roles.manage');
+      }
+
+      const current = await loadMemberRow(principal.workspaceId, userId);
+      if (!current) throw new Error('目标成员不存在');
+
+      const nextDisplayName =
+        payload.displayName !== undefined ? String(payload.displayName).trim() : current.display_name;
+      if (!nextDisplayName || nextDisplayName.length > 60) {
+        throw new Error('显示姓名不能为空且不超过 60 字');
+      }
+
+      const nextEmail =
+        payload.email !== undefined
+          ? String(payload.email).trim() || null
+          : current.email;
+      if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+        throw new Error('邮箱格式不正确');
+      }
+
+      const nextPhone =
+        payload.phone !== undefined ? String(payload.phone).trim() || null : (current.phone ?? null);
+      const nextJobTitle =
+        payload.jobTitle !== undefined
+          ? String(payload.jobTitle).trim() || null
+          : (current.job_title ?? null);
+      const nextEmployeeNo =
+        payload.employeeNo !== undefined
+          ? String(payload.employeeNo).trim() || null
+          : (current.employee_no ?? null);
+      const nextDepartmentId =
+        payload.departmentId !== undefined
+          ? payload.departmentId
+            ? String(payload.departmentId)
+            : null
+          : current.department_id;
+
+      const currentRoles = parseStringArray(current.roles_json);
+      const nextRoles =
+        payload.roles !== undefined
+          ? uniqueStrings((Array.isArray(payload.roles) ? payload.roles : []).map(String))
+          : currentRoles;
+      if (nextRoles.length === 0) {
+        throw new Error('成员至少需要分配 1 个角色');
+      }
+
+      const nextDirectGrants =
+        payload.directGrants !== undefined
+          ? uniqueStrings((Array.isArray(payload.directGrants) ? payload.directGrants : []).map(String)).filter(
+              (p) => p !== '*'
+            )
+          : parseStringArray(current.direct_grants_json);
+      const nextDirectDenies =
+        payload.directDenies !== undefined
+          ? uniqueStrings((Array.isArray(payload.directDenies) ? payload.directDenies : []).map(String)).filter(
+              (p) => p !== '*'
+            )
+          : parseStringArray(current.direct_denies_json);
+      // Ensure a permission is never simultaneously granted and denied
+      const denySet = new Set(nextDirectDenies);
+      const cleanGrants = nextDirectGrants.filter((p) => !denySet.has(p));
+
+      const nextStatus: 'active' | 'disabled' =
+        payload.status === 'disabled'
+          ? 'disabled'
+          : payload.status === 'active'
+            ? 'active'
+            : current.status;
+
+      if (nextStatus === 'disabled' && userId === principal.id) {
+        throw new Error('不能停用当前登录的管理员自身账号');
+      }
+
+      await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
+        u.id === userId
+          ? { status: nextStatus, roles: nextRoles }
+          : { status: u.status, roles: parseStringArray(u.roles_json) }
+      );
+
+      await ctx.db.query(
+        `UPDATE users
+         SET display_name = $1,
+             email = $2,
+             phone = $3
+         WHERE id = $4`,
+        [nextDisplayName, nextEmail, nextPhone, userId]
+      );
+      await ctx.db.query(
+        `UPDATE workspace_memberships
+         SET job_title = $1,
+             employee_no = $2,
+             department_id = $3,
+             roles_json = $4,
+             direct_grants_json = $5,
+             direct_denies_json = $6,
+             status = $7
+         WHERE workspace_id = $8 AND user_id = $9`,
+        [
+          nextJobTitle,
+          nextEmployeeNo,
+          nextDepartmentId,
+          JSON.stringify(nextRoles),
+          JSON.stringify(cleanGrants),
+          JSON.stringify(nextDirectDenies),
+          nextStatus,
+          principal.workspaceId,
+          userId,
+        ]
+      );
+
+      if (nextStatus === 'disabled') {
+        const remainingActive = await ctx.db.query<{ c: string }>(
+          `SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1 AND status = 'active'`,
+          [userId]
+        );
+        if (Number(remainingActive[0]?.c ?? 0) === 0) {
+          await ctx.db.query(`UPDATE users SET status = 'disabled' WHERE id = $1`, [userId]);
+          await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+        } else {
+          await ctx.db.query(
+            'DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2',
+            [userId, principal.workspaceId]
+          );
+        }
+      } else {
+        await ctx.db.query(`UPDATE users SET status = 'active' WHERE id = $1`, [userId]);
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.update',
+        resource: userId,
+        decision: 'allow',
+        metadata: {
+          displayName: nextDisplayName,
+          departmentId: nextDepartmentId,
+          roles: nextRoles,
+          directGrants: cleanGrants,
+          directDenies: nextDirectDenies,
+          status: nextStatus,
+        },
+      });
+
+      const updatedRow = await loadMemberRow(principal.workspaceId, userId);
+      const updatedUser = updatedRow ? serializeDirectoryUser(updatedRow) : await directoryProvider.getUserById(userId);
+      const effectivePermissions = await resolveEffectivePermissions(
+        principal.workspaceId,
+        nextRoles,
+        cleanGrants,
+        nextDirectDenies
+      );
+      ctx.events.publish('org.updated', { entity: 'user', action: 'update', id: userId });
+      return { user: updatedUser, effectivePermissions };
+    });
+
+    ctx.actions.register('update_user_roles', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.roles.manage');
+      const userId = String(payload.userId ?? '').trim();
+      const roles = Array.isArray(payload.roles) ? uniqueStrings(payload.roles.map(String)) : [];
+      if (!userId || roles.length === 0) {
+        throw new Error('userId 与 roles 不能为空');
+      }
+      await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
+        u.id === userId
+          ? { status: u.status, roles }
+          : { status: u.status, roles: parseStringArray(u.roles_json) }
+      );
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET roles_json = $1 WHERE user_id = $2 AND workspace_id = $3',
+        [JSON.stringify(roles), userId, principal.workspaceId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.roles.update',
+        resource: userId,
+        decision: 'allow',
+        metadata: { roles },
+      });
+      ctx.events.publish('org.updated', { entity: 'user', action: 'roles', id: userId });
+      const updated = await loadMemberRow(principal.workspaceId, userId);
+      return { user: updated ? serializeDirectoryUser(updated) : null };
+    });
+
+    /** Fine-grained per-user permission overrides (direct grants & denies on top of roles) */
+    ctx.actions.register('update_user_permissions', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.roles.manage');
+      const userId = String(payload.userId ?? '').trim();
+      if (!userId) throw new Error('缺少目标成员 userId');
+      const current = await loadMemberRow(principal.workspaceId, userId);
+      if (!current) throw new Error('目标成员不存在');
+
+      const directDenies = uniqueStrings(
+        (Array.isArray(payload.directDenies) ? payload.directDenies : []).map(String)
+      ).filter((p) => p !== '*');
+      const denySet = new Set(directDenies);
+      const directGrants = uniqueStrings(
+        (Array.isArray(payload.directGrants) ? payload.directGrants : []).map(String)
+      ).filter((p) => p !== '*' && !denySet.has(p));
+
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET direct_grants_json = $1, direct_denies_json = $2 WHERE user_id = $3 AND workspace_id = $4',
+        [JSON.stringify(directGrants), JSON.stringify(directDenies), userId, principal.workspaceId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.permissions.update',
+        resource: userId,
+        decision: 'allow',
+        metadata: { directGrants, directDenies },
+      });
+      const roles = parseStringArray(current.roles_json);
+      const effectivePermissions = await resolveEffectivePermissions(
+        principal.workspaceId,
+        roles,
+        directGrants,
+        directDenies
+      );
+      ctx.events.publish('org.updated', { entity: 'user', action: 'permissions', id: userId });
+      const updated = await loadMemberRow(principal.workspaceId, userId);
+      return { user: updated ? serializeDirectoryUser(updated) : null, effectivePermissions };
+    });
+
+    /** Freeze/disable or reactivate a member in the current workspace */
+    ctx.actions.register('set_user_status', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const userId = String(payload.userId ?? '').trim();
+      const status = payload.status === 'disabled' ? 'disabled' : 'active';
+      if (!userId) throw new Error('缺少目标成员 userId');
+      if (status === 'disabled' && userId === principal.id) {
+        throw new Error('不能停用当前登录的管理员自身账号');
+      }
+      await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
+        u.id === userId
+          ? { status, roles: parseStringArray(u.roles_json) }
+          : { status: u.status, roles: parseStringArray(u.roles_json) }
+      );
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET status = $1 WHERE user_id = $2 AND workspace_id = $3',
+        [status, userId, principal.workspaceId]
+      );
+      if (status === 'disabled') {
+        const remaining = await ctx.db.query<{ c: string }>(
+          `SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1 AND status = 'active'`,
+          [userId]
+        );
+        if (Number(remaining[0]?.c ?? 0) === 0) {
+          await ctx.db.query(`UPDATE users SET status = 'disabled' WHERE id = $1`, [userId]);
+          await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+        } else {
+          await ctx.db.query(
+            'DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2',
+            [userId, principal.workspaceId]
+          );
+        }
+      } else {
+        await ctx.db.query(`UPDATE users SET status = 'active' WHERE id = $1`, [userId]);
+      }
+      await ctx.security.audit({
+        principal,
+        action: status === 'disabled' ? 'org.user.disable' : 'org.user.enable',
+        resource: userId,
+        decision: 'allow',
+        metadata: { status },
+      });
+      ctx.events.publish('org.updated', { entity: 'user', action: 'status', id: userId });
+      const updated = await loadMemberRow(principal.workspaceId, userId);
+      return { user: updated ? serializeDirectoryUser(updated) : null };
+    });
+
+    /** Admin reset member password (with optional forced session sign-out) */
+    ctx.actions.register('admin_reset_password', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const userId = String(payload.userId ?? '').trim();
+      const newPassword = String(payload.newPassword ?? '');
+      const revokeSessions = payload.revokeSessions !== false;
+      if (!userId) throw new Error('缺少目标成员 userId');
+      if (newPassword.length < 6) {
+        throw new Error('重置后的新密码长度至少为 6 位');
+      }
+      const member = await loadMemberRow(principal.workspaceId, userId);
+      if (!member) throw new Error('目标成员不存在');
+      const nextHash = hashPassword(newPassword);
+      await ctx.db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [nextHash, userId]);
+      if (revokeSessions) {
+        await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+      }
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.password.reset',
+        resource: userId,
+        decision: 'allow',
+        metadata: { revokeSessions },
+      });
+      ctx.events.publish('org.updated', { entity: 'user', action: 'password_reset', id: userId });
+      return { ok: true, revokedSessions: revokeSessions };
+    });
+
+    /** Force sign out a member across all active devices */
+    ctx.actions.register('revoke_user_sessions', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const userId = String(payload.userId ?? '').trim();
+      if (!userId) throw new Error('缺少目标成员 userId');
+      const deleted = await ctx.db.query<{ token_hash: string }>(
+        'DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash',
+        [userId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.sessions.revoke',
+        resource: userId,
+        decision: 'allow',
+        metadata: { revokedCount: deleted.length },
+      });
+      ctx.events.publish('org.updated', { entity: 'user', action: 'sessions_revoked', id: userId });
+      return { ok: true, revokedCount: deleted.length };
+    });
+
+    /** Remove member from current workspace (and delete account if no other workspace memberships remain) */
+    ctx.actions.register('delete_user', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const userId = String(payload.userId ?? '').trim();
+      if (!userId) throw new Error('缺少目标成员 userId');
+      if (userId === principal.id) {
+        throw new Error('不能删除当前登录的管理员自身账号');
+      }
+      const target = await loadMemberRow(principal.workspaceId, userId);
+      if (!target) throw new Error('目标成员不存在');
+
+      await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
+        u.id === userId
+          ? { status: 'disabled', roles: [] }
+          : { status: u.status, roles: parseStringArray(u.roles_json) }
+      );
+
+      await ctx.db.query(
+        'UPDATE departments SET leader_user_id = NULL WHERE leader_user_id = $1 AND workspace_id = $2',
+        [userId, principal.workspaceId]
+      );
+      await ctx.db.query(
+        'DELETE FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2',
+        [userId, principal.workspaceId]
+      );
+      await ctx.db.query(
+        'DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2',
+        [userId, principal.workspaceId]
+      );
+      const otherMemberships = await ctx.db.query<{ c: string }>(
+        'SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1',
+        [userId]
+      );
+      if (Number(otherMemberships[0]?.c ?? 0) === 0) {
+        await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+        await ctx.db.query('DELETE FROM users WHERE id = $1', [userId]);
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'org.user.delete',
+        resource: userId,
+        decision: 'allow',
+        metadata: { username: target.username, displayName: target.display_name },
+      });
+      ctx.events.publish('org.updated', { entity: 'user', action: 'delete', id: userId });
+      return { ok: true, deletedUserId: userId };
+    });
+
+    /** Batch member operations (move department, replace roles, enable/disable) */
+    ctx.actions.register('batch_update_users', async (payload, { principal }) => {
+      const userIds = Array.isArray(payload.userIds)
+        ? uniqueStrings(payload.userIds.map(String))
+        : [];
+      if (userIds.length === 0) throw new Error('请先勾选至少 1 名成员');
+
+      const hasRoles = payload.roles !== undefined;
+      const hasDept = payload.departmentId !== undefined;
+      const hasStatus = payload.status !== undefined;
+      if (hasDept || hasStatus) ctx.security.assertPermission(principal, 'org.users.manage');
+      if (hasRoles) ctx.security.assertPermission(principal, 'org.roles.manage');
+
+      const idSet = new Set(userIds);
+      const nextRoles = hasRoles
+        ? uniqueStrings((Array.isArray(payload.roles) ? payload.roles : []).map(String))
+        : undefined;
+      if (hasRoles && (!nextRoles || nextRoles.length === 0)) {
+        throw new Error('批量角色配置至少需要 1 个角色');
+      }
+      const nextStatus: 'active' | 'disabled' | undefined = hasStatus
+        ? payload.status === 'disabled'
+          ? 'disabled'
+          : 'active'
+        : undefined;
+      if (nextStatus === 'disabled' && idSet.has(principal.id)) {
+        throw new Error('批量停用列表不能包含当前登录的管理员自身');
+      }
+
+      if (hasRoles || hasStatus) {
+        await assertRetainsActiveAdmin(principal.workspaceId, (u) => {
+          if (!idSet.has(u.id)) {
+            return { status: u.status, roles: parseStringArray(u.roles_json) };
+          }
+          return {
+            status: nextStatus ?? u.status,
+            roles: nextRoles ?? parseStringArray(u.roles_json),
+          };
+        });
+      }
+
+      const nextDept = hasDept ? (payload.departmentId ? String(payload.departmentId) : null) : undefined;
+      for (const uid of userIds) {
+        if (hasDept) {
+          await ctx.db.query(
+            'UPDATE workspace_memberships SET department_id = $1 WHERE user_id = $2 AND workspace_id = $3',
+            [nextDept ?? null, uid, principal.workspaceId]
+          );
+        }
+        if (hasRoles && nextRoles) {
+          await ctx.db.query(
+            'UPDATE workspace_memberships SET roles_json = $1 WHERE user_id = $2 AND workspace_id = $3',
+            [JSON.stringify(nextRoles), uid, principal.workspaceId]
+          );
+        }
+        if (hasStatus && nextStatus) {
+          await ctx.db.query(
+            'UPDATE workspace_memberships SET status = $1 WHERE user_id = $2 AND workspace_id = $3',
+            [nextStatus, uid, principal.workspaceId]
+          );
+          if (nextStatus === 'disabled') {
+            const rem = await ctx.db.query<{ c: string }>(
+              `SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1 AND status = 'active'`,
+              [uid]
+            );
+            if (Number(rem[0]?.c ?? 0) === 0) {
+              await ctx.db.query(`UPDATE users SET status = 'disabled' WHERE id = $1`, [uid]);
+              await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [uid]);
+            } else {
+              await ctx.db.query(
+                'DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2',
+                [uid, principal.workspaceId]
+              );
+            }
+          } else {
+            await ctx.db.query(`UPDATE users SET status = 'active' WHERE id = $1`, [uid]);
+          }
+        }
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'org.users.batch_update',
+        decision: 'allow',
+        metadata: { userIds, departmentId: nextDept, roles: nextRoles, status: nextStatus },
+      });
+      ctx.events.publish('org.updated', { entity: 'users', action: 'batch_update' });
+      return { ok: true, updatedCount: userIds.length };
+    });
+
+    ctx.actions.register('upsert_role', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.roles.manage');
+      await syncNewPluginDefaultPermissions(principal.workspaceId);
+      const key = String(payload.key ?? '').trim().toLowerCase();
+      const name = String(payload.name ?? key).trim();
+      const description = payload.description ? String(payload.description).trim() : '';
+      const rawPerms = Array.isArray(payload.permissions) ? uniqueStrings(payload.permissions.map(String)) : [];
+      if (!/^[a-z0-9_-]{2,32}$/.test(key)) {
+        throw new Error('角色标识仅支持 2-32 位小写字母、数字、下划线或连字符');
+      }
+      if (!name || name.length > 48) {
+        throw new Error('角色名称不能为空且不超过 48 字');
+      }
+      const permissions = key === 'admin' ? ['*'] : rawPerms.filter((p) => p !== '*');
+      const id = roleIdFor(principal.workspaceId, key);
+      await ctx.db.query(
+        `INSERT INTO roles (id, workspace_id, role_key, name, description, permissions_json, is_system)
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE)
+         ON CONFLICT (workspace_id, role_key)
+         DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, permissions_json = EXCLUDED.permissions_json`,
+        [id, principal.workspaceId, key, name, description, JSON.stringify(permissions)]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.role.upsert',
+        resource: key,
+        decision: 'allow',
+        metadata: { name, permissions },
+      });
+      ctx.events.publish('org.updated', { entity: 'role', action: 'upsert', id: key });
+      return { roles: await directoryProvider.listRoles(principal.workspaceId) };
+    });
+
+    /** Delete a custom role and safely fall back affected users to 'member' if needed */
+    ctx.actions.register('delete_role', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.roles.manage');
+      const key = String(payload.key ?? '').trim().toLowerCase();
+      if (!key) throw new Error('缺少角色标识 key');
+      const rows = await ctx.db.query<RoleRow>(
+        'SELECT * FROM roles WHERE workspace_id = $1 AND role_key = $2',
+        [principal.workspaceId, key]
+      );
+      const role = rows[0];
+      if (!role) throw new Error('目标角色不存在');
+      if (role.is_system || ['admin', 'manager', 'member'].includes(key)) {
+        throw new Error(`系统内置角色「${role.name}」不可删除`);
+      }
+
+      const users = await ctx.db.query<UserRow>(
+        `${MEMBER_SELECT} WHERE m.workspace_id = $1`,
+        [principal.workspaceId]
+      );
+      for (const u of users) {
+        const curRoles = parseStringArray(u.roles_json);
+        if (curRoles.includes(key)) {
+          const next = curRoles.filter((rk) => rk !== key);
+          if (next.length === 0) next.push('member');
+          await ctx.db.query(
+            'UPDATE workspace_memberships SET roles_json = $1 WHERE user_id = $2 AND workspace_id = $3',
+            [JSON.stringify(next), u.id, principal.workspaceId]
+          );
+        }
+      }
+      await ctx.db.query('DELETE FROM roles WHERE id = $1 AND workspace_id = $2', [
+        role.id,
+        principal.workspaceId,
+      ]);
+      await ctx.security.audit({
+        principal,
+        action: 'org.role.delete',
+        resource: key,
+        decision: 'allow',
+        metadata: { name: role.name },
+      });
+      ctx.events.publish('org.updated', { entity: 'role', action: 'delete', id: key });
+      return { roles: await directoryProvider.listRoles(principal.workspaceId) };
+    });
+
+    /** Assign or remove a single role for a user directly from Role Management view */
+    ctx.actions.register('set_role_member', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.roles.manage');
+      const roleKey = String(payload.roleKey ?? '').trim().toLowerCase();
+      const userId = String(payload.userId ?? '').trim();
+      const assign = Boolean(payload.assign);
+      if (!roleKey || !userId) throw new Error('缺少 roleKey 或 userId');
+
+      const [roleRows, target] = await Promise.all([
+        ctx.db.query<RoleRow>(
+          'SELECT * FROM roles WHERE workspace_id = $1 AND role_key = $2',
+          [principal.workspaceId, roleKey]
+        ),
+        loadMemberRow(principal.workspaceId, userId),
+      ]);
+      if (roleRows.length === 0) throw new Error('目标角色不存在');
+      if (!target) throw new Error('目标成员不存在');
+
+      const curRoles = parseStringArray(target.roles_json);
+      let nextRoles = assign
+        ? uniqueStrings([...curRoles, roleKey])
+        : curRoles.filter((r) => r !== roleKey);
+      if (nextRoles.length === 0) {
+        if (roleKey === 'member') {
+          throw new Error('成员至少需要保留 1 个角色，请先为其分配其他角色');
+        }
+        nextRoles = ['member'];
+      }
+
+      await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
+        u.id === userId
+          ? { status: u.status, roles: nextRoles }
+          : { status: u.status, roles: parseStringArray(u.roles_json) }
+      );
+
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET roles_json = $1 WHERE user_id = $2 AND workspace_id = $3',
+        [JSON.stringify(nextRoles), userId, principal.workspaceId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: assign ? 'org.role.member.add' : 'org.role.member.remove',
+        resource: `${roleKey}:${userId}`,
+        decision: 'allow',
+        metadata: { roleKey, userId, nextRoles },
+      });
+      ctx.events.publish('org.updated', { entity: 'role_member', id: roleKey });
+      const updated = await loadMemberRow(principal.workspaceId, userId);
+      return { user: updated ? serializeDirectoryUser(updated) : null };
+    });
+
+    ctx.actions.register('create_department', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.departments.manage');
+      const name = String(payload.name ?? '').trim();
+      const parentId =
+        payload.parentId === null || payload.parentId === ''
+          ? null
+          : payload.parentId
+            ? String(payload.parentId)
+            : rootDeptIdFor(principal.workspaceId);
+      const leaderUserId = payload.leaderUserId ? String(payload.leaderUserId) : null;
+      const description = payload.description ? String(payload.description).trim() : null;
+      if (!name || name.length > 60) throw new Error('部门名称不能为空且不超过 60 字');
+      const id = `dept_${randomUUID().slice(0, 8)}`;
+      await ctx.db.query(
+        'INSERT INTO departments (id, workspace_id, name, parent_id, leader_user_id, description) VALUES ($1, $2, $3, $4, $5, $6)',
+        [id, principal.workspaceId, name, parentId, leaderUserId, description]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.department.create',
+        resource: id,
+        decision: 'allow',
+        metadata: { name, parentId, leaderUserId },
+      });
+      ctx.events.publish('org.updated', { entity: 'department', action: 'create', id });
+      return { departmentId: id, departments: await directoryProvider.listDepartments(principal.workspaceId) };
+    });
+
+    /** Rename, reparent (with cycle protection), or set leader/description on a department */
+    ctx.actions.register('update_department', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.departments.manage');
+      const departmentId = String(payload.departmentId ?? '').trim();
+      if (!departmentId) throw new Error('缺少部门 departmentId');
+
+      const allDepts = await ctx.db.query<DeptRow>(
+        'SELECT * FROM departments WHERE workspace_id = $1',
+        [principal.workspaceId]
+      );
+      const deptMap = new Map(allDepts.map((d) => [d.id, d]));
+      const current = deptMap.get(departmentId);
+      if (!current) throw new Error('目标部门不存在');
+
+      const nextName = payload.name !== undefined ? String(payload.name).trim() : current.name;
+      if (!nextName || nextName.length > 60) throw new Error('部门名称不能为空且不超过 60 字');
+
+      const nextParentId =
+        payload.parentId !== undefined
+          ? payload.parentId
+            ? String(payload.parentId)
+            : null
+          : current.parent_id;
+
+      // Cycle detection when moving department in hierarchy
+      if (nextParentId) {
+        if (nextParentId === departmentId) {
+          throw new Error('不能将部门设置为自身的子部门');
+        }
+        if (!deptMap.has(nextParentId)) {
+          throw new Error('指定的上级部门不存在');
+        }
+        let cursor: string | null = nextParentId;
+        const visited = new Set<string>([departmentId]);
+        while (cursor) {
+          if (visited.has(cursor)) {
+            throw new Error('不能将部门移动到自身或其下级子部门中');
+          }
+          visited.add(cursor);
+          cursor = deptMap.get(cursor)?.parent_id ?? null;
+        }
+      }
+
+      const nextLeader =
+        payload.leaderUserId !== undefined
+          ? payload.leaderUserId
+            ? String(payload.leaderUserId)
+            : null
+          : (current.leader_user_id ?? null);
+      const nextDesc =
+        payload.description !== undefined
+          ? String(payload.description).trim() || null
+          : (current.description ?? null);
+
+      await ctx.db.query(
+        `UPDATE departments
+         SET name = $1, parent_id = $2, leader_user_id = $3, description = $4
+         WHERE id = $5 AND workspace_id = $6`,
+        [nextName, nextParentId, nextLeader, nextDesc, departmentId, principal.workspaceId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'org.department.update',
+        resource: departmentId,
+        decision: 'allow',
+        metadata: { name: nextName, parentId: nextParentId, leaderUserId: nextLeader },
+      });
+      ctx.events.publish('org.updated', { entity: 'department', action: 'update', id: departmentId });
+      return { departments: await directoryProvider.listDepartments(principal.workspaceId) };
+    });
+
+    /** Delete a department and safely re-parent its members and sub-departments */
+    ctx.actions.register('delete_department', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.departments.manage');
+      const departmentId = String(payload.departmentId ?? '').trim();
+      if (!departmentId) throw new Error('缺少部门 departmentId');
+      const rows = await ctx.db.query<DeptRow>(
+        'SELECT * FROM departments WHERE id = $1 AND workspace_id = $2',
+        [departmentId, principal.workspaceId]
+      );
+      const target = rows[0];
+      if (!target) throw new Error('目标部门不存在');
+      if (target.id === rootDeptIdFor(principal.workspaceId)) {
+        throw new Error('团队根部门不可删除，可修改名称或负责人');
+      }
+
+      const fallbackParent = target.parent_id ?? rootDeptIdFor(principal.workspaceId);
+      await ctx.db.query(
+        'UPDATE departments SET parent_id = $1 WHERE parent_id = $2 AND workspace_id = $3',
+        [target.parent_id, departmentId, principal.workspaceId]
+      );
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET department_id = $1 WHERE department_id = $2 AND workspace_id = $3',
+        [fallbackParent === departmentId ? null : fallbackParent, departmentId, principal.workspaceId]
+      );
+      await ctx.db.query('DELETE FROM departments WHERE id = $1 AND workspace_id = $2', [
+        departmentId,
+        principal.workspaceId,
+      ]);
+
+      await ctx.security.audit({
+        principal,
+        action: 'org.department.delete',
+        resource: departmentId,
+        decision: 'allow',
+        metadata: { name: target.name, fallbackParent },
+      });
+      ctx.events.publish('org.updated', { entity: 'department', action: 'delete', id: departmentId });
+      return { departments: await directoryProvider.listDepartments(principal.workspaceId) };
+    });
+
+    ctx.actions.register('list_org_state', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.directory.read');
+      const [users, departments, roles] = await Promise.all([
+        directoryProvider.listUsers(principal.workspaceId),
+        directoryProvider.listDepartments(principal.workspaceId),
+        directoryProvider.listRoles(principal.workspaceId),
+      ]);
+      const rolePermMap = new Map(roles.map((r) => [r.key, r.permissions]));
+      const enrichedUsers = users.map((u) => {
+        const roleUnion = new Set<string>();
+        for (const rk of u.roles) {
+          for (const p of rolePermMap.get(rk) ?? []) roleUnion.add(p);
+        }
+        let effectivePermissions: string[];
+        if (roleUnion.has('*')) {
+          effectivePermissions = ['*'];
+        } else {
+          const denySet = new Set(u.directDenies ?? []);
+          const eff = new Set<string>();
+          for (const p of roleUnion) if (!denySet.has(p)) eff.add(p);
+          for (const p of u.directGrants ?? []) if (p !== '*' && !denySet.has(p)) eff.add(p);
+          effectivePermissions = [...eff];
+        }
+        return {
+          ...u,
+          effectivePermissions,
+        };
+      });
+
+      const canManageUsers = ctx.security.checkPermission(principal, 'org.users.manage').allowed;
+      const canManageRoles = ctx.security.checkPermission(principal, 'org.roles.manage').allowed;
+      const canManageDepartments = ctx.security.checkPermission(
+        principal,
+        'org.departments.manage'
+      ).allowed;
+
+      return {
+        users: enrichedUsers,
+        departments,
+        roles,
+        capabilities: {
+          canManageUsers,
+          canManageRoles,
+          canManageDepartments,
+        },
+      };
+    });
+
+    /** Self-service profile update for the signed-in user */
+    ctx.actions.register('update_profile', async (payload, { principal }) => {
+      const displayName = String(payload.displayName ?? '').trim();
+      const email = payload.email !== undefined ? String(payload.email).trim() : undefined;
+      if (!displayName || displayName.length > 60) {
+        throw new Error('显示名称不能为空且不超过 60 字');
+      }
+      if (email !== undefined && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new Error('邮箱格式不正确');
+      }
+      await ctx.db.query(
+        'UPDATE users SET display_name = $1, email = COALESCE($2, email) WHERE id = $3',
+        [displayName, email ?? null, principal.id]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'auth.profile.update',
+        resource: principal.id,
+        decision: 'allow',
+        metadata: { displayName, email },
+      });
+      const updated = await loadMemberRow(principal.workspaceId, principal.id);
+      return { user: updated ? serializeDirectoryUser(updated) : await directoryProvider.getUserById(principal.id) };
+    });
+
+    /** Self-service password change with current-password scrypt verification */
+    ctx.actions.register('change_password', async (payload, { principal }) => {
+      const currentPassword = String(payload.currentPassword ?? '');
+      const newPassword = String(payload.newPassword ?? '');
+      if (newPassword.length < 6) {
+        throw new Error('新密码长度至少为 6 位');
+      }
+      const rows = await ctx.db.query<UserRow>('SELECT * FROM users WHERE id = $1', [principal.id]);
+      const user = rows[0];
+      if (!user) throw new Error('账号不存在');
+      if (!verifyPassword(currentPassword, user.password_hash)) {
+        await ctx.security.audit({
+          principal,
+          action: 'auth.password.change',
+          resource: principal.id,
+          decision: 'deny',
+          reason: 'Current password mismatch',
+        });
+        throw new Error('当前密码不正确');
+      }
+      const nextHash = hashPassword(newPassword);
+      await ctx.db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [nextHash, user.id]);
+      await ctx.security.audit({
+        principal,
+        action: 'auth.password.change',
+        resource: principal.id,
+        decision: 'allow',
+      });
+      return { ok: true };
+    });
+
+    /** Workspace profile rename / description update (workspace admin only) */
+    ctx.actions.register('update_workspace', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.users.manage');
+      const name = String(payload.name ?? '').trim();
+      const description =
+        payload.description !== undefined ? String(payload.description).trim() : undefined;
+      if (!name || name.length > 60) {
+        throw new Error('团队名称不能为空且不超过 60 字');
+      }
+      await ctx.db.query(
+        'UPDATE workspaces SET name = $1, description = COALESCE($2, description) WHERE id = $3',
+        [name, description ?? null, principal.workspaceId]
+      );
+      await ctx.security.audit({
+        principal,
+        action: 'workspace.update',
+        resource: principal.workspaceId,
+        decision: 'allow',
+        metadata: { name, description },
+      });
+      const list = await listUserWorkspaces(principal.id);
+      return { workspace: list.find((w) => w.id === principal.workspaceId) ?? null };
+    });
+  },
+
+  async exportData(ctx) {
+    const [workspaces, workspaceMemberships, departments, roles, users] = await Promise.all([
+      ctx.db.query('SELECT * FROM workspaces'),
+      ctx.db.query('SELECT * FROM workspace_memberships'),
+      ctx.db.query('SELECT * FROM departments'),
+      ctx.db.query('SELECT * FROM roles'),
+      ctx.db.query(
+        'SELECT id, workspace_id, username, display_name, email, phone, job_title, employee_no, department_id, roles_json, direct_grants_json, direct_denies_json, status, last_login_at, created_at FROM users'
+      ),
+    ]);
+    return { workspaces, workspaceMemberships, departments, roles, users };
+  },
+});

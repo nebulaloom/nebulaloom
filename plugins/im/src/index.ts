@@ -1,0 +1,1770 @@
+import { randomUUID } from 'node:crypto';
+import {
+  GLOBAL_WORKSPACE_ID,
+  InteractiveCardSchema,
+  type ChatBotDescriptor,
+  type ChatBotDirectoryCapabilityV1,
+  type InteractiveCard,
+  type MessagingCapabilityV1,
+} from '@nebulaloom/protocol';
+import { definePlugin } from '@nebulaloom/sdk';
+
+const DEFAULT_WS = 'ws_default';
+const DEFAULT_GENERAL_CHANNEL = 'chn_general';
+
+function generalChannelIdFor(workspaceId: string): string {
+  return !workspaceId || workspaceId === DEFAULT_WS
+    ? DEFAULT_GENERAL_CHANNEL
+    : `chn_general_${workspaceId}`;
+}
+
+interface ChannelRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  type: 'direct' | 'group';
+  name: string;
+  members_json: string;
+  created_by: string;
+  created_at: Date | string;
+}
+
+export interface ChatAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  kind: 'image' | 'video' | 'audio' | 'pdf' | 'file';
+}
+
+export interface ChatReactionUser {
+  userId: string;
+  displayName: string;
+}
+
+interface ImSettingsRow extends Record<string, unknown> {
+  workspace_id: string;
+  read_receipts_enabled: boolean;
+  show_group_read_detail: boolean;
+  updated_by: string | null;
+  updated_at: Date | string;
+}
+
+interface MessageReadRow extends Record<string, unknown> {
+  message_id: string;
+  channel_id: string;
+  user_id: string;
+  user_name: string;
+  read_at: Date | string;
+}
+
+interface MessageRow extends Record<string, unknown> {
+  id: string;
+  seq: number;
+  channel_id: string;
+  sender_id: string;
+  sender_name: string;
+  msg_type: 'text' | 'card';
+  text_content: string | null;
+  card_id: string | null;
+  card_json: string | null;
+  attachments_json?: string | null;
+  reply_to_id?: string | null;
+  reactions_json?: string | null;
+  recalled?: boolean | null;
+  mentions_json?: string | null;
+  created_at: Date | string;
+}
+
+function inferAttachmentKind(mimeType: string, filename: string): ChatAttachment['kind'] {
+  const m = mimeType.toLowerCase();
+  const f = filename.toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/.test(f)) return 'image';
+  if (m.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/.test(f)) return 'video';
+  if (m.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|oga|aac|flac|opus)$/.test(f)) return 'audio';
+  if (m === 'application/pdf' || f.endsWith('.pdf')) return 'pdf';
+  return 'file';
+}
+
+function summarizeMessagePreview(r: MessageRow): string {
+  if (r.recalled) return `${r.sender_name} 撤回了一条消息`;
+  if (r.msg_type === 'card' && r.card_json) {
+    try {
+      const card = JSON.parse(r.card_json) as InteractiveCard;
+      return `[卡片] ${card.header?.title ?? '交互卡片'}`;
+    } catch {
+      return '[交互卡片]';
+    }
+  }
+  if (r.attachments_json) {
+    try {
+      const atts = JSON.parse(r.attachments_json) as ChatAttachment[];
+      if (atts.length > 0) {
+        const first = atts[0]!;
+        const tag =
+          first.kind === 'image'
+            ? '[图片]'
+            : first.kind === 'video'
+              ? '[视频]'
+              : first.kind === 'audio'
+                ? '[语音/音频]'
+                : '[文件]';
+        const suffix = (r.text_content ?? '').trim() || first.filename;
+        return `${tag} ${suffix}`.slice(0, 80);
+      }
+    } catch {
+      // fallback
+    }
+  }
+  return (r.text_content ?? '').trim().slice(0, 80);
+}
+
+export const imPlugin = definePlugin({
+  manifest: {
+    id: 'official.im',
+    name: '团队即时通讯（IM）',
+    version: '1.0.0',
+    description:
+      '支持单聊、建群、增量消息同步与 A2UI 交互卡片；提供 cap:messaging/v1 能力接口与 UI 扩展插槽，让审批、音视频、网盘等插件无缝融入聊天流。',
+    author: 'NebulaLoom Official',
+    category: 'communication',
+    runtime: 'sandbox-worker',
+    pricing: { model: 'free', licenseCheck: 'none' },
+    provides: [
+      {
+        capability: 'cap:messaging/v1',
+        description: '标准即时通讯能力（单聊/群聊文本消息与 A2UI 交互卡片推送/更新）',
+      },
+    ],
+    consumes: [{ capability: 'cap:chat-bots/v1', required: false }],
+    permissions: {
+      declare: [
+        {
+          key: 'im.chat.read',
+          name: '查看会话与聊天记录',
+          defaultRoles: ['admin', 'manager', 'member', 'intern'],
+          riskLevel: 'read',
+        },
+        {
+          key: 'im.message.send',
+          name: '发送聊天消息',
+          defaultRoles: ['admin', 'manager', 'member', 'intern'],
+          riskLevel: 'write',
+        },
+        {
+          key: 'im.group.create',
+          name: '创建团队群聊',
+          defaultRoles: ['admin', 'manager', 'member'],
+          riskLevel: 'write',
+        },
+        {
+          key: 'im.settings.manage',
+          name: '配置消息已读/未读回执策略',
+          defaultRoles: ['owner', 'admin'],
+          riskLevel: 'critical',
+        },
+      ],
+      request: [],
+    },
+    database: { isolatedSchema: true },
+    ui: {
+      navItems: [
+        {
+          id: 'im-workspace',
+          label: '团队消息',
+          icon: 'message-square',
+          route: '/im',
+          order: 10,
+          requiredPermission: 'im.chat.read',
+        },
+      ],
+      exposeSlots: ['im.header.actions', 'im.composer.tools', 'im.sidebar.footer'],
+      injectSlots: [],
+    },
+    hooks: {
+      expose: ['im.message.beforeSend'],
+      subscribe: [],
+    },
+    ai: {
+      tools: [
+        {
+          name: 'list_channels',
+          description: '列出当前用户所在的单聊与群聊会话',
+          riskLevel: 'read',
+          requiredPermission: 'im.chat.read',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'send_message',
+          description: '在指定群聊或默认全员群发送文本消息',
+          riskLevel: 'write',
+          requiredPermission: 'im.message.send',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              channelId: { type: 'string', description: '目标会话ID（不填则发往默认协同群）' },
+              text: { type: 'string', description: '消息正文' },
+            },
+            required: ['text'],
+          },
+        },
+      ],
+    },
+  },
+
+  async setup(ctx) {
+    await ctx.db.exec(`
+      CREATE TABLE IF NOT EXISTS channels (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        members_json TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        seq SERIAL NOT NULL,
+        channel_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        msg_type TEXT NOT NULL,
+        text_content TEXT,
+        card_id TEXT,
+        card_json TEXT,
+        attachments_json TEXT,
+        reply_to_id TEXT,
+        reactions_json TEXT,
+        recalled BOOLEAN NOT NULL DEFAULT FALSE,
+        mentions_json TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachments_json TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS reactions_json TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS recalled BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS mentions_json TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+      CREATE INDEX IF NOT EXISTS idx_messages_ch_updated ON messages (channel_id, updated_at DESC);
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'workspace';
+
+      CREATE TABLE IF NOT EXISTS im_settings (
+        workspace_id TEXT PRIMARY KEY,
+        read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        show_group_read_detail BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_by TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS message_reads (
+        message_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL DEFAULT '',
+        read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (message_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_message_reads_channel_user ON message_reads(channel_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_message_reads_message ON message_reads(message_id);
+    `);
+
+    const getImSettings = async (workspaceId: string) => {
+      const rows = await ctx.db.query<ImSettingsRow>(
+        'SELECT * FROM im_settings WHERE workspace_id = $1',
+        [workspaceId]
+      );
+      const row = rows[0];
+      return {
+        readReceiptsEnabled: row ? Boolean(row.read_receipts_enabled) : true,
+        showGroupReadDetail: row ? Boolean(row.show_group_read_detail) : true,
+        updatedBy: row?.updated_by ?? null,
+        updatedAt: row?.updated_at
+          ? typeof row.updated_at === 'string'
+            ? row.updated_at
+            : row.updated_at.toISOString()
+          : null,
+      };
+    };
+
+    const canManageImSettings = (principal: Parameters<typeof ctx.security.assertPermission>[0]) =>
+      principal.permissions.includes('*') ||
+      ctx.security.checkPermission(principal, 'im.settings.manage').allowed ||
+      ctx.security.checkPermission(principal, 'core.plugins.manage').allowed;
+
+    const ensureWorkspaceGeneralChannel = async (workspaceId: string): Promise<string> => {
+      const wsId = workspaceId || DEFAULT_WS;
+      const chId = generalChannelIdFor(wsId);
+      const existingCh = await ctx.db.query<{ id: string }>('SELECT id FROM channels WHERE id = $1', [
+        chId,
+      ]);
+      if (existingCh.length === 0) {
+        await ctx.db.query(
+          `INSERT INTO channels (id, workspace_id, type, name, members_json, created_by, scope)
+           VALUES ($1, $2, 'group', '全员协同大厅', '["*"]', 'system', 'workspace')
+           ON CONFLICT (id) DO NOTHING`,
+          [chId, wsId]
+        );
+        const welcomeId = wsId === DEFAULT_WS ? 'msg_welcome' : `msg_welcome_${wsId}`;
+        await ctx.db.query(
+          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content)
+           VALUES ($1, $2, 'system', 'NebulaLoom 系统', 'text', $3)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            welcomeId,
+            chId,
+            '欢迎使用 NebulaLoom 团队消息！你可以在这里单聊、建群，点击下方扩展插槽直接发起群内交互审批卡片，或调用 AI 助手协同办公。',
+          ]
+        );
+      }
+      return chId;
+    };
+
+    // Ensure default general collaboration group exists
+    await ensureWorkspaceGeneralChannel(DEFAULT_WS);
+
+    const getChatBotCap = () =>
+      ctx.capabilities.get<ChatBotDirectoryCapabilityV1>('cap:chat-bots/v1');
+
+    const resolveSenderName = async (senderId: string): Promise<string> => {
+      if (senderId === 'system') return '系统通知';
+      const user = await ctx.identity.getDirectoryProvider().getUserById(senderId);
+      if (user?.displayName) return user.displayName;
+      const bot = await getChatBotCap()?.getBotById(senderId).catch(() => null);
+      if (bot?.name) return bot.name;
+      return senderId;
+    };
+
+    const getChannelRouting = async (
+      channelId: string
+    ): Promise<{ targetUsers: string[] | undefined; workspaceId: string | undefined }> => {
+      const rows = await ctx.db.query<Pick<ChannelRow, 'members_json' | 'workspace_id'>>(
+        'SELECT members_json, workspace_id FROM channels WHERE id = $1',
+        [channelId]
+      );
+      const row = rows[0];
+      if (!row) return { targetUsers: undefined, workspaceId: undefined };
+      try {
+        const members = JSON.parse(row.members_json) as string[];
+        return {
+          targetUsers: members.includes('*') ? undefined : members,
+          workspaceId: row.workspace_id,
+        };
+      } catch {
+        return { targetUsers: undefined, workspaceId: row.workspace_id };
+      }
+    };
+
+    const getChannelTargetUsers = async (channelId: string): Promise<string[] | undefined> => {
+      const r = await getChannelRouting(channelId);
+      return r.targetUsers;
+    };
+
+    const assertChannelAccess = async (
+      channelId: string,
+      principal: { id: string; workspaceId: string; permissions: string[] }
+    ): Promise<ChannelRow | null> => {
+      const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
+      const ch = rows[0] ?? null;
+      if (!ch) return null;
+      if (ch.workspace_id !== principal.workspaceId && ch.workspace_id !== GLOBAL_WORKSPACE_ID) {
+        const err = new Error('该会话属于其他团队工作空间，当前空间无权访问');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const members = JSON.parse(ch.members_json) as string[];
+      if (members.includes('*') || members.includes(principal.id) || principal.permissions.includes('*')) {
+        return ch;
+      }
+      const err = new Error('你不是该私聊/群聊的成员，无权访问');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    };
+
+    const serializeMessage = (
+      r: MessageRow,
+      replyLookup?: Map<string, MessageRow>
+    ) => {
+      let attachments: ChatAttachment[] | undefined;
+      if (!r.recalled && r.attachments_json) {
+        try {
+          const parsed = JSON.parse(r.attachments_json) as ChatAttachment[];
+          if (Array.isArray(parsed) && parsed.length > 0) attachments = parsed;
+        } catch {
+          // ignore
+        }
+      }
+      let reactions: Record<string, ChatReactionUser[]> | undefined;
+      if (r.reactions_json) {
+        try {
+          const parsed = JSON.parse(r.reactions_json) as Record<string, ChatReactionUser[]>;
+          if (parsed && Object.keys(parsed).length > 0) reactions = parsed;
+        } catch {
+          // ignore
+        }
+      }
+      let mentions: string[] | undefined;
+      if (r.mentions_json) {
+        try {
+          const parsed = JSON.parse(r.mentions_json) as string[];
+          if (Array.isArray(parsed) && parsed.length > 0) mentions = parsed;
+        } catch {
+          // ignore
+        }
+      }
+      const refRow = r.reply_to_id ? replyLookup?.get(r.reply_to_id) : undefined;
+      const replyTo = refRow
+        ? {
+            id: refRow.id,
+            senderName: refRow.sender_name,
+            preview: summarizeMessagePreview(refRow),
+            recalled: Boolean(refRow.recalled),
+          }
+        : undefined;
+
+      return {
+        id: r.id,
+        seq: Number(r.seq),
+        channelId: r.channel_id,
+        senderId: r.sender_id,
+        senderName: r.sender_name,
+        type: r.msg_type,
+        text: r.recalled ? undefined : (r.text_content ?? undefined),
+        card: r.recalled
+          ? undefined
+          : r.card_json
+            ? (JSON.parse(r.card_json) as InteractiveCard)
+            : undefined,
+        attachments,
+        replyToId: r.reply_to_id ?? undefined,
+        replyTo,
+        reactions,
+        mentions,
+        recalled: Boolean(r.recalled),
+        createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+      };
+    };
+
+    // Implement standard cap:messaging/v1 for cross-plugin interoperability
+    const messagingCapability: MessagingCapabilityV1 = {
+      sendTextMessage: async ({ channelId, senderId, senderName: explicitName, text, replyToId }) => {
+        const msgId = `msg_${randomUUID().slice(0, 10)}`;
+        const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
+        const rows = await ctx.db.query<MessageRow>(
+          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, reply_to_id)
+           VALUES ($1, $2, $3, $4, 'text', $5, $6) RETURNING *`,
+          [msgId, channelId, senderId, senderName, text, replyToId ?? null]
+        );
+        let replyLookup: Map<string, MessageRow> | undefined;
+        if (replyToId) {
+          const refRows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+            replyToId,
+          ]);
+          if (refRows[0]) replyLookup = new Map([[refRows[0].id, refRows[0]]]);
+        }
+        const bot = await getChatBotCap()?.getBotById(senderId).catch(() => null);
+        const saved = {
+          ...serializeMessage(rows[0]!, replyLookup),
+          ...(bot ? { senderIsBot: true, senderBotProvider: bot.provider } : {}),
+        };
+        const routing = await getChannelRouting(channelId);
+        ctx.events.publish('im.message.created', saved, routing.targetUsers, routing.workspaceId);
+        return { messageId: saved.id, seq: saved.seq, createdAt: saved.createdAt };
+      },
+
+      sendInteractiveCard: async ({ channelId, senderId, senderName: explicitName, card }) => {
+        const validCard = InteractiveCardSchema.parse(card);
+        const msgId = `msg_${randomUUID().slice(0, 10)}`;
+        const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
+        const rows = await ctx.db.query<MessageRow>(
+          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, card_id, card_json)
+           VALUES ($1, $2, $3, $4, 'card', $5, $6) RETURNING *`,
+          [msgId, channelId, senderId, senderName, validCard.cardId, JSON.stringify(validCard)]
+        );
+        const bot = await getChatBotCap()?.getBotById(senderId).catch(() => null);
+        const saved = {
+          ...serializeMessage(rows[0]!),
+          ...(bot ? { senderIsBot: true, senderBotProvider: bot.provider } : {}),
+        };
+        const routing = await getChannelRouting(channelId);
+        ctx.events.publish('im.message.created', saved, routing.targetUsers, routing.workspaceId);
+        return { messageId: saved.id, seq: saved.seq, createdAt: saved.createdAt };
+      },
+
+      updateInteractiveCard: async ({ cardId, card }) => {
+        const validCard = InteractiveCardSchema.parse(card);
+        const rows = await ctx.db.query<MessageRow>(
+          `UPDATE messages SET card_json = $1, updated_at = NOW() WHERE card_id = $2 RETURNING *`,
+          [JSON.stringify(validCard), cardId]
+        );
+        if (rows.length === 0) return false;
+        const updated = serializeMessage(rows[0]!);
+        const routing = await getChannelRouting(updated.channelId);
+        ctx.events.publish('im.card.updated', updated, routing.targetUsers, routing.workspaceId);
+        return true;
+      },
+
+      listChannelsForUser: async (userId: string, workspaceId?: string) => {
+        if (workspaceId) {
+          await ensureWorkspaceGeneralChannel(workspaceId);
+        }
+        const rows = workspaceId
+          ? await ctx.db.query<ChannelRow>(
+              'SELECT * FROM channels WHERE workspace_id = $1 OR workspace_id = $2 ORDER BY created_at ASC',
+              [workspaceId, GLOBAL_WORKSPACE_ID]
+            )
+          : await ctx.db.query<ChannelRow>('SELECT * FROM channels ORDER BY created_at ASC');
+        return rows
+          .map((r) => ({
+            id: r.id,
+            type: r.type,
+            name: r.name,
+            memberIds: JSON.parse(r.members_json) as string[],
+          }))
+          .filter((c) => c.memberIds.includes('*') || c.memberIds.includes(userId));
+      },
+
+      createDirectChannel: async ({ userAId, userBId, workspaceId = DEFAULT_WS }) => {
+        const pair = [userAId, userBId].sort();
+        const wsPrefix = workspaceId === DEFAULT_WS ? '' : `${workspaceId}_`;
+        const deterministicId = `chn_dm_${wsPrefix}${pair.join('_').replace(/[^a-z0-9_]/gi, '')}`;
+        const existingDm = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [
+          deterministicId,
+        ]);
+        if (existingDm[0]) {
+          return {
+            id: existingDm[0].id,
+            type: 'direct',
+            name: existingDm[0].name,
+            memberIds: JSON.parse(existingDm[0].members_json) as string[],
+          };
+        }
+        const [nameA, nameB] = await Promise.all([
+          resolveSenderName(userAId),
+          resolveSenderName(userBId),
+        ]);
+        const label = `单聊：${nameA} & ${nameB}`;
+        await ctx.db.query(
+          `INSERT INTO channels (id, workspace_id, type, name, members_json, created_by, scope)
+           VALUES ($1, $2, 'direct', $3, $4, $5, 'workspace')`,
+          [deterministicId, workspaceId, label, JSON.stringify(pair), userAId]
+        );
+        const channel = { id: deterministicId, type: 'direct' as const, name: label, memberIds: pair };
+        ctx.events.publish('im.channel.created', channel, pair, workspaceId);
+        return channel;
+      },
+
+      addMembersToChannel: async ({ channelId, memberIds, actorName }) => {
+        const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [
+          channelId,
+        ]);
+        const ch = rows[0];
+        if (!ch || ch.type !== 'group') throw new Error('目标群聊不存在');
+        const currentMembers = JSON.parse(ch.members_json) as string[];
+        if (currentMembers.includes('*')) {
+          return { id: ch.id, name: ch.name, memberIds: currentMembers };
+        }
+        const addedIds = memberIds.filter((id) => id && !currentMembers.includes(id));
+        const nextMembers = Array.from(new Set([...currentMembers, ...memberIds.filter(Boolean)]));
+        await ctx.db.query('UPDATE channels SET members_json = $1 WHERE id = $2', [
+          JSON.stringify(nextMembers),
+          channelId,
+        ]);
+        if (addedIds.length > 0) {
+          const addedNames = await Promise.all(addedIds.map((id) => resolveSenderName(id)));
+          await messagingCapability.sendTextMessage({
+            channelId,
+            senderId: 'system',
+            text: `${actorName || '系统'} 邀请了 ${addedNames.join('、')} 加入群聊`,
+          });
+        }
+        const channel = { id: ch.id, type: ch.type, name: ch.name, memberIds: nextMembers };
+        ctx.events.publish('im.channel.updated', channel, nextMembers);
+        return { id: ch.id, name: ch.name, memberIds: nextMembers };
+      },
+
+      removeMemberFromChannel: async ({ channelId, memberId, actorName }) => {
+        const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [
+          channelId,
+        ]);
+        const ch = rows[0];
+        if (!ch || ch.type !== 'group') throw new Error('目标群聊不存在');
+        const currentMembers = JSON.parse(ch.members_json) as string[];
+        if (currentMembers.includes('*')) {
+          return { id: ch.id, name: ch.name, memberIds: currentMembers };
+        }
+        const nextMembers = currentMembers.filter((id) => id !== memberId);
+        await ctx.db.query('UPDATE channels SET members_json = $1 WHERE id = $2', [
+          JSON.stringify(nextMembers),
+          channelId,
+        ]);
+        const removedName = await resolveSenderName(memberId);
+        await messagingCapability.sendTextMessage({
+          channelId,
+          senderId: 'system',
+          text: `${actorName || '系统'} 将 ${removedName} 移出了群聊`,
+        });
+        const channel = { id: ch.id, type: ch.type, name: ch.name, memberIds: nextMembers };
+        ctx.events.publish('im.channel.updated', channel);
+        return { id: ch.id, name: ch.name, memberIds: nextMembers };
+      },
+
+      markMessagesRead: async ({ channelId, readerId, readerName, upToMessageId }) => {
+        let maxSeq: number | null = null;
+        if (upToMessageId) {
+          const ref = await ctx.db.query<{ seq: number }>(
+            'SELECT seq FROM messages WHERE id = $1 AND channel_id = $2',
+            [upToMessageId, channelId]
+          );
+          if (ref[0]) maxSeq = Number(ref[0].seq);
+        }
+
+        const unreadMsgs =
+          maxSeq !== null
+            ? await ctx.db.query<{ id: string }>(
+                `SELECT m.id FROM messages m
+                 WHERE m.channel_id = $1
+                   AND m.seq <= $2
+                   AND m.sender_id <> $3
+                   AND m.sender_id <> 'system'
+                   AND COALESCE(m.recalled, FALSE) = FALSE
+                   AND NOT EXISTS (
+                     SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $3
+                   )`,
+                [channelId, maxSeq, readerId]
+              )
+            : await ctx.db.query<{ id: string }>(
+                `SELECT m.id FROM messages m
+                 WHERE m.channel_id = $1
+                   AND m.sender_id <> $2
+                   AND m.sender_id <> 'system'
+                   AND COALESCE(m.recalled, FALSE) = FALSE
+                   AND NOT EXISTS (
+                     SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2
+                   )`,
+                [channelId, readerId]
+              );
+
+        const messageIds = unreadMsgs.map((m) => m.id);
+        const readAt = new Date().toISOString();
+        for (const mid of messageIds) {
+          await ctx.db.query(
+            `INSERT INTO message_reads (message_id, channel_id, user_id, user_name, read_at)
+             VALUES ($1, $2, $3, $4, NOW())
+             ON CONFLICT (message_id, user_id) DO NOTHING`,
+            [mid, channelId, readerId, readerName]
+          );
+        }
+
+        if (messageIds.length > 0) {
+          const targetUsers = await getChannelTargetUsers(channelId);
+          ctx.events.publish(
+            'im.messages.read',
+            {
+              channelId,
+              messageIds,
+              readerId,
+              readerName,
+              readAt,
+            },
+            targetUsers
+          );
+        }
+
+        return { channelId, markedCount: messageIds.length, messageIds };
+      },
+    };
+
+    ctx.capabilities.register('cap:messaging/v1', messagingCapability);
+
+    // ==================== Actions ====================
+
+    ctx.actions.register('get_im_settings', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const settings = await getImSettings(principal.workspaceId);
+      return { settings, canManage: canManageImSettings(principal) };
+    });
+
+    ctx.actions.register('update_im_settings', async (payload, { principal }) => {
+      if (!canManageImSettings(principal)) {
+        const err = new Error('仅管理员可配置消息已读/未读回执开关');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const current = await getImSettings(principal.workspaceId);
+      const readReceiptsEnabled =
+        typeof payload.readReceiptsEnabled === 'boolean'
+          ? payload.readReceiptsEnabled
+          : current.readReceiptsEnabled;
+      const showGroupReadDetail =
+        typeof payload.showGroupReadDetail === 'boolean'
+          ? payload.showGroupReadDetail
+          : current.showGroupReadDetail;
+
+      await ctx.db.query(
+        `INSERT INTO im_settings (workspace_id, read_receipts_enabled, show_group_read_detail, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (workspace_id) DO UPDATE SET
+           read_receipts_enabled = EXCLUDED.read_receipts_enabled,
+           show_group_read_detail = EXCLUDED.show_group_read_detail,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [principal.workspaceId, readReceiptsEnabled, showGroupReadDetail, principal.id]
+      );
+
+      const settings = await getImSettings(principal.workspaceId);
+      await ctx.security.audit({
+        principal,
+        action: 'im.settings.update',
+        resource: principal.workspaceId,
+        decision: 'allow',
+        metadata: { readReceiptsEnabled, showGroupReadDetail },
+      });
+      ctx.events.publish('im.settings.updated', {
+        workspaceId: principal.workspaceId,
+        settings,
+      });
+      return { settings };
+    });
+
+    ctx.actions.register('list_channels', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const wsGeneralId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
+      const baseChannels = await messagingCapability.listChannelsForUser(
+        principal.id,
+        principal.workspaceId
+      );
+      const directory = ctx.identity.getDirectoryProvider();
+      const [allUsers, allBots, recentMsgs, unreadRows, imSettings] = await Promise.all([
+        directory.listUsers(principal.workspaceId).catch(() => []),
+        getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
+          Promise.resolve([] as ChatBotDescriptor[]),
+        ctx.db.query<MessageRow>(
+          `SELECT DISTINCT ON (channel_id)
+             id, seq, channel_id, sender_id, sender_name, msg_type,
+             text_content, card_id, card_json, attachments_json, recalled, created_at
+           FROM messages
+           ORDER BY channel_id, seq DESC`
+        ),
+        ctx.db.query<{ channel_id: string; cnt: number }>(
+          `SELECT m.channel_id, COUNT(*)::int AS cnt
+           FROM messages m
+           WHERE m.sender_id <> $1
+             AND m.sender_id <> 'system'
+             AND COALESCE(m.recalled, FALSE) = FALSE
+             AND NOT EXISTS (
+               SELECT 1 FROM message_reads r
+               WHERE r.message_id = m.id AND r.user_id = $1
+             )
+           GROUP BY m.channel_id`,
+          [principal.id]
+        ),
+        getImSettings(principal.workspaceId),
+      ]);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const botMap = new Map(allBots.map((b) => [b.id, b]));
+      const unreadMap = new Map(unreadRows.map((r) => [r.channel_id, Number(r.cnt) || 0]));
+
+      const lastByChannel = new Map<string, MessageRow>();
+      for (const m of recentMsgs) {
+        if (!lastByChannel.has(m.channel_id)) {
+          lastByChannel.set(m.channel_id, m);
+        }
+      }
+
+      const enriched = baseChannels.map((ch) => {
+        const last = lastByChannel.get(ch.id);
+        let peerUser:
+          | {
+              id: string;
+              username: string;
+              displayName: string;
+              roles: string[];
+              isBot?: boolean;
+              botProvider?: string;
+              online?: boolean;
+            }
+          | undefined;
+        let displayName = ch.name;
+
+        if (ch.type === 'direct') {
+          const peerId = ch.memberIds.find((id) => id !== principal.id) ?? principal.id;
+          const peer = userMap.get(peerId);
+          const peerBot = botMap.get(peerId);
+          if (peer) {
+            peerUser = {
+              id: peer.id,
+              username: peer.username,
+              displayName: peer.displayName,
+              roles: peer.roles,
+            };
+            displayName = peer.displayName;
+          } else if (peerBot) {
+            peerUser = {
+              id: peerBot.id,
+              username: peerBot.handle,
+              displayName: peerBot.name,
+              roles: ['bot'],
+              isBot: true,
+              botProvider: peerBot.provider,
+              online: peerBot.online,
+            };
+            displayName = peerBot.name;
+          }
+        }
+
+        return {
+          ...ch,
+          name: displayName,
+          rawName: ch.name,
+          peerUser,
+          unreadCount: unreadMap.get(ch.id) ?? 0,
+          lastMessage: last
+            ? {
+                id: last.id,
+                seq: Number(last.seq),
+                senderName: last.sender_name,
+                preview: summarizeMessagePreview(last),
+                createdAt:
+                  typeof last.created_at === 'string'
+                    ? last.created_at
+                    : last.created_at.toISOString(),
+              }
+            : undefined,
+        };
+      });
+
+      // Sort by latest message activity (keeping active conversations at top)
+      enriched.sort((a, b) => {
+        const ta = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
+        const tb = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
+        if (tb !== ta) return tb - ta;
+        if (a.id === wsGeneralId) return -1;
+        if (b.id === wsGeneralId) return 1;
+        return a.name.localeCompare(b.name);
+      });
+
+      const totalUnreadCount = enriched.reduce((sum, ch) => sum + (ch.unreadCount || 0), 0);
+      return { channels: enriched, totalUnreadCount, imSettings };
+    });
+
+    ctx.actions.register('list_candidates', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const dir = ctx.identity.getDirectoryProvider();
+      const [users, departments, bots] = await Promise.all([
+        dir.listUsers(principal.workspaceId),
+        dir.listDepartments(principal.workspaceId).catch(() => []),
+        getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
+          Promise.resolve([] as ChatBotDescriptor[]),
+      ]);
+      const deptNameById = new Map<string, string>();
+      for (const d of departments) {
+        deptNameById.set(d.id, d.name);
+      }
+      return {
+        users: [
+          ...users
+            .filter((u) => u.status === 'active')
+            .map((u) => ({
+              id: u.id,
+              username: u.username,
+              displayName: u.displayName,
+              email: u.email,
+              phone: u.phone,
+              jobTitle: u.jobTitle,
+              employeeNo: u.employeeNo,
+              departmentId: u.departmentId,
+              departmentName: u.departmentId ? deptNameById.get(u.departmentId) ?? undefined : undefined,
+              roles: u.roles,
+              status: u.status,
+              isBot: false,
+            })),
+          ...bots.map((b) => ({
+            id: b.id,
+            username: b.handle,
+            displayName: b.name,
+            departmentId: null,
+            roles: ['bot'],
+            isBot: true,
+            botProvider: b.provider,
+            online: b.online,
+            description: b.description,
+          })),
+        ],
+      };
+    });
+
+    ctx.actions.register('add_members', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const channelId = String(payload.channelId ?? '').trim();
+      const toAdd = Array.isArray(payload.memberIds) ? payload.memberIds.map(String).filter(Boolean) : [];
+      if (!channelId || toAdd.length === 0) {
+        throw new Error('请选择要拉入群聊的成员');
+      }
+      const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
+      const ch = rows[0];
+      if (!ch) throw new Error('群聊不存在');
+      if (ch.type !== 'group') throw new Error('单聊不支持添加成员，请创建群聊');
+
+      const currentMembers = JSON.parse(ch.members_json) as string[];
+      if (currentMembers.includes('*')) {
+        return {
+          channel: { id: ch.id, type: ch.type, name: ch.name, memberIds: currentMembers },
+          addedIds: [],
+        };
+      }
+      const isMemberOrAdmin =
+        currentMembers.includes(principal.id) || principal.permissions.includes('*');
+      if (!isMemberOrAdmin) {
+        throw new Error('你不在该群聊中，无权邀请成员');
+      }
+
+      const addedIds = toAdd.filter((id) => !currentMembers.includes(id));
+      const nextMembers = Array.from(new Set([...currentMembers, ...toAdd]));
+      await ctx.db.query('UPDATE channels SET members_json = $1 WHERE id = $2', [
+        JSON.stringify(nextMembers),
+        channelId,
+      ]);
+
+      if (addedIds.length > 0) {
+        const addedNames = await Promise.all(addedIds.map((id) => resolveSenderName(id)));
+        await messagingCapability.sendTextMessage({
+          channelId,
+          senderId: 'system',
+          text: `${principal.displayName} 邀请了 ${addedNames.join('、')} 加入群聊`,
+        });
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'im.group.add_members',
+        resource: channelId,
+        decision: 'allow',
+        metadata: { addedIds },
+      });
+
+      const channel = { id: ch.id, type: ch.type, name: ch.name, memberIds: nextMembers };
+      ctx.events.publish('im.channel.updated', channel, nextMembers);
+      return { channel, addedIds };
+    });
+
+    ctx.actions.register('remove_member', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const channelId = String(payload.channelId ?? '').trim();
+      const memberId = String(payload.memberId ?? '').trim();
+      const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
+      const ch = rows[0];
+      if (!ch || ch.type !== 'group') throw new Error('群聊不存在');
+      const currentMembers = JSON.parse(ch.members_json) as string[];
+      if (currentMembers.includes('*')) throw new Error('全员协同大厅不支持移出成员');
+
+      const canRemove =
+        memberId === principal.id ||
+        ch.created_by === principal.id ||
+        principal.permissions.includes('*');
+      if (!canRemove) {
+        throw new Error('仅群主、管理员或成员本人可移出群聊');
+      }
+      const nextMembers = currentMembers.filter((id) => id !== memberId);
+      await ctx.db.query('UPDATE channels SET members_json = $1 WHERE id = $2', [
+        JSON.stringify(nextMembers),
+        channelId,
+      ]);
+      const removedName = await resolveSenderName(memberId);
+      await messagingCapability.sendTextMessage({
+        channelId,
+        senderId: 'system',
+        text:
+          memberId === principal.id
+            ? `${removedName} 退出了群聊`
+            : `${principal.displayName} 将 ${removedName} 移出了群聊`,
+      });
+      const channel = { id: ch.id, type: ch.type, name: ch.name, memberIds: nextMembers };
+      ctx.events.publish('im.channel.updated', channel);
+      return { channel };
+    });
+
+    ctx.actions.register('create_group', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.group.create');
+      const name = String(payload.name ?? '').trim();
+      if (!name) throw new Error('群聊名称不能为空');
+      const rawMembers = Array.isArray(payload.memberIds) ? payload.memberIds.map(String) : [];
+      const members = Array.from(new Set([principal.id, ...rawMembers]));
+      const id = `chn_grp_${randomUUID().slice(0, 8)}`;
+
+      await ctx.db.query(
+        `INSERT INTO channels (id, workspace_id, type, name, members_json, created_by)
+         VALUES ($1, $2, 'group', $3, $4, $5)`,
+        [id, principal.workspaceId, name, JSON.stringify(members), principal.id]
+      );
+
+      await ctx.security.audit({
+        principal,
+        action: 'im.group.create',
+        resource: id,
+        decision: 'allow',
+        metadata: { name, memberCount: members.length },
+      });
+
+      const channel = { id, type: 'group' as const, name, memberIds: members };
+      ctx.events.publish('im.channel.created', channel);
+      return { channel };
+    });
+
+    ctx.actions.register('create_direct', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const targetUserId = String(payload.targetUserId ?? '').trim();
+      if (!targetUserId) throw new Error('请选择单聊对象');
+      const wsUsers = await ctx.identity
+        .getDirectoryProvider()
+        .listUsers(principal.workspaceId)
+        .catch(() => []);
+      const targetUser = wsUsers.find((u) => u.id === targetUserId) ?? null;
+      const wsBots =
+        (await getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[])) ??
+        [];
+      const targetBot = targetUser ? null : (wsBots.find((b) => b.id === targetUserId) ?? null);
+      if (!targetUser && !targetBot && targetUserId !== principal.id) {
+        const err = new Error('目标成员不在当前团队空间内，无法发起团队内单聊');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const targetName = targetUser?.displayName ?? targetBot?.name ?? targetUserId;
+      const peerUser = targetUser
+        ? {
+            id: targetUser.id,
+            username: targetUser.username,
+            displayName: targetUser.displayName,
+            roles: targetUser.roles,
+          }
+        : targetBot
+          ? {
+              id: targetBot.id,
+              username: targetBot.handle,
+              displayName: targetBot.name,
+              roles: ['bot'],
+              isBot: true,
+              botProvider: targetBot.provider,
+              online: targetBot.online,
+            }
+          : undefined;
+
+      const pair = [principal.id, targetUserId].sort();
+      const wsPrefix = principal.workspaceId === DEFAULT_WS ? '' : `${principal.workspaceId}_`;
+      const deterministicId = `chn_dm_${wsPrefix}${pair.join('_').replace(/[^a-z0-9_]/gi, '')}`;
+      const existingDm = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [
+        deterministicId,
+      ]);
+      if (existingDm[0]) {
+        return {
+          channel: {
+            id: existingDm[0].id,
+            type: 'direct' as const,
+            name: targetName,
+            rawName: existingDm[0].name,
+            memberIds: JSON.parse(existingDm[0].members_json) as string[],
+            peerUser,
+          },
+        };
+      }
+
+      const label = `单聊：${principal.displayName} & ${targetName}`;
+      await ctx.db.query(
+        `INSERT INTO channels (id, workspace_id, type, name, members_json, created_by, scope)
+         VALUES ($1, $2, 'direct', $3, $4, $5, 'workspace')`,
+        [deterministicId, principal.workspaceId, label, JSON.stringify(pair), principal.id]
+      );
+      const channel = {
+        id: deterministicId,
+        type: 'direct' as const,
+        name: targetName,
+        rawName: label,
+        memberIds: pair,
+        peerUser,
+      };
+      ctx.events.publish('im.channel.created', channel, pair, principal.workspaceId);
+      return { channel };
+    });
+
+    const resolveChannelMemberCount = async (
+      ch: ChannelRow | null | undefined,
+      workspaceId: string,
+      botMap: Map<string, ChatBotDescriptor>
+    ): Promise<number> => {
+      if (!ch) return 2;
+      const rawMembers = JSON.parse(ch.members_json) as string[];
+      if (rawMembers.includes('*')) {
+        const activeUsers = await ctx.identity
+          .getDirectoryProvider()
+          .listUsers(workspaceId)
+          .catch(() => []);
+        return Math.max(1, activeUsers.filter((u) => u.status === 'active').length);
+      }
+      if (ch.type === 'direct') {
+        // Include bot peer in 1-on-1 DM so bot receipt accurately flips 未读 -> 已读
+        return rawMembers.length;
+      }
+      // Exclude conversational bots from human group read-receipt recipient counts
+      return rawMembers.filter((id) => !botMap.has(id)).length;
+    };
+
+    ctx.actions.register('list_messages', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
+      const channelId = String(payload.channelId ?? defaultChId);
+      const ch = await assertChannelAccess(channelId, principal);
+      const afterSeq = Math.max(0, Number(payload.afterSeq ?? 0) || 0);
+      const updatedSinceRaw =
+        typeof payload.updatedSince === 'string' && payload.updatedSince.trim()
+          ? payload.updatedSince.trim()
+          : null;
+      const updatedSinceDate =
+        updatedSinceRaw && !Number.isNaN(Date.parse(updatedSinceRaw))
+          ? new Date(Date.parse(updatedSinceRaw) - 2000).toISOString()
+          : null;
+      const serverNow = new Date().toISOString();
+      const beforeSeq =
+        payload.beforeSeq !== undefined && payload.beforeSeq !== null
+          ? Math.max(0, Number(payload.beforeSeq) || 0)
+          : null;
+      const defaultLimit = afterSeq > 0 ? 200 : 80;
+      const limit = Math.min(200, Math.max(1, Number(payload.limit ?? defaultLimit) || defaultLimit));
+
+      const fetchRowsPromise =
+        afterSeq > 0
+          ? ctx.db.query<MessageRow>(
+              `SELECT * FROM messages WHERE channel_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+              [channelId, afterSeq, limit]
+            )
+          : beforeSeq !== null && beforeSeq > 0
+            ? ctx.db.query<MessageRow>(
+                `SELECT * FROM messages WHERE channel_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3`,
+                [channelId, beforeSeq, limit + 1]
+              )
+            : ctx.db.query<MessageRow>(
+                `SELECT * FROM messages WHERE channel_id = $1 ORDER BY seq DESC LIMIT $2`,
+                [channelId, limit + 1]
+              );
+
+      // On incremental `afterSeq > 0` sync, ALSO fetch older messages that were mutated in-place
+      // (interactive cards like ended meetings/approvals, recalled messages, emoji reactions) so
+      // local IndexedDB caches NEVER stay stuck on stale card buttons!
+      const fetchUpdatedRowsPromise =
+        afterSeq > 0
+          ? updatedSinceDate
+            ? ctx.db.query<MessageRow>(
+                `SELECT * FROM messages
+                 WHERE channel_id = $1 AND seq <= $2
+                   AND (updated_at >= $3::timestamptz OR msg_type = 'card')
+                 ORDER BY seq DESC LIMIT 40`,
+                [channelId, afterSeq, updatedSinceDate]
+              )
+            : ctx.db.query<MessageRow>(
+                `SELECT * FROM messages
+                 WHERE channel_id = $1 AND seq <= $2
+                   AND (msg_type = 'card' OR updated_at > created_at)
+                 ORDER BY seq DESC LIMIT 40`,
+                [channelId, afterSeq]
+              )
+          : Promise.resolve([] as MessageRow[]);
+
+      const [rawRows, mutatedRows, imSettings, allBots] = await Promise.all([
+        fetchRowsPromise,
+        fetchUpdatedRowsPromise,
+        getImSettings(principal.workspaceId),
+        getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
+          Promise.resolve([] as ChatBotDescriptor[]),
+      ]);
+
+      let hasMore = false;
+      let rows = rawRows;
+      if (afterSeq === 0) {
+        if (rawRows.length > limit) {
+          hasMore = true;
+          rows = rawRows.slice(0, limit).reverse();
+        } else {
+          rows = [...rawRows].reverse();
+        }
+      }
+
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      // Resolve any reply targets that live outside this incremental/paginated slice
+      const missingReplyIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.reply_to_id)
+            .filter((rid): rid is string => Boolean(rid && !byId.has(rid)))
+        )
+      );
+      if (missingReplyIds.length > 0) {
+        const replyRows = await ctx.db.query<MessageRow>(
+          `SELECT * FROM messages WHERE id = ANY($1::text[])`,
+          [missingReplyIds]
+        );
+        for (const rr of replyRows) byId.set(rr.id, rr);
+      }
+
+      const botMap = new Map(allBots.map((b) => [b.id, b]));
+      const readsByMsg = new Map<string, string[]>();
+      let memberCount = 2;
+      let readReceiptUpdates:
+        | Record<
+            string,
+            {
+              readByUserIds: string[];
+              readCount: number;
+              unreadCount: number;
+              totalRecipients: number;
+            }
+          >
+        | undefined;
+
+      if (imSettings.readReceiptsEnabled && ch && (rows.length > 0 || afterSeq > 0)) {
+        const [readRows, resolvedCount] = await Promise.all([
+          ctx.db.query<{ message_id: string; user_id: string }>(
+            'SELECT message_id, user_id FROM message_reads WHERE channel_id = $1',
+            [channelId]
+          ),
+          resolveChannelMemberCount(ch, principal.workspaceId, botMap),
+        ]);
+        memberCount = resolvedCount;
+        for (const rr of readRows) {
+          const list = readsByMsg.get(rr.message_id) ?? [];
+          list.push(rr.user_id);
+          readsByMsg.set(rr.message_id, list);
+        }
+
+        // On incremental afterSeq sync, also include fresh read-receipt summaries for recent self-sent messages
+        if (afterSeq > 0) {
+          const recentSelfMsgs = await ctx.db.query<{ id: string }>(
+            `SELECT id FROM messages
+             WHERE channel_id = $1 AND sender_id = $2 AND COALESCE(recalled, FALSE) = FALSE
+             ORDER BY seq DESC LIMIT 40`,
+            [channelId, principal.id]
+          );
+          if (recentSelfMsgs.length > 0) {
+            const totalRecipients = Math.max(0, memberCount - 1);
+            readReceiptUpdates = {};
+            for (const sm of recentSelfMsgs) {
+              const readers = (readsByMsg.get(sm.id) ?? []).filter(
+                (uid) => uid !== principal.id && (ch.type === 'direct' || !botMap.has(uid))
+              );
+              readReceiptUpdates[sm.id] = {
+                readByUserIds: readers,
+                readCount: readers.length,
+                unreadCount: Math.max(0, totalRecipients - readers.length),
+                totalRecipients,
+              };
+            }
+          }
+        }
+      }
+
+      const serializeWithReceipt = (r: MessageRow) => {
+        const bot = botMap.get(r.sender_id);
+        const base = {
+          ...serializeMessage(r, byId),
+          ...(bot ? { senderIsBot: true, senderBotProvider: bot.provider } : {}),
+        };
+        if (!imSettings.readReceiptsEnabled || r.recalled || r.sender_id === 'system' || bot) {
+          return base;
+        }
+        const readers = (readsByMsg.get(r.id) ?? []).filter(
+          (uid) => uid !== r.sender_id && (ch?.type === 'direct' || !botMap.has(uid))
+        );
+        const totalRecipients = Math.max(0, memberCount - 1);
+        const readCount = readers.length;
+        const unreadCount = Math.max(0, totalRecipients - readCount);
+        return {
+          ...base,
+          readReceipt: {
+            readByUserIds: readers,
+            readCount,
+            unreadCount,
+            totalRecipients,
+          },
+        };
+      };
+
+      const messages = rows.map(serializeWithReceipt);
+      const updatedMessages =
+        mutatedRows.length > 0 ? mutatedRows.reverse().map(serializeWithReceipt) : undefined;
+
+      const latestSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : afterSeq;
+      return {
+        messages,
+        imSettings,
+        hasMore,
+        latestSeq,
+        serverNow,
+        ...(readReceiptUpdates ? { readReceiptUpdates } : {}),
+        ...(updatedMessages ? { updatedMessages } : {}),
+      };
+    });
+
+    ctx.actions.register('mark_channel_read', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
+      const channelId = String(payload.channelId ?? defaultChId).trim();
+      await assertChannelAccess(channelId, principal);
+      const upToMessageId = payload.upToMessageId ? String(payload.upToMessageId).trim() : null;
+
+      let maxSeq: number | null = null;
+      if (upToMessageId) {
+        const ref = await ctx.db.query<{ seq: number }>(
+          'SELECT seq FROM messages WHERE id = $1 AND channel_id = $2',
+          [upToMessageId, channelId]
+        );
+        if (ref[0]) maxSeq = Number(ref[0].seq);
+      }
+
+      // Single atomic bulk INSERT ... SELECT (eliminates N+1 per-message INSERT round-trips)
+      const insertedRows =
+        maxSeq !== null
+          ? await ctx.db.query<{ message_id: string }>(
+              `INSERT INTO message_reads (message_id, channel_id, user_id, user_name, read_at)
+               SELECT m.id, $1, $3, $4, NOW()
+               FROM messages m
+               WHERE m.channel_id = $1
+                 AND m.seq <= $2
+                 AND m.sender_id <> $3
+                 AND m.sender_id <> 'system'
+                 AND COALESCE(m.recalled, FALSE) = FALSE
+                 AND NOT EXISTS (
+                   SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $3
+                 )
+               ON CONFLICT (message_id, user_id) DO NOTHING
+               RETURNING message_id`,
+              [channelId, maxSeq, principal.id, principal.displayName]
+            )
+          : await ctx.db.query<{ message_id: string }>(
+              `INSERT INTO message_reads (message_id, channel_id, user_id, user_name, read_at)
+               SELECT m.id, $1, $2, $3, NOW()
+               FROM messages m
+               WHERE m.channel_id = $1
+                 AND m.sender_id <> $2
+                 AND m.sender_id <> 'system'
+                 AND COALESCE(m.recalled, FALSE) = FALSE
+                 AND NOT EXISTS (
+                   SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2
+                 )
+               ON CONFLICT (message_id, user_id) DO NOTHING
+               RETURNING message_id`,
+              [channelId, principal.id, principal.displayName]
+            );
+
+      const messageIds = insertedRows.map((r) => r.message_id);
+      const readAt = new Date().toISOString();
+
+      if (messageIds.length > 0) {
+        const targetUsers = await getChannelTargetUsers(channelId);
+        ctx.events.publish(
+          'im.messages.read',
+          {
+            channelId,
+            messageIds,
+            readerId: principal.id,
+            readerName: principal.displayName,
+            readAt,
+          },
+          targetUsers
+        );
+      }
+
+      return { channelId, markedCount: messageIds.length, messageIds };
+    });
+
+    ctx.actions.register('get_message_read_status', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const messageId = String(payload.messageId ?? '').trim();
+      if (!messageId) throw new Error('缺少 messageId');
+
+      const msgRows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+        messageId,
+      ]);
+      const msg = msgRows[0];
+      if (!msg) throw new Error('消息不存在');
+      const ch = await assertChannelAccess(msg.channel_id, principal);
+      if (!ch) throw new Error('会话不存在');
+
+      const settings = await getImSettings(principal.workspaceId);
+      if (!settings.readReceiptsEnabled) {
+        return {
+          enabled: false,
+          showDetail: false,
+          messageId,
+          readCount: 0,
+          unreadCount: 0,
+          totalRecipients: 0,
+          readBy: [],
+          unreadBy: [],
+        };
+      }
+
+      const allUsers = await ctx.identity
+        .getDirectoryProvider()
+        .listUsers(principal.workspaceId)
+        .catch(() => []);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+
+      const rawMembers = JSON.parse(ch.members_json) as string[];
+      const recipientIds = rawMembers.includes('*')
+        ? allUsers.filter((u) => u.status === 'active' && u.id !== msg.sender_id).map((u) => u.id)
+        : rawMembers.filter((id) => id !== msg.sender_id);
+
+      const readRows = await ctx.db.query<MessageReadRow>(
+        'SELECT * FROM message_reads WHERE message_id = $1 ORDER BY read_at ASC',
+        [messageId]
+      );
+      const readMap = new Map(
+        readRows.filter((r) => r.user_id !== msg.sender_id).map((r) => [r.user_id, r])
+      );
+
+      const readBy = [...readMap.values()].map((r) => {
+        const u = userMap.get(r.user_id);
+        return {
+          userId: r.user_id,
+          username: u?.username ?? r.user_id,
+          displayName: u?.displayName ?? (r.user_name || r.user_id),
+          readAt: typeof r.read_at === 'string' ? r.read_at : r.read_at.toISOString(),
+        };
+      });
+
+      const unreadBy = recipientIds
+        .filter((uid) => !readMap.has(uid))
+        .map((uid) => {
+          const u = userMap.get(uid);
+          return {
+            userId: uid,
+            username: u?.username ?? uid,
+            displayName: u?.displayName ?? uid,
+          };
+        });
+
+      const showDetail =
+        ch.type === 'direct' || settings.showGroupReadDetail || canManageImSettings(principal);
+
+      return {
+        enabled: true,
+        showDetail,
+        messageId,
+        readCount: readBy.length,
+        unreadCount: unreadBy.length,
+        totalRecipients: Math.max(recipientIds.length, readBy.length),
+        readBy: showDetail ? readBy : [],
+        unreadBy: showDetail ? unreadBy : [],
+      };
+    });
+
+    type SendMessageResult = {
+      messageId: string;
+      seq: number;
+      createdAt: string;
+      message: ReturnType<typeof serializeMessage>;
+    };
+    const recentSentByClientId = new Map<string, { result: SendMessageResult; expiresAt: number }>();
+    const recentSentByFingerprint = new Map<string, { result: SendMessageResult; expiresAt: number }>();
+    const inFlightSends = new Map<string, Promise<SendMessageResult>>();
+
+    const pruneSendDedupCaches = () => {
+      const now = Date.now();
+      for (const [k, v] of recentSentByClientId) {
+        if (v.expiresAt <= now) recentSentByClientId.delete(k);
+      }
+      for (const [k, v] of recentSentByFingerprint) {
+        if (v.expiresAt <= now) recentSentByFingerprint.delete(k);
+      }
+    };
+
+    ctx.actions.register('send_message', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.message.send');
+      const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
+      const channelId = String(payload.channelId ?? defaultChId);
+      await assertChannelAccess(channelId, principal);
+
+      const rawText = String(payload.text ?? '').trim();
+      const rawAtts = Array.isArray(payload.attachments) ? payload.attachments : [];
+      const attachments: ChatAttachment[] = rawAtts
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .slice(0, 9)
+        .map((a) => {
+          const filename = String(a.filename ?? 'attachment').slice(0, 140);
+          const mimeType = String(a.mimeType ?? 'application/octet-stream').slice(0, 100);
+          const url = String(a.url ?? '').trim();
+          const kind =
+            a.kind === 'image' ||
+            a.kind === 'video' ||
+            a.kind === 'audio' ||
+            a.kind === 'pdf' ||
+            a.kind === 'file'
+              ? a.kind
+              : inferAttachmentKind(mimeType, filename);
+          return {
+            id: String(a.id ?? `att_${randomUUID().slice(0, 8)}`),
+            filename,
+            mimeType,
+            sizeBytes: Math.max(0, Number(a.sizeBytes ?? 0) || 0),
+            url,
+            kind,
+          };
+        })
+        .filter((a) => Boolean(a.url));
+
+      if (!rawText && attachments.length === 0) {
+        throw new Error('消息内容或附件不能同时为空');
+      }
+
+      const replyToId = payload.replyToId ? String(payload.replyToId).trim() : null;
+      const clientMsgId =
+        typeof payload.clientMsgId === 'string' && payload.clientMsgId.trim()
+          ? payload.clientMsgId.trim().slice(0, 80)
+          : '';
+      const mentions = Array.isArray(payload.mentions)
+        ? payload.mentions.map(String).filter(Boolean).slice(0, 30)
+        : [];
+
+      pruneSendDedupCaches();
+      const now = Date.now();
+      const cidKey = clientMsgId ? `cid:${channelId}:${principal.id}:${clientMsgId}` : '';
+      const fpKey = !clientMsgId
+        ? `fp:${channelId}:${principal.id}:${replyToId ?? ''}:${rawText}:${attachments.map((a) => a.url).join(',')}`
+        : '';
+
+      if (cidKey) {
+        const hit = recentSentByClientId.get(cidKey);
+        if (hit && hit.expiresAt > now) return hit.result;
+        const pending = inFlightSends.get(cidKey);
+        if (pending) return pending;
+      } else if (fpKey) {
+        const hit = recentSentByFingerprint.get(fpKey);
+        if (hit && hit.expiresAt > now) return hit.result;
+        const pending = inFlightSends.get(fpKey);
+        if (pending) return pending;
+      }
+
+      const dedupKey = cidKey || fpKey;
+      const runSend = async (): Promise<SendMessageResult> => {
+        // Allow downstream plugins (e.g. DLP / encryption / moderation) to intercept before send
+        const hooked = await ctx.hooks.emit(
+          'im.message.beforeSend',
+          { channelId, text: rawText, senderId: principal.id },
+          principal
+        );
+
+        const msgId = `msg_${randomUUID().slice(0, 10)}`;
+        const senderName = await resolveSenderName(principal.id);
+        const rows = await ctx.db.query<MessageRow>(
+          `INSERT INTO messages
+           (id, channel_id, sender_id, sender_name, msg_type, text_content, attachments_json, reply_to_id, mentions_json)
+           VALUES ($1, $2, $3, $4, 'text', $5, $6, $7, $8) RETURNING *`,
+          [
+            msgId,
+            hooked.channelId,
+            principal.id,
+            senderName,
+            hooked.text,
+            attachments.length > 0 ? JSON.stringify(attachments) : null,
+            replyToId,
+            mentions.length > 0 ? JSON.stringify(mentions) : null,
+          ]
+        );
+
+        let replyLookup: Map<string, MessageRow> | undefined;
+        if (replyToId) {
+          const refRows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+            replyToId,
+          ]);
+          if (refRows[0]) replyLookup = new Map([[refRows[0].id, refRows[0]]]);
+        }
+
+        const baseSaved = serializeMessage(rows[0]!, replyLookup);
+        const [chRows, imSettings, allBots] = await Promise.all([
+          ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [hooked.channelId]),
+          getImSettings(principal.workspaceId),
+          getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
+            Promise.resolve([] as ChatBotDescriptor[]),
+        ]);
+        const ch = chRows[0];
+        const botMap = new Map(allBots.map((b) => [b.id, b]));
+        let saved: ReturnType<typeof serializeMessage> & {
+          readReceipt?: {
+            readByUserIds: string[];
+            readCount: number;
+            unreadCount: number;
+            totalRecipients: number;
+          };
+        } = baseSaved;
+        if (imSettings.readReceiptsEnabled && principal.id !== 'system' && !botMap.has(principal.id) && ch) {
+          const memberCount = await resolveChannelMemberCount(ch, principal.workspaceId, botMap);
+          const totalRecipients = Math.max(0, memberCount - 1);
+          saved = {
+            ...baseSaved,
+            readReceipt: {
+              readByUserIds: [],
+              readCount: 0,
+              unreadCount: totalRecipients,
+              totalRecipients,
+            },
+          };
+        }
+
+        const targetUsers = await getChannelTargetUsers(hooked.channelId);
+        ctx.events.publish('im.message.created', saved, targetUsers);
+
+        // Forward human messages asynchronously to any subscribed chat-bot channel bridges (e.g. OpenClaw)
+        const chatBots = getChatBotCap();
+        if (chatBots && principal.id !== 'system' && ch) {
+          const memberIds = JSON.parse(ch.members_json) as string[];
+          const replyRef = replyToId ? replyLookup?.get(replyToId) : undefined;
+          void Promise.resolve(
+            chatBots.onChatMessage({
+              workspaceId: principal.workspaceId,
+              channelId: ch.id,
+              channelType: ch.type,
+              channelName: ch.name,
+              memberIds,
+              messageId: saved.id,
+              seq: saved.seq,
+              senderId: principal.id,
+              senderName: saved.senderName,
+              senderUsername: principal.username,
+              text: saved.text ?? '',
+              mentions: saved.mentions,
+              replyToId: saved.replyToId,
+              replyToSenderId: replyRef?.sender_id,
+              attachments: saved.attachments,
+              createdAt: saved.createdAt,
+            })
+          ).catch(() => {});
+        }
+
+        const result: SendMessageResult = {
+          messageId: saved.id,
+          seq: saved.seq,
+          createdAt: saved.createdAt,
+          message: saved,
+        };
+        if (cidKey) {
+          recentSentByClientId.set(cidKey, { result, expiresAt: Date.now() + 60_000 });
+        } else if (fpKey) {
+          recentSentByFingerprint.set(fpKey, { result, expiresAt: Date.now() + 1_200 });
+        }
+        return result;
+      };
+
+      const promise = runSend().finally(() => {
+        if (dedupKey) inFlightSends.delete(dedupKey);
+      });
+      if (dedupKey) inFlightSends.set(dedupKey, promise);
+      return promise;
+    });
+
+    ctx.actions.register('toggle_reaction', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const messageId = String(payload.messageId ?? '').trim();
+      const emoji = String(payload.emoji ?? '').trim().slice(0, 16);
+      if (!messageId || !emoji) throw new Error('缺少 messageId 或表情');
+
+      const rows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+        messageId,
+      ]);
+      const msg = rows[0];
+      if (!msg) throw new Error('消息不存在');
+      await assertChannelAccess(msg.channel_id, principal);
+      if (msg.recalled) throw new Error('已撤回消息不支持表态');
+
+      const reactions: Record<string, ChatReactionUser[]> = msg.reactions_json
+        ? (JSON.parse(msg.reactions_json) as Record<string, ChatReactionUser[]>)
+        : {};
+      const list = reactions[emoji] ?? [];
+      const existsIdx = list.findIndex((u) => u.userId === principal.id);
+      if (existsIdx >= 0) {
+        list.splice(existsIdx, 1);
+      } else {
+        list.push({ userId: principal.id, displayName: principal.displayName });
+      }
+      if (list.length === 0) {
+        delete reactions[emoji];
+      } else {
+        reactions[emoji] = list;
+      }
+
+      const updatedRows = await ctx.db.query<MessageRow>(
+        'UPDATE messages SET reactions_json = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+        [Object.keys(reactions).length > 0 ? JSON.stringify(reactions) : null, messageId]
+      );
+      const updated = serializeMessage(updatedRows[0]!);
+      const targetUsers = await getChannelTargetUsers(msg.channel_id);
+      ctx.events.publish('im.message.updated', updated, targetUsers);
+      return { message: updated };
+    });
+
+    ctx.actions.register('recall_message', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.message.send');
+      const messageId = String(payload.messageId ?? '').trim();
+      if (!messageId) throw new Error('缺少 messageId');
+
+      const rows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+        messageId,
+      ]);
+      const msg = rows[0];
+      if (!msg) throw new Error('消息不存在');
+      await assertChannelAccess(msg.channel_id, principal);
+
+      const canRecall = msg.sender_id === principal.id || principal.permissions.includes('*');
+      if (!canRecall) {
+        const err = new Error('仅发送者本人或管理员可撤回消息');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const updatedRows = await ctx.db.query<MessageRow>(
+        `UPDATE messages
+         SET recalled = TRUE, text_content = '', attachments_json = NULL, card_json = NULL, updated_at = NOW()
+         WHERE id = $1 RETURNING *`,
+        [messageId]
+      );
+      const updated = serializeMessage(updatedRows[0]!);
+      await ctx.security.audit({
+        principal,
+        action: 'im.message.recall',
+        resource: messageId,
+        decision: 'allow',
+        metadata: { channelId: msg.channel_id },
+      });
+      const targetUsers = await getChannelTargetUsers(msg.channel_id);
+      ctx.events.publish('im.message.updated', updated, targetUsers);
+      return { message: updated };
+    });
+
+    // ==================== AI Tools ====================
+
+    ctx.tools.register('list_channels', async (_args, { principal }) => {
+      return ctx.actions.invoke(ctx.pluginId, 'list_channels', {}, principal);
+    });
+
+    ctx.tools.register('send_message', async (args, { principal }) => {
+      const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
+      return ctx.actions.invoke(
+        ctx.pluginId,
+        'send_message',
+        {
+          channelId: args.channelId ?? defaultChId,
+          text: args.text,
+        },
+        principal
+      );
+    });
+  },
+
+  async exportData(ctx) {
+    const [channels, messages] = await Promise.all([
+      ctx.db.query('SELECT * FROM channels ORDER BY created_at ASC'),
+      ctx.db.query('SELECT * FROM messages ORDER BY seq ASC'),
+    ]);
+    return { channels, messages };
+  },
+});

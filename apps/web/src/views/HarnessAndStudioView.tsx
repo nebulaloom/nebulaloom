@@ -1,0 +1,2088 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  Brain,
+  CheckCircle2,
+  Code2,
+  Copy,
+  Cpu,
+  Eye,
+  History,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
+import {
+  apiRequest,
+  buildAuthHeaders,
+  resolveApiUrl,
+  type AiApprovalTicket,
+  type BootstrapData,
+} from '../api';
+import { useI18n } from '../i18n';
+
+interface StudioAgentStep {
+  id: string;
+  phase: string;
+  label: string;
+  status: 'running' | 'ok' | 'warn' | 'error';
+  detail?: string;
+  timestamp: string;
+}
+
+interface StudioConversationMsg {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  timestamp: string;
+}
+
+interface StudioRevisionSnapshot {
+  version: number;
+  sourceCode: string;
+  summary: string;
+  timestamp: string;
+}
+
+interface DryRunReport {
+  ok: boolean;
+  setupOk: boolean;
+  renderPageOk: boolean;
+  registeredActions: string[];
+  registeredTools: string[];
+  tablesCreated: string[];
+  renderPagePreview?: {
+    title?: string;
+    subtitle?: string;
+    badge?: string;
+    stats?: Array<{ label: string; value: string | number; tone?: string }>;
+    tabs?: Array<{ id: string; label: string; count?: number }>;
+    searchable?: boolean;
+    searchPlaceholder?: string;
+    createForm?: {
+      title?: string;
+      submitLabel?: string;
+      fields?: Array<{ name: string; label: string; type: string; required?: boolean }>;
+    };
+    emptyText?: string;
+  };
+  warnings: string[];
+  errors: string[];
+}
+
+interface Draft {
+  draftId: string;
+  prompt: string;
+  pluginId: string;
+  name: string;
+  sourceCode: string;
+  sandboxCompileOk: boolean;
+  sandboxError?: string;
+  status: string;
+  generationMode?: 'ai' | 'ai-repaired' | 'template-fallback' | 'manual';
+  modelUsed?: string;
+  repairAttempts?: number;
+  lastReasoning?: string;
+  agentSteps?: StudioAgentStep[];
+  conversation?: StudioConversationMsg[];
+  revisions?: StudioRevisionSnapshot[];
+  dryRunReport?: DryRunReport | null;
+  scanReport?: {
+    passed: boolean;
+    score: number;
+    findings: Array<{ severity: string; ruleId: string; message: string }>;
+  };
+  permissionDiff?: {
+    addedPermissions: string[];
+    addedHosts: string[];
+    requiresReconsent: boolean;
+  };
+}
+
+interface ChatLog {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  streaming?: boolean;
+  modelName?: string;
+  toolSteps?: Array<{
+    toolName: string;
+    status: 'running' | 'executed' | 'pending_approval' | 'denied';
+  }>;
+}
+
+export function HarnessAndStudioView({
+  bootstrap,
+  onRefresh,
+  onNavigate,
+  onToast,
+}: {
+  bootstrap: BootstrapData;
+  onRefresh: () => void;
+  onNavigate: (route: string) => void;
+  onToast: (msg: string, tone?: 'info' | 'error') => void;
+}) {
+  const { l } = useI18n();
+  const [tab, setTab] = useState<'agent' | 'studio' | 'models'>('agent');
+
+  // Agent state
+  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    bootstrap.models.find((m) => m.isDefault)?.id ?? 'builtin-demo'
+  );
+  const [chatLogs, setChatLogs] = useState<ChatLog[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [approvals, setApprovals] = useState<AiApprovalTicket[]>(bootstrap.pendingApprovals);
+  const [chatBusy, setChatBusy] = useState(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Plugin Studio Coding-Agent state
+  const [studioPrompt, setStudioPrompt] = useState(
+    '帮我做一个 IT 故障报修工单插件，支持填写标题和详细故障说明，并在群聊输入框挂载快捷创建按钮'
+  );
+  const [studioRefineInput, setStudioRefineInput] = useState('');
+  const [studioDrafts, setStudioDrafts] = useState<Draft[]>([]);
+  const [activeDraft, setActiveDraft] = useState<Draft | null>(null);
+  const [studioBusy, setStudioBusy] = useState(false);
+  const [studioPaneTab, setStudioPaneTab] = useState<'code' | 'preview' | 'audit'>('code');
+  const [liveStudioSteps, setLiveStudioSteps] = useState<StudioAgentStep[]>([]);
+  const [liveStudioReasoning, setLiveStudioReasoning] = useState('');
+  const [liveStudioText, setLiveStudioText] = useState('');
+  const studioAbortRef = useRef<AbortController | null>(null);
+  const studioLogRef = useRef<HTMLDivElement | null>(null);
+
+  // Model Gateway state
+  const [modelForm, setModelForm] = useState({
+    id: 'deepseek-v4-pro',
+    name: 'DeepSeek V4 Pro',
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-v4-pro',
+    apiKey: '',
+    isDefault: true,
+    allowSensitiveData: false,
+  });
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+
+  useEffect(() => {
+    setApprovals(bootstrap.pendingApprovals);
+  }, [bootstrap.pendingApprovals]);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+      studioAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'studio') return;
+    void apiRequest<{ drafts: Draft[] }>('/api/studio/drafts')
+      .then((res) => {
+        setStudioDrafts(res.drafts ?? []);
+      })
+      .catch(() => {});
+  }, [tab]);
+
+  useEffect(() => {
+    const el = studioLogRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [liveStudioSteps, liveStudioText, liveStudioReasoning, activeDraft?.conversation?.length]);
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [chatLogs, approvals]);
+
+  const stopStreaming = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setChatLogs((prev) =>
+      prev.map((item) => (item.streaming ? { ...item, streaming: false } : item))
+    );
+    setChatBusy(false);
+  };
+
+  const chatComposingRef = useRef(false);
+  const chatLastCompEndRef = useRef(0);
+  const chatSendingRef = useRef(false);
+  const studioComposingRef = useRef(false);
+  const studioLastCompEndRef = useRef(0);
+
+  const sendChat = async (textOverride?: string) => {
+    const msg = (textOverride ?? chatInput).trim();
+    if (!msg || chatBusy || chatSendingRef.current) return;
+    chatSendingRef.current = true;
+
+    const userId = `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const assistantId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const selectedModel = bootstrap.models.find((m) => m.id === selectedModelId);
+
+    setChatLogs((prev) => [
+      ...prev,
+      { id: userId, role: 'user', content: msg },
+      {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        streaming: true,
+        modelName: selectedModel?.name,
+        toolSteps: [],
+      },
+    ]);
+    setChatInput('');
+    setChatBusy(true);
+
+    const ac = new AbortController();
+    streamAbortRef.current = ac;
+
+    const patchAssistant = (updater: (cur: ChatLog) => ChatLog) => {
+      setChatLogs((prev) => prev.map((item) => (item.id === assistantId ? updater(item) : item)));
+    };
+
+    try {
+      const res = await fetch(resolveApiUrl('/api/harness/chat/stream'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders({
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        }),
+        body: JSON.stringify({ message: msg, sessionId, modelId: selectedModelId }),
+        signal: ac.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || `请求失败 (${res.status})`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamFinished = false;
+
+      const handleSseLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
+        const payloadStr = line.slice(5).trim();
+        if (!payloadStr) return;
+
+        let ev: {
+          type: string;
+          sessionId?: string;
+          modelName?: string;
+          delta?: string;
+          toolName?: string;
+          status?: 'executed' | 'pending_approval' | 'denied';
+          ticket?: AiApprovalTicket;
+          error?: string;
+          result?: {
+            session: { id: string };
+            assistantMessage: string;
+            reasoningMessage?: string;
+            pendingApprovals: AiApprovalTicket[];
+          };
+        };
+        try {
+          ev = JSON.parse(payloadStr) as typeof ev;
+        } catch {
+          return;
+        }
+
+        if (ev.type === 'session') {
+          if (ev.sessionId) setSessionId(ev.sessionId);
+          if (ev.modelName) {
+            patchAssistant((cur) => ({ ...cur, modelName: ev.modelName }));
+          }
+        } else if (ev.type === 'reasoning_delta' && ev.delta) {
+          patchAssistant((cur) => ({
+            ...cur,
+            reasoning: `${cur.reasoning ?? ''}${ev.delta}`,
+          }));
+        } else if (ev.type === 'text_delta' && ev.delta) {
+          patchAssistant((cur) => ({
+            ...cur,
+            content: `${cur.content}${ev.delta}`,
+          }));
+        } else if (ev.type === 'tool_start' && ev.toolName) {
+          patchAssistant((cur) => ({
+            ...cur,
+            toolSteps: [...(cur.toolSteps ?? []), { toolName: ev.toolName!, status: 'running' }],
+          }));
+        } else if (ev.type === 'tool_result' && ev.toolName && ev.status) {
+          patchAssistant((cur) => {
+            const steps = [...(cur.toolSteps ?? [])];
+            const idx = steps.findIndex((s) => s.toolName === ev.toolName && s.status === 'running');
+            if (idx >= 0) {
+              steps[idx] = { toolName: ev.toolName!, status: ev.status! };
+            } else {
+              steps.push({ toolName: ev.toolName!, status: ev.status! });
+            }
+            return { ...cur, toolSteps: steps };
+          });
+          if (ev.ticket) {
+            setApprovals((prev) =>
+              prev.some((a) => a.ticketId === ev.ticket!.ticketId) ? prev : [ev.ticket!, ...prev]
+            );
+          }
+        } else if (ev.type === 'done' && ev.result) {
+          streamFinished = true;
+          setSessionId(ev.result.session.id);
+          patchAssistant((cur) => ({
+            ...cur,
+            content: cur.content || ev.result!.assistantMessage,
+            reasoning: cur.reasoning || ev.result!.reasoningMessage,
+            streaming: false,
+          }));
+          if (ev.result.pendingApprovals.length > 0) {
+            setApprovals((prev) => {
+              const seen = new Set(prev.map((a) => a.ticketId));
+              const incoming = ev.result!.pendingApprovals.filter((a) => !seen.has(a.ticketId));
+              return [...incoming, ...prev];
+            });
+          }
+          onRefresh();
+        } else if (ev.type === 'error' && ev.error) {
+          streamFinished = true;
+          patchAssistant((cur) => ({
+            ...cur,
+            content: cur.content ? `${cur.content}\n\n❌ ${ev.error}` : `❌ ${ev.error}`,
+            streaming: false,
+          }));
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            handleSseLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split(/\r?\n/)) {
+            handleSseLine(line);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (!streamFinished) {
+        patchAssistant((cur) => ({ ...cur, streaming: false }));
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        patchAssistant((cur) => ({
+          ...cur,
+          content: cur.content || l('（已停止生成）', '(Generation stopped)'),
+          streaming: false,
+        }));
+      } else {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        patchAssistant((cur) => ({
+          ...cur,
+          content: cur.content ? `${cur.content}\n\n❌ ${errMsg}` : `❌ ${errMsg}`,
+          streaming: false,
+        }));
+      }
+    } finally {
+      if (streamAbortRef.current === ac) {
+        streamAbortRef.current = null;
+      }
+      chatSendingRef.current = false;
+      setChatBusy(false);
+    }
+  };
+
+  const resolveTicket = async (ticketId: string, decision: 'approve' | 'reject') => {
+    try {
+      const res = await apiRequest<{ result?: unknown }>(
+        `/api/harness/approvals/${encodeURIComponent(ticketId)}/resolve`,
+        { method: 'POST', body: { decision } }
+      );
+      setApprovals((prev) => prev.filter((a) => a.ticketId !== ticketId));
+      setChatLogs((prev) => [
+        ...prev,
+        {
+          id: `res_${Date.now()}`,
+          role: 'assistant',
+          content:
+            decision === 'approve'
+              ? `✅ 已通过人类安全确认，高危工具执行结果：\n\`\`\`json\n${JSON.stringify(res.result, null, 2)}\n\`\`\``
+              : '⛔ 你已拒绝该高危 AI 操作（已记录至审计链）。',
+        },
+      ]);
+      onRefresh();
+      onToast(decision === 'approve' ? '高危 AI 动作已放行执行' : '已拒绝该 AI 操作');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const stopStudioStream = () => {
+    studioAbortRef.current?.abort();
+    studioAbortRef.current = null;
+    setStudioBusy(false);
+  };
+
+  const upsertDraftInList = (d: Draft) => {
+    setStudioDrafts((prev) => [d, ...prev.filter((x) => x.draftId !== d.draftId)]);
+  };
+
+  const consumeStudioSse = async (
+    url: string,
+    body: Record<string, unknown>,
+    onFinalDraft: (d: Draft) => void
+  ) => {
+    setStudioBusy(true);
+    setLiveStudioSteps([]);
+    setLiveStudioReasoning('');
+    setLiveStudioText('');
+    const ac = new AbortController();
+    studioAbortRef.current = ac;
+
+    try {
+      const res = await fetch(resolveApiUrl(url), {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders({
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        }),
+        body: JSON.stringify(body),
+        signal: ac.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const text = await res.text().catch(() => '');
+        let msg = `HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(text) as { error?: string };
+          if (parsed.error) msg = parsed.error;
+        } catch {
+          if (text) msg = text.slice(0, 240);
+        }
+        throw new Error(msg);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalDraft: Draft | null = null;
+
+      const handleEvent = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
+        const jsonText = line.slice(5).trim();
+        if (!jsonText) return;
+        let ev: {
+          type?: string;
+          step?: StudioAgentStep;
+          delta?: string;
+          draft?: Draft;
+          error?: string;
+        };
+        try {
+          ev = JSON.parse(jsonText) as typeof ev;
+        } catch {
+          return;
+        }
+
+        if (ev.type === 'step' && ev.step) {
+          setLiveStudioSteps((prev) => [...prev, ev.step!]);
+        } else if (ev.type === 'reasoning_delta' && ev.delta) {
+          setLiveStudioReasoning((prev) => prev + ev.delta);
+        } else if (ev.type === 'text_delta' && ev.delta) {
+          setLiveStudioText((prev) => prev + ev.delta);
+        } else if ((ev.type === 'draft' || ev.type === 'done') && ev.draft) {
+          finalDraft = ev.draft;
+          setActiveDraft(ev.draft);
+          upsertDraftInList(ev.draft);
+        } else if (ev.type === 'error' && ev.error) {
+          throw new Error(ev.error);
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          handleEvent(line);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split(/\r?\n/)) {
+          handleEvent(line);
+        }
+      }
+
+      if (finalDraft) {
+        onFinalDraft(finalDraft);
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        onToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    } finally {
+      if (studioAbortRef.current === ac) {
+        studioAbortRef.current = null;
+      }
+      setStudioBusy(false);
+    }
+  };
+
+  const handleGeneratePlugin = async (e?: React.FormEvent, promptOverride?: string) => {
+    e?.preventDefault();
+    const prompt = (promptOverride ?? studioPrompt).trim();
+    if (!prompt || studioBusy) return;
+    await consumeStudioSse(
+      '/api/studio/generate/stream',
+      { prompt, attachToImSlot: true, modelId: selectedModelId },
+      (draft) => {
+        setLiveStudioText('');
+        setLiveStudioReasoning('');
+        setStudioPaneTab(draft.sandboxCompileOk && draft.dryRunReport?.renderPageOk ? 'preview' : 'code');
+        onToast(
+          draft.status === 'validated'
+            ? `✅ 「${draft.name}」已通过 VM 编译、Dry-Run 与安全扫描（${draft.scanReport?.score ?? 100} 分）`
+            : '草稿已生成，请检查沙箱诊断报告或点击「AI 自动修复」',
+          draft.status === 'validated' ? 'info' : 'error'
+        );
+      }
+    );
+  };
+
+  const handleRefineDraft = async (instructionOverride?: string) => {
+    if (!activeDraft || studioBusy) return;
+    const instruction = (instructionOverride ?? studioRefineInput).trim();
+    if (!instruction) return;
+    setStudioRefineInput('');
+    await consumeStudioSse(
+      `/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/refine/stream`,
+      {
+        instruction,
+        sourceCode: activeDraft.sourceCode,
+        modelId: selectedModelId,
+      },
+      (draft) => {
+        setLiveStudioText('');
+        setLiveStudioReasoning('');
+        onToast(
+          draft.status === 'validated'
+            ? `✅ 迭代修改已通过全链路沙箱校验（v${draft.revisions?.length ?? 1}）`
+            : '迭代已写入源码，但仍有待修复的校验错误',
+          draft.status === 'validated' ? 'info' : 'error'
+        );
+      }
+    );
+  };
+
+  const handleRevertRevision = async (version: number) => {
+    if (!activeDraft || studioBusy) return;
+    setStudioBusy(true);
+    try {
+      const res = await apiRequest<{ draft: Draft }>(
+        `/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/revert`,
+        { method: 'POST', body: { version } }
+      );
+      setActiveDraft(res.draft);
+      upsertDraftInList(res.draft);
+      onToast(`已回退至版本 v${version} 并重新完成沙箱校验`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const handleRevalidateDraft = async () => {
+    if (!activeDraft) return;
+    setStudioBusy(true);
+    try {
+      const res = await apiRequest<{ draft: Draft }>(
+        `/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/validate`,
+        { method: 'POST', body: { sourceCode: activeDraft.sourceCode } }
+      );
+      setActiveDraft(res.draft);
+      upsertDraftInList(res.draft);
+      onToast(
+        res.draft.status === 'validated'
+          ? '✅ VM 编译、运行时 Dry-Run 与安全扫描全部通过'
+          : '发现语法、运行时或安全问题，可点击「AI 自动修复」',
+        res.draft.status === 'validated' ? 'info' : 'error'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const handlePublishDraft = async () => {
+    if (!activeDraft) return;
+    setStudioBusy(true);
+    try {
+      const res = await apiRequest<{
+        draft: Draft;
+        record: { manifest: { id: string; name: string; ui: { navItems: Array<{ route: string }> } } };
+      }>(`/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/publish`, {
+        method: 'POST',
+        body: {},
+      });
+      setActiveDraft(res.draft);
+      onRefresh();
+      onToast(`新插件「${res.record.manifest.name}」已热安装上线！正在跳转...`);
+      const route = res.record.manifest.ui.navItems[0]?.route;
+      if (route) {
+        setTimeout(() => onNavigate(route), 350);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const handlePublishToHub = async () => {
+    if (!activeDraft) return;
+    setStudioBusy(true);
+    try {
+      await apiRequest(`/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/publish-hub`, {
+        method: 'POST',
+        body: { visibility: 'public-free' },
+      });
+      onToast('🎉 插件已通过 Hub 安全扫描并完成 Ed25519 签名公开发布！');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<
+    Record<string, { ok: boolean; latencyMs: number; endpoint: string; reply?: string; error?: string }>
+  >({});
+
+  const handleTestModel = async (modelId: string) => {
+    setTestingModelId(modelId);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        latencyMs: number;
+        endpoint: string;
+        reply?: string;
+        error?: string;
+      }>(`/api/harness/models/${encodeURIComponent(modelId)}/test`, { method: 'POST' });
+      setTestResults((prev) => ({ ...prev, [modelId]: res }));
+      onToast(
+        res.ok
+          ? `✅ 连通测试成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`
+          : `❌ 连通失败：${res.error ?? '未知错误'}`,
+        res.ok ? 'info' : 'error'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setTestingModelId(null);
+    }
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    try {
+      await apiRequest(`/api/harness/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' });
+      onRefresh();
+      onToast(`已删除模型配置 ${modelId}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDiscoverModels = async () => {
+    setDiscoverBusy(true);
+    try {
+      const res = await apiRequest<{ endpoint: string; models: string[] }>(
+        '/api/harness/models/discover',
+        {
+          method: 'POST',
+          body: {
+            provider: modelForm.provider,
+            baseUrl: modelForm.baseUrl,
+            apiKey: modelForm.apiKey || undefined,
+            existingModelId: modelForm.id,
+          },
+        }
+      );
+      setDiscoveredModels(res.models);
+      onToast(`已从 ${res.endpoint} 拉取到 ${res.models.length} 个可用模型`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setDiscoverBusy(false);
+    }
+  };
+
+  const handleSaveModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/harness/models', { method: 'POST', body: modelForm });
+      setSelectedModelId(modelForm.id);
+      onRefresh();
+      onToast('模型配置已保存（API Key 已通过 AES-256-GCM 加密存入内核 Secret Vault）');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* Top Tabs */}
+      <div className="px-4 md:px-6 py-3 border-b border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Bot className="w-5 h-5 text-indigo-400 shrink-0" />
+          <h2 className="text-base font-bold text-white truncate">
+            {l('内置 AI Harness & Plugin Studio', 'Built-In AI Harness & Plugin Studio')}
+          </h2>
+        </div>
+        <div className="flex flex-wrap rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full">
+          {[
+            { id: 'agent', label: l('Workspace AI 助手', 'Workspace Agent'), icon: Bot },
+            { id: 'studio', label: l('Plugin Studio（AI 写插件）', 'Plugin Studio'), icon: Code2 },
+            { id: 'models', label: l('模型网关与 DLP 策略', 'Models & DLP'), icon: Cpu },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id as 'agent' | 'studio' | 'models')}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                tab === t.id ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <t.icon className="w-3.5 h-3.5 shrink-0" /> {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* TAB 1: WORKSPACE AGENT */}
+      {tab === 'agent' && (
+        <div className="flex-1 flex overflow-hidden">
+          <div className="flex-1 flex flex-col min-w-0">
+            <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-5 space-y-4">
+              {chatLogs.length === 0 && (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+                  <div className="text-sm font-semibold text-white">
+                    {l(
+                      '模型中立的插件化 Agent Harness（自动发现全部已授权业务插件工具）',
+                      'Model-Agnostic Plugin Agent Harness (auto-discovers all authorized plugin tools)'
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {l(
+                      'AI 严格继承当前登录用户权限；遇到 critical 高危动作（如批准报销/删数据）时，内核强制拦截并要求人类点击确认。点下面快捷指令立即体验：',
+                      'AI strictly inherits the signed-in user permissions. Critical actions (e.g. approving expenses or deleting records) are intercepted by the kernel for human-in-the-loop confirmation:'
+                    )}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      '帮我发起一笔 4800 元的研发测试服务器采购报销审批',
+                      '查一下当前待审批列表',
+                      '批准审批单 latest',
+                      '在群里发消息提醒大家今天下午 3 点架构评审',
+                    ].map((prompt) => (
+                      <button
+                        key={prompt}
+                        onClick={() => void sendChat(prompt)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {chatLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className={`group flex ${log.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-2xl rounded-xl px-4 py-3 text-xs leading-relaxed space-y-2 ${
+                      log.role === 'user'
+                        ? 'bg-indigo-600 text-white whitespace-pre-wrap'
+                        : 'bg-slate-900 border border-slate-800 text-slate-200'
+                    }`}
+                  >
+                    {log.role === 'assistant' && (log.modelName || !log.streaming) && (
+                      <div className="flex items-center justify-between gap-3 text-[10px] text-slate-500">
+                        <span className="inline-flex items-center gap-1.5 font-mono truncate">
+                          <Bot className="w-3 h-3 text-indigo-400 shrink-0" />
+                          <span className="truncate">{log.modelName || 'AI Harness'}</span>
+                          {log.streaming && (
+                            <span className="inline-flex items-center gap-1 text-indigo-400">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              {l('流式输出中', 'Streaming')}
+                            </span>
+                          )}
+                        </span>
+                        {!log.streaming && log.content && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(log.content);
+                              onToast(l('已复制回复内容', 'Copied response'));
+                            }}
+                            title={l('复制回复', 'Copy')}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Collapsible Live Reasoning / Thinking Block */}
+                    {log.role === 'assistant' && log.reasoning && (
+                      <details
+                        open={Boolean(log.streaming && !log.content)}
+                        className="rounded-lg bg-slate-950/70 border border-slate-800/90 px-3 py-2 text-[11px] text-slate-400"
+                      >
+                        <summary className="cursor-pointer select-none inline-flex items-center gap-1.5 font-medium text-indigo-300">
+                          <Brain className="w-3 h-3" />
+                          {log.streaming && !log.content
+                            ? l('模型深度思考中...', 'Thinking...')
+                            : l('查看模型思考过程', 'Reasoning Process')}
+                        </summary>
+                        <div className="mt-1.5 whitespace-pre-wrap leading-relaxed text-slate-400 border-t border-slate-800/80 pt-1.5">
+                          {log.reasoning}
+                          {log.streaming && !log.content && (
+                            <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-indigo-400 align-middle animate-pulse" />
+                          )}
+                        </div>
+                      </details>
+                    )}
+
+                    {/* Live Tool Execution Badges */}
+                    {log.role === 'assistant' && log.toolSteps && log.toolSteps.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {log.toolSteps.map((step, idx) => (
+                          <span
+                            key={`${step.toolName}-${idx}`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono border ${
+                              step.status === 'running'
+                                ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                                : step.status === 'executed'
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                  : step.status === 'pending_approval'
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                            }`}
+                          >
+                            {step.status === 'running' ? (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            ) : (
+                              <Wrench className="w-2.5 h-2.5" />
+                            )}
+                            <span>{step.toolName}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Main Message Body with Live Streaming Cursor */}
+                    <div className="whitespace-pre-wrap break-words select-text">
+                      {log.content ? (
+                        <>
+                          {log.content}
+                          {log.streaming && (
+                            <span className="inline-block w-1.5 h-3.5 ml-0.5 bg-indigo-400 align-middle animate-pulse" />
+                          )}
+                        </>
+                      ) : log.streaming && !log.reasoning ? (
+                        <span className="inline-flex items-center gap-1.5 text-slate-400">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                          {l('正在连接模型并实时生成回复...', 'Connecting to model & streaming...')}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              {/* Human-in-the-Loop Critical Approval Cards */}
+              {approvals.map((tk) => (
+                <div
+                  key={tk.ticketId}
+                  className="max-w-2xl rounded-xl border-2 border-amber-500/60 bg-amber-950/30 p-4 space-y-3 shadow-lg"
+                >
+                  <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs">
+                    <ShieldAlert className="w-4 h-4" />
+                    Layer 5 安全护栏：高危 AI 操作等待你的人工确认
+                  </div>
+                  <div className="text-xs text-slate-200">{tk.summary}</div>
+                  <pre className="text-[11px] bg-slate-950/80 rounded-lg p-2.5 text-slate-300 overflow-x-auto">
+                    {JSON.stringify(tk.args, null, 2)}
+                  </pre>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => void resolveTicket(tk.ticketId, 'approve')}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      确认放行执行（一次性票据）
+                    </button>
+                    <button
+                      onClick={() => void resolveTicket(tk.ticketId, 'reject')}
+                      className="px-3.5 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      拒绝拦截
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendChat();
+              }}
+              className="p-3 sm:p-4 border-t border-slate-800 bg-slate-900/40 flex flex-wrap sm:flex-nowrap gap-2"
+            >
+              <select
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-200 max-w-full sm:max-w-[190px] min-w-0 shrink-0"
+              >
+                {bootstrap.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onCompositionStart={() => {
+                  chatComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  chatComposingRef.current = false;
+                  chatLastCompEndRef.current = performance.now();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const justFinishedIme = performance.now() - chatLastCompEndRef.current < 80;
+                    if (
+                      e.repeat ||
+                      chatComposingRef.current ||
+                      e.nativeEvent.isComposing ||
+                      e.nativeEvent.keyCode === 229 ||
+                      justFinishedIme
+                    ) {
+                      e.preventDefault();
+                    }
+                  }
+                }}
+                disabled={chatBusy}
+                placeholder="向 AI 助手下达跨插件业务指令..."
+                className="flex-1 min-w-[160px] rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-xs text-white"
+              />
+              {chatBusy ? (
+                <button
+                  type="button"
+                  onClick={stopStreaming}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3 fill-current" /> {l('停止', 'Stop')}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" /> {l('发送', 'Send')}
+                </button>
+              )}
+            </form>
+          </div>
+
+          {/* Discovered Tools Panel */}
+          <div className="w-68 border-l border-slate-800 bg-slate-900/40 p-4 overflow-y-auto space-y-3 hidden xl:block shrink-0">
+            <div className="text-xs font-semibold text-slate-300">
+              当前角色已发现的插件工具 ({bootstrap.tools.length})
+            </div>
+            {bootstrap.tools.map((t) => (
+              <div
+                key={t.fullName}
+                className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-indigo-300 truncate">{t.name}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                      t.riskLevel === 'critical'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : t.riskLevel === 'write'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    {t.riskLevel}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400">{t.description}</div>
+                <div className="text-[10px] text-slate-600 font-mono">{t.pluginId}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: PLUGIN STUDIO (Coding-Agent Split-Pane IDE) */}
+      {tab === 'studio' && (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {/* Studio Top Control Bar */}
+          <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                Coding-Agent Plugin Studio
+              </span>
+              <select
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                disabled={studioBusy}
+                title="选择用于编写与自动修复插件代码的模型"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 max-w-[200px]"
+              >
+                {bootstrap.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              {studioDrafts.length > 0 && (
+                <select
+                  value={activeDraft?.draftId ?? ''}
+                  onChange={(e) => {
+                    const found = studioDrafts.find((d) => d.draftId === e.target.value);
+                    if (found) {
+                      setActiveDraft(found);
+                      setLiveStudioSteps([]);
+                    }
+                  }}
+                  disabled={studioBusy}
+                  className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 max-w-[180px]"
+                >
+                  <option value="">切换已有草稿 ({studioDrafts.length})</option>
+                  {studioDrafts.map((d) => (
+                    <option key={d.draftId} value={d.draftId}>
+                      {d.name} ({d.status === 'published' ? '已上线' : d.status === 'validated' ? '通过' : '草稿'})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={studioBusy}
+                onClick={() => {
+                  setActiveDraft(null);
+                  setLiveStudioSteps([]);
+                  setLiveStudioReasoning('');
+                  setLiveStudioText('');
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer disabled:opacity-40"
+              >
+                <Plus className="w-3 h-3" /> 新建插件
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {studioBusy && (
+                <button
+                  type="button"
+                  onClick={stopStudioStream}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-medium text-white cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" /> 停止生成
+                </button>
+              )}
+              {activeDraft && (
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      studioBusy ||
+                      !activeDraft.sandboxCompileOk ||
+                      !activeDraft.scanReport?.passed
+                    }
+                    onClick={() => void handlePublishDraft()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    审核并热安装
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      studioBusy ||
+                      !activeDraft.sandboxCompileOk ||
+                      !activeDraft.scanReport?.passed
+                    }
+                    onClick={() => void handlePublishToHub()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-[11px] font-medium text-indigo-300 cursor-pointer disabled:opacity-40"
+                  >
+                    推送 Hub
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Main Coding-Agent Split-Pane Workspace */}
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+            {/* LEFT PANE: Coding Agent Conversation, Steps Timeline & Iterative Composer */}
+            <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col min-h-0 bg-slate-950/35">
+              <div
+                ref={studioLogRef}
+                className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-[220px]"
+              >
+                {!activeDraft && liveStudioSteps.length === 0 && !studioBusy && (
+                  <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-4 space-y-3">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Terminal className="w-4 h-4 text-indigo-400" />
+                      像 Coding Agent 一样对话式研发 NebulaLoom 插件
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      描述业务需求后，Agent 将自动完成：架构拆解 → 编写隔离沙箱 JS → VM 编译与
+                      Manifest 校验 → 运行时 Dry-Run 冒烟测试 → 静态安全扫描 →
+                      若出错自动多轮自愈修复，并支持持续对话迭代改写。
+                    </p>
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-medium text-slate-400">快速试一试：</div>
+                      {[
+                        '写一个插件用于归档本机微信推送来的新消息（文字、图片、视频、文件），支持按类型与发送人检索、生成 AI 摘要汇总并设置业务提醒',
+                        '帮我做一个会议室预订与群聊卡片提醒插件，支持按日期、人数筛选和审批状态流转',
+                        '帮我做一个固定资产设备领用与归还管理插件，含资产编号、责任人、状态看板和 AI 查询工具',
+                      ].map((ex) => (
+                        <button
+                          key={ex}
+                          type="button"
+                          onClick={() => setStudioPrompt(ex)}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 transition cursor-pointer"
+                        >
+                          ✨ {ex}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Conversation History */}
+                {(activeDraft?.conversation ?? []).map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed space-y-2 ${
+                        msg.role === 'user'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-900 border border-slate-800 text-slate-200'
+                      }`}
+                    >
+                      {msg.reasoning && (
+                        <details className="rounded-lg border border-slate-700/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px]">
+                          <summary className="cursor-pointer select-none text-indigo-300 font-medium inline-flex items-center gap-1">
+                            <Brain className="w-3 h-3" /> 查看模型思考过程（已与源码隔离）
+                          </summary>
+                          <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-slate-400 whitespace-pre-wrap max-h-40 overflow-y-auto font-mono text-[10px]">
+                            {msg.reasoning}
+                          </div>
+                        </details>
+                      )}
+                      <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Live / Recorded Agent Execution Pipeline Steps */}
+                {(studioBusy ? liveStudioSteps : activeDraft?.agentSteps ?? []).length > 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Terminal className="w-3.5 h-3.5 text-indigo-400" />
+                        Agent 执行轨迹（编译 · Dry-Run · 安全 · 自愈）
+                      </span>
+                      {studioBusy && <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />}
+                    </div>
+                    <div className="space-y-1.5">
+                      {(studioBusy ? liveStudioSteps : activeDraft?.agentSteps ?? []).map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-start gap-2 text-[11px] leading-snug"
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            {st.status === 'running' ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
+                            ) : st.status === 'ok' ? (
+                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            ) : st.status === 'warn' ? (
+                              <AlertTriangle className="w-3 h-3 text-amber-400" />
+                            ) : (
+                              <ShieldAlert className="w-3 h-3 text-rose-400" />
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-slate-200">{st.label}</div>
+                            {st.detail && (
+                              <div className="text-[10px] text-slate-400 font-mono break-all mt-0.5">
+                                {st.detail}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Live Streaming Reasoning & Output Box */}
+                {studioBusy && (liveStudioReasoning || liveStudioText) && (
+                  <div className="rounded-xl border border-indigo-500/30 bg-slate-900/90 p-3 space-y-2 text-[11px]">
+                    {liveStudioReasoning && (
+                      <details open={!liveStudioText} className="rounded-lg bg-slate-950/70 p-2 border border-slate-800">
+                        <summary className="cursor-pointer text-indigo-300 font-medium inline-flex items-center gap-1">
+                          <Brain className="w-3 h-3" /> 模型实时思考链（不会混入源码）
+                        </summary>
+                        <div className="mt-1.5 text-[10px] font-mono text-slate-400 whitespace-pre-wrap max-h-36 overflow-y-auto">
+                          {liveStudioReasoning.slice(-1600)}
+                        </div>
+                      </details>
+                    )}
+                    {liveStudioText && (
+                      <div className="text-slate-300 font-mono text-[10px] whitespace-pre-wrap max-h-40 overflow-y-auto">
+                        {liveStudioText.slice(-1200)}
+                        <span className="inline-block w-1.5 h-3 ml-0.5 bg-indigo-400 align-middle animate-pulse" />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Left Pane Bottom Composer (New Plugin OR Iterative Refinement) */}
+              <div className="p-3 border-t border-slate-800 bg-slate-900/60 space-y-2 shrink-0">
+                {activeDraft && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(!activeDraft.sandboxCompileOk || !activeDraft.scanReport?.passed) && (
+                      <button
+                        type="button"
+                        disabled={studioBusy}
+                        onClick={() =>
+                          void handleRefineDraft(
+                            '请根据当前 VM 编译 / Dry-Run / 安全扫描报错自动修复所有问题，并确保 render_page 与所有 AI 工具均可正常运行。'
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40"
+                      >
+                        🔧 AI 一键修复报错
+                      </button>
+                    )}
+                    {[
+                      { label: '✨ 丰富字段与筛选标签', prompt: '请为当前插件增加更贴合实际业务的结构化字段、按状态/类型分类的 tabs 筛选和统计卡片。' },
+                      { label: '🤖 增强 AI 分析与汇总工具', prompt: '请新增或增强一个 AI 统计汇总与业务提醒工具（在 manifest.ai.tools 与 ctx.tools 中同步注册），并支持一键推送汇总卡片到群聊。' },
+                    ].map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        disabled={studioBusy}
+                        onClick={() => void handleRefineDraft(chip.prompt)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer disabled:opacity-40"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {!activeDraft ? (
+                  <form onSubmit={(e) => void handleGeneratePlugin(e)} className="space-y-2">
+                    <textarea
+                      rows={3}
+                      value={studioPrompt}
+                      onChange={(e) => setStudioPrompt(e.target.value)}
+                      disabled={studioBusy}
+                      placeholder="详细描述你要构建的插件业务场景、字段、筛选维度和 AI 分析/提醒能力..."
+                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white resize-none focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={studioBusy || !studioPrompt.trim()}
+                      className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {studioBusy ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Coding Agent 正在生成并验证...
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          生成插件并自动沙箱验证
+                        </>
+                      )}
+                    </button>
+                  </form>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleRefineDraft();
+                    }}
+                    className="flex items-end gap-2"
+                  >
+                    <textarea
+                      rows={2}
+                      value={studioRefineInput}
+                      onChange={(e) => setStudioRefineInput(e.target.value)}
+                      onCompositionStart={() => {
+                        studioComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        studioComposingRef.current = false;
+                        studioLastCompEndRef.current = performance.now();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          const justFinishedIme = performance.now() - studioLastCompEndRef.current < 80;
+                          if (
+                            e.repeat ||
+                            studioComposingRef.current ||
+                            e.nativeEvent.isComposing ||
+                            e.nativeEvent.keyCode === 229 ||
+                            justFinishedIme
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          void handleRefineDraft();
+                        }
+                      }}
+                      disabled={studioBusy}
+                      placeholder="继续告诉 Coding Agent 要怎么改（Enter 发送，Shift+Enter 换行）..."
+                      className="flex-1 rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white resize-none focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={studioBusy || !studioRefineInput.trim()}
+                      className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" /> 迭代
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+
+            {/* RIGHT PANE: Code Editor / Live A2UI Page Preview / Security & Dry-Run Audit */}
+            <div className="lg:col-span-7 flex flex-col min-h-0 overflow-hidden bg-slate-950/20">
+              {!activeDraft ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-3">
+                  <Code2 className="w-10 h-10 text-indigo-500/50" />
+                  <div className="text-sm font-medium text-slate-300">
+                    在左侧输入需求，启动 Coding Agent 编写插件
+                  </div>
+                  <p className="text-xs max-w-md text-slate-400">
+                    生成的插件将自动经过 3 道门禁：① VM 沙箱编译与 Manifest 校验 ② 实时内存
+                    Dry-Run 冒烟测试 ③ 静态安全扫描与权限 Diff 审计；出错时自动多轮自愈修复。
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Right Pane Tabs & Badges */}
+                  <div className="px-4 py-2 border-b border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-1">
+                      {[
+                        { id: 'code' as const, label: '源码编辑器', icon: Code2 },
+                        { id: 'preview' as const, label: '页面实时预览', icon: Eye },
+                        { id: 'audit' as const, label: '安全与 Dry-Run 报告', icon: ShieldCheck },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setStudioPaneTab(t.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                            studioPaneTab === t.id
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                          }`}
+                        >
+                          <t.icon className="w-3.5 h-3.5" />
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-medium border ${
+                          activeDraft.status === 'validated' || activeDraft.status === 'published'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                        }`}
+                      >
+                        {activeDraft.status === 'published'
+                          ? '已热安装上线'
+                          : activeDraft.status === 'validated'
+                            ? `3 项门禁全部通过 · ${activeDraft.scanReport?.score ?? 100}分`
+                            : '校验未通过'}
+                      </span>
+                      {activeDraft.generationMode && (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+                          {activeDraft.generationMode === 'ai'
+                            ? 'AI 原生编写'
+                            : activeDraft.generationMode === 'ai-repaired'
+                              ? `AI 自愈修复 (${activeDraft.repairAttempts ?? 1}次)`
+                              : activeDraft.generationMode === 'template-fallback'
+                                ? '领域模板兜底'
+                                : '手动编辑'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Pane Tab 1: Code Editor */}
+                  {studioPaneTab === 'code' && (
+                    <div className="flex-1 flex flex-col min-h-0 p-3.5 space-y-2.5 overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-400 font-mono">
+                          <span>{activeDraft.pluginId}.js</span>
+                          <span>· {activeDraft.sourceCode.split('\n').length} 行</span>
+                          {(activeDraft.revisions?.length ?? 0) > 1 && (
+                            <span className="inline-flex items-center gap-1">
+                              <History className="w-3 h-3 text-indigo-400" />
+                              <select
+                                value={activeDraft.revisions?.[activeDraft.revisions.length - 1]?.version ?? 1}
+                                onChange={(e) => void handleRevertRevision(Number(e.target.value))}
+                                disabled={studioBusy}
+                                className="rounded bg-slate-900 border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-200"
+                              >
+                                {activeDraft.revisions?.map((rev) => (
+                                  <option key={rev.version} value={rev.version}>
+                                    v{rev.version}: {rev.summary}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(activeDraft.sourceCode);
+                              onToast('已复制插件源码');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" /> 复制
+                          </button>
+                          <button
+                            type="button"
+                            disabled={studioBusy}
+                            onClick={() => void handleRevalidateDraft()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-40"
+                          >
+                            <RefreshCw className="w-3 h-3" /> 重新编译 & Dry-Run
+                          </button>
+                          {(!activeDraft.sandboxCompileOk || !activeDraft.scanReport?.passed) && (
+                            <button
+                              type="button"
+                              disabled={studioBusy}
+                              onClick={() =>
+                                void handleRefineDraft(
+                                  '请精确修复当前源码中的 VM 编译、Dry-Run 运行时或安全扫描错误，输出修复后的完整代码。'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40"
+                            >
+                              <RotateCcw className="w-3 h-3" /> AI 自动修复
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <textarea
+                        value={activeDraft.sourceCode}
+                        onChange={(e) =>
+                          setActiveDraft({ ...activeDraft, sourceCode: e.target.value })
+                        }
+                        spellCheck={false}
+                        className="flex-1 min-h-[280px] w-full rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-[11px] text-emerald-300 leading-relaxed resize-none focus:outline-none focus:border-indigo-500"
+                      />
+
+                      {activeDraft.sandboxError && (
+                        <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-[11px] text-rose-300 font-mono whitespace-pre-wrap max-h-28 overflow-y-auto shrink-0">
+                          {activeDraft.sandboxError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Right Pane Tab 2: Live A2UI Dry-Run Page Preview */}
+                  {studioPaneTab === 'preview' && (
+                    <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                      {activeDraft.dryRunReport?.renderPagePreview ? (
+                        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-800">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-bold text-white">
+                                  {activeDraft.dryRunReport.renderPagePreview.title || activeDraft.name}
+                                </span>
+                                {activeDraft.dryRunReport.renderPagePreview.badge && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                    {activeDraft.dryRunReport.renderPagePreview.badge}
+                                  </span>
+                                )}
+                              </div>
+                              {activeDraft.dryRunReport.renderPagePreview.subtitle && (
+                                <p className="text-xs text-slate-400 mt-1">
+                                  {activeDraft.dryRunReport.renderPagePreview.subtitle}
+                                </p>
+                              )}
+                            </div>
+                            <span className="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                              Dry-Run 实时渲染预览
+                            </span>
+                          </div>
+
+                          {/* Preview Stats */}
+                          {(activeDraft.dryRunReport.renderPagePreview.stats?.length ?? 0) > 0 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                              {activeDraft.dryRunReport.renderPagePreview.stats!.map((st, idx) => (
+                                <div
+                                  key={idx}
+                                  className="rounded-xl bg-slate-950/70 border border-slate-800 p-3"
+                                >
+                                  <div className="text-[11px] text-slate-400">{st.label}</div>
+                                  <div className="text-lg font-bold text-white mt-0.5">
+                                    {st.value}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Preview Tabs & Search */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {(activeDraft.dryRunReport.renderPagePreview.tabs ?? []).map((tb) => (
+                                <span
+                                  key={tb.id}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                                    tb.id === 'all'
+                                      ? 'bg-indigo-600 text-white border-indigo-500'
+                                      : 'bg-slate-950/70 text-slate-300 border-slate-800'
+                                  }`}
+                                >
+                                  {tb.label} ({tb.count ?? 0})
+                                </span>
+                              ))}
+                            </div>
+                            {activeDraft.dryRunReport.renderPagePreview.searchable && (
+                              <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+                                🔍 {activeDraft.dryRunReport.renderPagePreview.searchPlaceholder || '全文搜索...'}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Preview Create Form Fields */}
+                          {activeDraft.dryRunReport.renderPagePreview.createForm && (
+                            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+                              <div className="text-xs font-semibold text-white">
+                                📝 内置新建表单：{activeDraft.dryRunReport.renderPagePreview.createForm.title}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {(activeDraft.dryRunReport.renderPagePreview.createForm.fields ?? []).map(
+                                  (f) => (
+                                    <div
+                                      key={f.name}
+                                      className="rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-[11px]"
+                                    >
+                                      <span className="text-slate-200 font-medium">{f.label}</span>
+                                      {f.required && <span className="text-rose-400 ml-0.5">*</span>}
+                                      <span className="ml-2 text-[10px] font-mono text-indigo-300">
+                                        {f.type}
+                                      </span>
+                                    </div>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Registered Capabilities Summary */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                            <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
+                              <div className="text-slate-400 font-medium">隔离数据库表</div>
+                              <div className="font-mono text-emerald-300 break-all">
+                                {activeDraft.dryRunReport.tablesCreated.length > 0
+                                  ? activeDraft.dryRunReport.tablesCreated.join(', ')
+                                  : '无建表 DDL'}
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
+                              <div className="text-slate-400 font-medium">
+                                已注册 Actions ({activeDraft.dryRunReport.registeredActions.length})
+                              </div>
+                              <div className="font-mono text-indigo-300 break-all">
+                                {activeDraft.dryRunReport.registeredActions.join(', ') || '—'}
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
+                              <div className="text-slate-400 font-medium">
+                                已注册 AI 工具 ({activeDraft.dryRunReport.registeredTools.length})
+                              </div>
+                              <div className="font-mono text-amber-300 break-all">
+                                {activeDraft.dryRunReport.registeredTools.join(', ') || '—'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-center space-y-2">
+                          <div className="text-xs font-semibold text-slate-300">
+                            当前插件尚未通过 render_page Dry-Run 预览
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            请先在「源码编辑器」中点击「重新编译 & Dry-Run」或让 Coding Agent 自动修复。
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Right Pane Tab 3: Security Scan, Dry-Run Report & Publish */}
+                  {studioPaneTab === 'audit' && (
+                    <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+                        <div className="text-xs font-semibold text-white">
+                          三道安全与运行时门禁报告
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
+                            <div className="text-[11px] text-slate-400">1. VM 沙箱编译</div>
+                            <div
+                              className={`font-semibold mt-1 ${
+                                activeDraft.sandboxCompileOk ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {activeDraft.sandboxCompileOk ? '✅ 通过' : '❌ 失败'}
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
+                            <div className="text-[11px] text-slate-400">2. 运行时 Dry-Run</div>
+                            <div
+                              className={`font-semibold mt-1 ${
+                                activeDraft.dryRunReport?.ok ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {activeDraft.dryRunReport?.ok
+                                ? `✅ ${activeDraft.dryRunReport.registeredActions.length} Actions`
+                                : '❌ 未通过'}
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
+                            <div className="text-[11px] text-slate-400">3. 静态安全评分</div>
+                            <div
+                              className={`font-bold mt-1 ${
+                                activeDraft.scanReport?.passed ? 'text-emerald-300' : 'text-rose-400'
+                              }`}
+                            >
+                              {activeDraft.scanReport ? `${activeDraft.scanReport.score} / 100` : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {activeDraft.sandboxError && (
+                          <div className="rounded-lg bg-rose-950/60 border border-rose-500/40 p-2.5 text-[11px] text-rose-300 font-mono whitespace-pre-wrap">
+                            {activeDraft.sandboxError}
+                          </div>
+                        )}
+
+                        {(activeDraft.dryRunReport?.warnings?.length ?? 0) > 0 && (
+                          <div className="space-y-1">
+                            {activeDraft.dryRunReport!.warnings.map((w, idx) => (
+                              <div
+                                key={idx}
+                                className="text-[11px] rounded bg-amber-950/40 border border-amber-500/30 p-2 text-amber-200"
+                              >
+                                ⚠️ {w}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {activeDraft.scanReport &&
+                          (activeDraft.scanReport.findings.length === 0 ? (
+                            <div className="flex items-center gap-1.5 text-xs text-emerald-400">
+                              <ShieldCheck className="w-4 h-4" /> 未发现高危越权或危险代码模式
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              {activeDraft.scanReport.findings.map((f, idx) => (
+                                <div
+                                  key={idx}
+                                  className="text-[11px] rounded bg-rose-950/50 border border-rose-500/30 p-2 text-rose-200"
+                                >
+                                  [{f.ruleId}] {f.message}
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+
+                        {activeDraft.permissionDiff && (
+                          <div className="pt-2 border-t border-slate-800 space-y-1 text-[11px]">
+                            <div className="text-slate-400 font-semibold">
+                              权限变更 Diff（需管理员审批）：
+                            </div>
+                            <div className="text-slate-300">
+                              申请权限：
+                              {activeDraft.permissionDiff.addedPermissions.length > 0
+                                ? activeDraft.permissionDiff.addedPermissions.join(', ')
+                                : '无额外敏感权限'}
+                            </div>
+                            <div className="text-slate-300">
+                              外网域名：
+                              {activeDraft.permissionDiff.addedHosts.length > 0
+                                ? activeDraft.permissionDiff.addedHosts.join(', ')
+                                : '完全断网（零出站域名）'}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                          <button
+                            type="button"
+                            disabled={
+                              studioBusy ||
+                              !activeDraft.sandboxCompileOk ||
+                              !activeDraft.scanReport?.passed
+                            }
+                            onClick={() => void handlePublishDraft()}
+                            className="py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                          >
+                            <Rocket className="w-4 h-4" />
+                            审核通过并热安装到当前工作台
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              studioBusy ||
+                              !activeDraft.sandboxCompileOk ||
+                              !activeDraft.scanReport?.passed
+                            }
+                            onClick={() => void handlePublishToHub()}
+                            className="py-2.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-300 cursor-pointer disabled:opacity-40"
+                          >
+                            一键推送发布到中心插件市场 (Hub)
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MODEL GATEWAY */}
+      {tab === 'models' && (
+        <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full space-y-5">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+            <div className="text-sm font-semibold text-white">已配置的模型列表（模型中立网关）</div>
+            <div className="space-y-2">
+              {bootstrap.models.map((m) => {
+                const tr = testResults[m.id];
+                return (
+                  <div
+                    key={m.id}
+                    className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2.5 text-xs space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-white">
+                          {m.name}{' '}
+                          {m.isDefault && (
+                            <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
+                              默认
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400">
+                          id={m.id} · provider={m.provider} · model={m.model}
+                          {m.baseUrl ? ` · url=${m.baseUrl}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-emerald-400 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {m.hasApiKey ? '密钥已加密' : '无需密钥'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={testingModelId !== null}
+                          onClick={() => void handleTestModel(m.id)}
+                          className="px-2.5 py-1 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] cursor-pointer disabled:opacity-50"
+                        >
+                          {testingModelId === m.id ? '测试中...' : '测试连接'}
+                        </button>
+                        {m.id !== 'builtin-demo' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setModelForm({
+                                  id: m.id,
+                                  name: m.name,
+                                  provider: m.provider,
+                                  baseUrl: m.baseUrl ?? '',
+                                  model: m.model,
+                                  apiKey: '',
+                                  isDefault: Boolean(m.isDefault),
+                                  allowSensitiveData: Boolean(m.allowSensitiveData),
+                                })
+                              }
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteModel(m.id)}
+                              className="px-2 py-1 rounded bg-rose-950/70 hover:bg-rose-900/70 text-rose-300 text-[11px] cursor-pointer"
+                            >
+                              删除
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {tr && (
+                      <div
+                        className={`rounded px-2.5 py-1.5 text-[11px] font-mono ${
+                          tr.ok
+                            ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-rose-950/60 text-rose-300 border border-rose-500/30'
+                        }`}
+                      >
+                        {tr.ok
+                          ? `✅ 连通成功 (${tr.latencyMs}ms) · ${tr.endpoint} · 响应：${tr.reply}`
+                          : `❌ 连接失败 (${tr.latencyMs}ms) · ${tr.error}`}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleSaveModel}
+            className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-white">接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama</div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModelForm((prev) => ({
+                      ...prev,
+                      id: 'deepseek-v4-pro',
+                      name: 'DeepSeek V4 Pro',
+                      provider: 'deepseek',
+                      baseUrl: 'https://api.deepseek.com/v1',
+                      model: 'deepseek-v4-pro',
+                    }))
+                  }
+                  className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-[11px] text-indigo-200 cursor-pointer"
+                >
+                  预设：DeepSeek V4 Pro
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModelForm((prev) => ({
+                      ...prev,
+                      id: 'deepseek-flash',
+                      name: 'DeepSeek Flash',
+                      provider: 'deepseek',
+                      baseUrl: 'https://api.deepseek.com/v1',
+                      model: 'deepseek-flash',
+                    }))
+                  }
+                  className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-[11px] text-indigo-200 cursor-pointer"
+                >
+                  预设：DeepSeek Flash
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <input
+                required
+                value={modelForm.id}
+                onChange={(e) => setModelForm({ ...modelForm, id: e.target.value })}
+                placeholder="配置 ID (如 deepseek-v4-pro / deepseek-flash)"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <input
+                required
+                value={modelForm.name}
+                onChange={(e) => setModelForm({ ...modelForm, name: e.target.value })}
+                placeholder="展示名称"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <select
+                value={modelForm.provider}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  const presets: Record<string, { id: string; name: string; baseUrl: string; model: string }> = {
+                    deepseek: {
+                      id: 'deepseek-v4-pro',
+                      name: 'DeepSeek V4 Pro',
+                      baseUrl: 'https://api.deepseek.com/v1',
+                      model: 'deepseek-v4-pro',
+                    },
+                    'openai-compatible': {
+                      id: 'openai-compat',
+                      name: 'OpenAI Compatible',
+                      baseUrl: 'https://api.openai.com/v1',
+                      model: 'gpt-4o-mini',
+                    },
+                    anthropic: {
+                      id: 'anthropic-claude',
+                      name: 'Anthropic Claude',
+                      baseUrl: 'https://api.anthropic.com',
+                      model: 'claude-sonnet-4-5',
+                    },
+                    ollama: {
+                      id: 'ollama-local',
+                      name: '本地 Ollama',
+                      baseUrl: 'http://127.0.0.1:11434/v1',
+                      model: 'qwen2.5-coder',
+                    },
+                  };
+                  setModelForm({
+                    ...modelForm,
+                    provider: p,
+                    ...(presets[p] ?? {}),
+                  });
+                }}
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              >
+                <option value="deepseek">DeepSeek (OpenAI 兼容)</option>
+                <option value="openai-compatible">OpenAI / vLLM / 通用兼容接口</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="ollama">本地 Ollama（隐私零出网）</option>
+              </select>
+              <input
+                required
+                value={modelForm.model}
+                onChange={(e) => setModelForm({ ...modelForm, model: e.target.value })}
+                placeholder="模型名 (如 deepseek-v4-pro / deepseek-flash)"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={modelForm.baseUrl}
+                onChange={(e) => setModelForm({ ...modelForm, baseUrl: e.target.value })}
+                placeholder="Base URL (如 https://api.deepseek.com/v1)"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="password"
+                value={modelForm.apiKey}
+                onChange={(e) => setModelForm({ ...modelForm, apiKey: e.target.value })}
+                placeholder="API Key（留空则保留原已加密密钥，前端永不明文回显）"
+                className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            {discoveredModels.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-slate-400">从接口实时拉取到的可用模型（点击直接填入）：</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {discoveredModels.map((mid) => (
+                    <button
+                      key={mid}
+                      type="button"
+                      onClick={() => setModelForm((prev) => ({ ...prev, id: mid, name: mid, model: mid }))}
+                      className="px-2 py-1 rounded bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-500/30 text-[11px] font-mono text-emerald-300 cursor-pointer"
+                    >
+                      {mid}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={modelForm.allowSensitiveData}
+                onChange={(e) => setModelForm({ ...modelForm, allowSensitiveData: e.target.checked })}
+              />
+              允许该模型接收标记为涉密的企业数据（建议仅对私有/本地 Ollama 模型开启）
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                保存并加密存储密钥
+              </button>
+              <button
+                type="button"
+                disabled={discoverBusy}
+                onClick={() => void handleDiscoverModels()}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                {discoverBusy ? '拉取中...' : '拉取远程可用模型 (/v1/models)'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

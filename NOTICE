@@ -1,0 +1,18 @@
+NebulaLoom
+Copyright (c) 2026 daxing (stephen@orangelab.cn)
+
+This product includes third-party open-source software components licensed under
+permissive open-source licenses (Apache-2.0, MIT, BSD-2-Clause), including:
+
+1. Univer Sheets Core (@univerjs/presets, @univerjs/preset-sheets-core, and
+   @univerjs/* core packages)
+   Copyright (c) DreamNum Co., Ltd.
+   Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+   Source: https://github.com/dream-num/univer
+
+2. ExcelJS (exceljs) — MIT License
+3. docx — MIT License
+4. mammoth — BSD-2-Clause License
+5. Hono — MIT License
+6. PGlite (@electric-sql/pglite) — Apache-2.0 License
+7. React / Vite / Tailwind CSS / Lucide — MIT License

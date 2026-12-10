@@ -1,0 +1,575 @@
+name: Release Desktop & Mobile Clients
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-clients-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-desktop:
+    name: Desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: macos-arm64
+            label: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - id: macos-x64
+            label: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - id: windows-x64
+            label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - id: linux-x64
+            label: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './apps/desktop/src-tauri -> target'
+
+      - name: Install Linux Tauri v2 system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync release version into native Desktop & Web metadata (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          node scripts/sync-client-version.mjs "$VERSION"
+
+      - name: Sync release version into native Desktop & Web metadata (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $TAG = "${{ github.ref_name }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release_tag }}" -ne "") {
+            $TAG = "${{ inputs.release_tag }}"
+          }
+          $VERSION = $TAG -replace '^v', ''
+          "NEBULALOOM_RELEASE_VERSION=$VERSION" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NEBULALOOM_BUILD_COMMIT=$($env:GITHUB_SHA.Substring(0,7))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node scripts/sync-client-version.mjs "$VERSION"
+
+      - name: Build unified Web client
+        run: pnpm --filter @nebulaloom/web build
+
+      - name: Configure optional macOS signing & notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGN_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_PASS_SECRET: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+          API_KEY_SECRET: ${{ secrets.APPLE_API_KEY }}
+          API_ISSUER_SECRET: ${{ secrets.APPLE_API_ISSUER }}
+          API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          write_env() {
+            local key="$1"
+            local val="$2"
+            local delim="NEBULALOOM_ENV_$(openssl rand -hex 8)"
+            {
+              echo "${key}<<${delim}"
+              printf '%s\n' "$val"
+              echo "${delim}"
+            } >> "$GITHUB_ENV"
+          }
+
+          if [[ -n "$CERT_B64" && -n "$CERT_PASS" && -n "$SIGN_ID" ]]; then
+            echo "Enabling macOS Developer ID code signing"
+            write_env "APPLE_CERTIFICATE" "$(printf '%s' "$CERT_B64" | tr -d '\r\n')"
+            write_env "APPLE_CERTIFICATE_PASSWORD" "$CERT_PASS"
+            write_env "APPLE_SIGNING_IDENTITY" "$SIGN_ID"
+
+            if [[ -n "$API_KEY_SECRET" && -n "$API_ISSUER_SECRET" && -n "$API_KEY_P8_B64" ]]; then
+              echo "Enabling Apple notarization via App Store Connect API Key"
+              KEY_PATH="$RUNNER_TEMP/AuthKey_${API_KEY_SECRET}.p8"
+              printf '%s' "$API_KEY_P8_B64" | tr -d '\r\n' | openssl base64 -d -A > "$KEY_PATH"
+              chmod 600 "$KEY_PATH"
+              write_env "APPLE_API_KEY" "$API_KEY_SECRET"
+              write_env "APPLE_API_ISSUER" "$API_ISSUER_SECRET"
+              write_env "APPLE_API_KEY_PATH" "$KEY_PATH"
+            elif [[ -n "$APPLE_ID_SECRET" && -n "$APPLE_PASS_SECRET" && -n "$APPLE_TEAM_SECRET" ]]; then
+              echo "Enabling Apple notarization via Apple ID"
+              write_env "APPLE_ID" "$APPLE_ID_SECRET"
+              write_env "APPLE_PASSWORD" "$APPLE_PASS_SECRET"
+              write_env "APPLE_TEAM_ID" "$APPLE_TEAM_SECRET"
+            else
+              echo "macOS Developer ID signing enabled without Apple notarization secrets"
+            fi
+          else
+            echo "macOS Apple Developer signing secrets not set; building community ad-hoc .dmg"
+          fi
+
+      - name: Build Tauri v2 desktop bundles
+        env:
+          CI: 'true'
+          NO_STRIP: 'true'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter @nebulaloom/desktop exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Collect desktop release assets (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          mkdir -p release-assets
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          if [[ ! -d "$BUNDLE_DIR" ]]; then
+            BUNDLE_DIR="apps/desktop/src-tauri/target/release/bundle"
+          fi
+          find "$BUNDLE_DIR" -maxdepth 3 -type f
+
+          if [[ "${{ matrix.id }}" == "macos-arm64" ]]; then
+            DMG=$(find "$BUNDLE_DIR/dmg" -name '*.dmg' | head -n 1)
+            cp "$DMG" "release-assets/NebulaLoom-${TAG}-macos-arm64.dmg"
+            UPD_TAR=$(find "$BUNDLE_DIR/macos" -maxdepth 2 -name '*.app.tar.gz' | head -n 1 || true)
+            if [[ -n "$UPD_TAR" && -f "${UPD_TAR}.sig" ]]; then
+              cp "$UPD_TAR" "release-assets/NebulaLoom-${TAG}-macos-arm64.app.tar.gz"
+              cp "${UPD_TAR}.sig" "release-assets/NebulaLoom-${TAG}-macos-arm64.app.tar.gz.sig"
+            fi
+          elif [[ "${{ matrix.id }}" == "macos-x64" ]]; then
+            DMG=$(find "$BUNDLE_DIR/dmg" -name '*.dmg' | head -n 1)
+            cp "$DMG" "release-assets/NebulaLoom-${TAG}-macos-x64.dmg"
+            UPD_TAR=$(find "$BUNDLE_DIR/macos" -maxdepth 2 -name '*.app.tar.gz' | head -n 1 || true)
+            if [[ -n "$UPD_TAR" && -f "${UPD_TAR}.sig" ]]; then
+              cp "$UPD_TAR" "release-assets/NebulaLoom-${TAG}-macos-x64.app.tar.gz"
+              cp "${UPD_TAR}.sig" "release-assets/NebulaLoom-${TAG}-macos-x64.app.tar.gz.sig"
+            fi
+          elif [[ "${{ matrix.id }}" == "linux-x64" ]]; then
+            DEB=$(find "$BUNDLE_DIR/deb" -name '*.deb' | head -n 1)
+            cp "$DEB" "release-assets/NebulaLoom-${TAG}-linux-x64.deb"
+            APPIMAGE=$(find "$BUNDLE_DIR/appimage" -maxdepth 2 -name '*.AppImage' | head -n 1 || true)
+            if [[ -n "$APPIMAGE" ]]; then
+              cp "$APPIMAGE" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage"
+              if [[ -f "${APPIMAGE}.sig" ]]; then
+                cp "${APPIMAGE}.sig" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage.sig"
+              fi
+            fi
+          fi
+          ls -lh release-assets
+
+      - name: Collect desktop release assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $TAG = "${{ github.ref_name }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release_tag }}" -ne "") {
+            $TAG = "${{ inputs.release_tag }}"
+          }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $bundleDir = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          if (-not (Test-Path $bundleDir)) {
+            $bundleDir = "apps/desktop/src-tauri/target/release/bundle"
+          }
+          Get-ChildItem -Path $bundleDir -Recurse -File | Select-Object FullName
+          $nsis = Get-ChildItem -Path "$bundleDir/nsis" -Filter "*.exe" -Recurse | Where-Object { $_.Name -notlike "*.sig" } | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "release-assets/NebulaLoom-$TAG-windows-x64-setup.exe"
+            $nsisSig = "$($nsis.FullName).sig"
+            if (Test-Path $nsisSig) {
+              Copy-Item $nsisSig "release-assets/NebulaLoom-$TAG-windows-x64-setup.exe.sig"
+            }
+          }
+          $msi = Get-ChildItem -Path "$bundleDir/msi" -Filter "*.msi" -Recurse | Where-Object { $_.Name -notlike "*.sig" } | Select-Object -First 1
+          if ($msi) {
+            Copy-Item $msi.FullName "release-assets/NebulaLoom-$TAG-windows-x64.msi"
+          }
+          Get-ChildItem release-assets
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.id }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-android:
+    name: Mobile (Android APK)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Verify preinstalled Android SDK & accept licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Using Android SDK at: $SDK_ROOT"
+          SDK_MGR=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [[ -n "$SDK_MGR" ]]; then
+            yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync release version into Web & Android metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          node scripts/sync-client-version.mjs "$VERSION"
+
+      - name: Build unified Web client & sync Capacitor Android
+        run: |
+          pnpm --filter @nebulaloom/web build
+          pnpm --filter @nebulaloom/mobile sync:android
+
+      - name: Prepare Android signing keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.NEBULALOOM_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.NEBULALOOM_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NEBULALOOM_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.NEBULALOOM_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="$RUNNER_TEMP/nebulaloom-release.keystore"
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "Using permanent NebulaLoom Android release keystore:"
+            keytool -list -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASS" | head -n 8 || true
+            echo "NEBULALOOM_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEY_ALIAS=${KEY_ALIAS:-nebulaloom}" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
+          else
+            # Generate an installable community release keystore so users can install the APK directly
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias nebulaloom \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass nebulaloom-release \
+              -keypass nebulaloom-release \
+              -dname "CN=NebulaLoom Community, OU=Clients, O=NebulaLoom, L=Guangzhou, ST=GD, C=CN"
+            echo "NEBULALOOM_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEYSTORE_PASSWORD=nebulaloom-release" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEY_ALIAS=nebulaloom" >> "$GITHUB_ENV"
+            echo "NEBULALOOM_KEY_PASSWORD=nebulaloom-release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed Android Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE=$(node -e "const p=process.argv[1].split('-')[0].split('.').map(Number); console.log(Math.max(1,(p[0]||0)*10000+(p[1]||0)*100+(p[2]||0)))" "$VERSION_NAME")
+          cd apps/mobile/android
+          chmod +x gradlew
+          ./gradlew testReleaseUnitTest -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+          ./gradlew assembleRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p release-assets
+          APK_PATH="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          cp "$APK_PATH" "release-assets/NebulaLoom-${TAG}-android.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -n "$APKSIGNER" ]]; then
+            echo "Verifying APK signature with $APKSIGNER:"
+            "$APKSIGNER" verify --verbose --print-certs "release-assets/NebulaLoom-${TAG}-android.apk" | head -n 20
+          fi
+          ls -lh release-assets
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-ios:
+    name: Mobile (iOS IPA & Simulator)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync release version into Web & iOS metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          node scripts/sync-client-version.mjs "$VERSION"
+
+      - name: Build unified Web client & sync Capacitor iOS (SPM)
+        run: |
+          pnpm --filter @nebulaloom/web build
+          pnpm --filter @nebulaloom/mobile sync:ios
+
+      - name: Build iOS unsigned IPA & Simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          VERSION_NAME="${TAG#v}"
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+
+          cd apps/mobile/ios/App
+
+          # 1. Resolve Swift Package Manager dependencies
+          xcodebuild -resolvePackageDependencies \
+            -project App.xcodeproj \
+            -scheme App
+
+          # 2. Build unsigned iOS device .app -> Payload/NebulaLoom.app -> .ipa
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION_NAME" \
+            build
+
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/ios-device/Build/Products/Release-iphoneos/App.app build/ipa/Payload/NebulaLoom.app
+          (cd build/ipa && zip -qry "$GITHUB_WORKSPACE/release-assets/NebulaLoom-${TAG}-ios-unsigned.ipa" Payload)
+
+          # 3. Build iOS Simulator .app zip for macOS Xcode Simulator
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build/ios-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION_NAME" \
+            build
+
+          (cd build/ios-sim/Build/Products/Release-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/release-assets/NebulaLoom-${TAG}-ios-simulator.zip" App.app)
+          ls -lh "$GITHUB_WORKSPACE/release-assets"
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-desktop, build-android, build-ios]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+
+      - name: Generate Tauri updater latest.json, SHA-256 checksums & release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          node scripts/generate-updater-manifest.mjs "$TAG" release-dist "${GITHUB_REPOSITORY}"
+          cat release-dist/latest.json
+          if [[ -f release-dist/mobile-latest.json ]]; then
+            cat release-dist/mobile-latest.json
+          fi
+
+          cd release-dist
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+          cat <<EOF > "$GITHUB_WORKSPACE/release-notes.md"
+          ## NebulaLoom Desktop & Mobile Clients (${TAG})
+
+          One unified client for your entire organization — connect to **any self-hosted NebulaLoom server** (or try the live demo at \`https://test.nebulaloom.com\`) with built-in multi-server switching, cross-origin Bearer + WebSocket authentication, and mobile-first responsive UI.
+
+          一个组织只需一个客户端 — 支持直连任意自部署 NebulaLoom 组织服务器（亦可一键连接官方体验集群 \`https://test.nebulaloom.com\`），支持多组织切换、跨端音视频会议、多格式协同知识库与 AI Harness。
+
+          ### Downloads / 全平台客户端下载
+
+          | Platform | Package | Notes |
+          | --- | --- | --- |
+          | **macOS (Apple Silicon)** | \`NebulaLoom-${TAG}-macos-arm64.dmg\` | M1 / M2 / M3 / M4 Macs |
+          | **macOS (Intel)** | \`NebulaLoom-${TAG}-macos-x64.dmg\` | Intel x86_64 Macs |
+          | **Windows (64-bit)** | \`NebulaLoom-${TAG}-windows-x64-setup.exe\` / \`.msi\` | Windows 10 / 11 x64 |
+          | **Linux (64-bit)** | \`NebulaLoom-${TAG}-linux-x64.deb\` / \`.AppImage\` | Debian / Ubuntu / Portable Linux |
+          | **Android** | \`NebulaLoom-${TAG}-android.apk\` | Signed APK, install directly on Android 8.0+ |
+          | **iOS (Device)** | \`NebulaLoom-${TAG}-ios-unsigned.ipa\` | Re-sign via AltStore / Sideloadly / Enterprise cert |
+          | **iOS (Simulator)** | \`NebulaLoom-${TAG}-ios-simulator.zip\` | macOS Xcode Simulator bundle |
+          | **Desktop Auto-Update** | \`latest.json\` + signed \`.app.tar.gz\` / \`.sig\` | Ed25519-verified in-app 1-click updater |
+          | **Android Auto-Update** | \`mobile-latest.json\` + permanent signed \`.apk\` | In-app APK downloader + SHA-256 verified native install |
+          | **Checksums** | \`SHA256SUMS.txt\` | Verify file integrity |
+          EOF
+
+          cat <<'EOF_NOTE' >> "$GITHUB_WORKSPACE/release-notes.md"
+
+          ### macOS First-Launch / macOS 首次打开提示「已损坏，无法打开」
+
+          Community open-source macOS `.dmg` builds are not Apple-notarized yet, so macOS Gatekeeper may show **"NebulaLoom" is damaged and can't be opened** (`“NebulaLoom”已损坏，无法打开`) after downloading via a browser. This is not file corruption (verify with `SHA256SUMS.txt`).
+
+          开源社区版 macOS `.dmg` 尚未进行 Apple 开发者公证，经浏览器下载安装后可能触发系统提示「“NebulaLoom”已损坏，无法打开」（并非安装包损坏，可用 `SHA256SUMS.txt` 校验完整性）。新版 macOS 右键「打开」通常无法绕过，请按以下步骤放行：
+
+          1. Drag `NebulaLoom.app` into `/Applications`（将 `NebulaLoom.app` 拖入「应用程序」文件夹）。
+          2. Open **Terminal（终端）** and remove the quarantine attribute:
+             ```bash
+             xattr -dr com.apple.quarantine /Applications/NebulaLoom.app
+             ```
+          3. *(Fallback / 若 Apple Silicon 仍提示签名异常)* Clear all extended attributes and re-sign locally:
+             ```bash
+             xattr -cr /Applications/NebulaLoom.app
+             codesign --force --deep --sign - /Applications/NebulaLoom.app
+             ```
+
+          > **Tip**: You can also install NebulaLoom as a **PWA** directly from your self-hosted web URL on iOS Safari, Android Chrome, or desktop browsers. See `docs/CLIENTS.md` for full installation and Apple signing/notarization instructions.
+          EOF_NOTE
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: NebulaLoom ${{ env.RELEASE_TAG }}
+          body_path: release-notes.md
+          files: release-dist/*
+          make_latest: true

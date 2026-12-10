@@ -1,0 +1,466 @@
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdir, open, readFile, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import type { Principal } from '@nebulaloom/protocol';
+import { sha256Hex } from '@nebulaloom/security';
+import type { KernelDatabase } from './db.js';
+
+export interface StoredBlobMeta {
+  id: string;
+  workspaceId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  uploadedBy: string;
+  createdAt: string;
+  signedPath: string;
+  storageBackend?: 'db' | 'local-fs' | 's3';
+}
+
+export interface StoredBlobWithData extends StoredBlobMeta {
+  data: Buffer;
+}
+
+export interface StorageBackendDriver {
+  readonly driverName: 'db' | 'local-fs' | 's3';
+  put(key: string, data: Buffer, mimeType: string): Promise<void>;
+  get(key: string): Promise<Buffer | null>;
+  getRange?(key: string, start: number, end: number): Promise<Buffer | null>;
+  delete?(key: string): Promise<void>;
+}
+
+/** Explicit marker driver to keep binary blobs inline in PostgreSQL (`core_storage_blobs.data_base64`). */
+export const DB_STORAGE_DRIVER: StorageBackendDriver = {
+  driverName: 'db',
+  async put() {},
+  async get() {
+    return null;
+  },
+};
+
+const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB default quota for chat media & office docs
+const DEFAULT_SIGNED_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+interface BlobRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  data_base64: string;
+  storage_backend?: string | null;
+  storage_key?: string | null;
+  uploaded_by: string;
+  created_at: Date | string;
+}
+
+/**
+ * Local Disk Storage Driver (Zero-Config Production Default for Self-Hosters).
+ * Stores raw binary blobs on disk sharded by key prefix instead of bloating PostgreSQL with Base64,
+ * and supports O(chunk) partial file reads for Range 206 video/audio streaming.
+ */
+export class LocalFsStorageDriver implements StorageBackendDriver {
+  readonly driverName = 'local-fs' as const;
+  private readonly rootDir: string;
+
+  constructor(rootDir: string) {
+    this.rootDir = resolve(rootDir);
+  }
+
+  private resolveSafePath(key: string): string {
+    const clean = key.replace(/[^a-zA-Z0-9._/-]/g, '_').replace(/^\/+/, '');
+    const full = resolve(this.rootDir, clean);
+    if (!full.startsWith(this.rootDir)) {
+      throw new Error('Invalid storage key path');
+    }
+    return full;
+  }
+
+  async put(key: string, data: Buffer): Promise<void> {
+    const fullPath = this.resolveSafePath(key);
+    await mkdir(dirname(fullPath), { recursive: true, mode: 0o700 });
+    await writeFile(fullPath, data, { mode: 0o600 });
+  }
+
+  async get(key: string): Promise<Buffer | null> {
+    const fullPath = this.resolveSafePath(key);
+    try {
+      return await readFile(fullPath);
+    } catch {
+      return null;
+    }
+  }
+
+  async getRange(key: string, start: number, end: number): Promise<Buffer | null> {
+    const fullPath = this.resolveSafePath(key);
+    let fh: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      fh = await open(fullPath, 'r');
+      const len = Math.max(0, end - start + 1);
+      const buf = Buffer.allocUnsafe(len);
+      const { bytesRead } = await fh.read(buf, 0, len, start);
+      return buf.subarray(0, bytesRead);
+    } catch {
+      return null;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    const fullPath = this.resolveSafePath(key);
+    await unlink(fullPath).catch(() => {});
+  }
+}
+
+export interface S3StorageConfig {
+  endpoint: string;
+  bucket: string;
+  region?: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  keyPrefix?: string;
+  fetchFn?: typeof fetch;
+}
+
+function hmacSha256(key: Buffer | string, data: string): Buffer {
+  return createHmac('sha256', key).update(data, 'utf8').digest();
+}
+
+function sha256BufferHex(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function encodeS3Path(path: string): string {
+  return path
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+/**
+ * Zero-dependency S3-Compatible Storage Driver using native AWS Signature Version 4.
+ * Works out-of-the-box with AWS S3, MinIO, SeaweedFS S3, Cloudflare R2, Aliyun OSS, and Tencent COS.
+ */
+export class S3CompatibleStorageDriver implements StorageBackendDriver {
+  readonly driverName = 's3' as const;
+  private readonly endpointUrl: URL;
+  private readonly bucket: string;
+  private readonly region: string;
+  private readonly accessKeyId: string;
+  private readonly secretAccessKey: string;
+  private readonly keyPrefix: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(config: S3StorageConfig) {
+    this.endpointUrl = new URL(config.endpoint.replace(/\/+$/, ''));
+    this.bucket = config.bucket.trim();
+    this.region = config.region?.trim() || 'us-east-1';
+    this.accessKeyId = config.accessKeyId.trim();
+    this.secretAccessKey = config.secretAccessKey.trim();
+    this.keyPrefix = (config.keyPrefix ?? 'nebulaloom/').replace(/^\/+/, '');
+    this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  buildSignedRequest(
+    method: 'GET' | 'PUT' | 'DELETE',
+    key: string,
+    payload: Buffer | string = '',
+    extraHeaders: Record<string, string> = {},
+    now = new Date()
+  ): { url: string; headers: Record<string, string> } {
+    const cleanKey = `${this.keyPrefix}${key.replace(/^\/+/, '')}`;
+    const canonicalUri = `/${encodeS3Path(this.bucket)}/${encodeS3Path(cleanKey)}`;
+    const url = `${this.endpointUrl.origin}${canonicalUri}`;
+
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const payloadHash = sha256BufferHex(payload);
+
+    const headersLower: Record<string, string> = {
+      host: this.endpointUrl.host,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+    };
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      headersLower[k.toLowerCase()] = v.trim();
+    }
+
+    const sortedKeys = Object.keys(headersLower).sort();
+    const canonicalHeaders = sortedKeys.map((k) => `${k}:${headersLower[k]}\n`).join('');
+    const signedHeaders = sortedKeys.join(';');
+    const canonicalRequest = [
+      method,
+      canonicalUri,
+      '',
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join('\n');
+
+    const credentialScope = `${dateStamp}/${this.region}/s3/aws4_request`;
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      sha256BufferHex(canonicalRequest),
+    ].join('\n');
+
+    const kDate = hmacSha256(`AWS4${this.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, this.region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+
+    const authHeader = `AWS4-HMAC-SHA256 Credential=${this.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+    const finalHeaders: Record<string, string> = {
+      ...extraHeaders,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      Authorization: authHeader,
+    };
+    return { url, headers: finalHeaders };
+  }
+
+  async put(key: string, data: Buffer, mimeType: string): Promise<void> {
+    const req = this.buildSignedRequest('PUT', key, data, {
+      'Content-Type': mimeType || 'application/octet-stream',
+    });
+    const res = await this.fetchFn(req.url, {
+      method: 'PUT',
+      headers: req.headers,
+      body: new Uint8Array(data),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`S3 PUT failed (${res.status}): ${txt.slice(0, 200)}`);
+    }
+  }
+
+  async get(key: string): Promise<Buffer | null> {
+    const req = this.buildSignedRequest('GET', key);
+    const res = await this.fetchFn(req.url, { method: 'GET', headers: req.headers });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`S3 GET failed (${res.status})`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  async getRange(key: string, start: number, end: number): Promise<Buffer | null> {
+    const req = this.buildSignedRequest('GET', key, '', {
+      Range: `bytes=${start}-${end}`,
+    });
+    const res = await this.fetchFn(req.url, { method: 'GET', headers: req.headers });
+    if (res.status === 404) return null;
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`S3 GET Range failed (${res.status})`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  async delete(key: string): Promise<void> {
+    const req = this.buildSignedRequest('DELETE', key);
+    await this.fetchFn(req.url, { method: 'DELETE', headers: req.headers }).catch(() => {});
+  }
+}
+
+/**
+ * RFC-001 Unified Object Storage SPI (`cap:storage/v1`).
+ * Supports pluggable backends:
+ *  - `local-fs` (zero-config self-hosted disk default — zero Base64 DB bloat!)
+ *  - `s3`       (AWS S3 / MinIO / SeaweedFS / R2 / OSS / COS via native SigV4)
+ *  - `db`       (in-memory / ephemeral test fallback; transparently reads legacy rows)
+ */
+export class BlobStorageService {
+  private readonly maxFileBytes: number;
+  private readonly driver?: StorageBackendDriver;
+
+  constructor(
+    private readonly db: KernelDatabase,
+    private readonly signingSecret: string,
+    options?: { maxFileBytes?: number; driver?: StorageBackendDriver }
+  ) {
+    this.maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    this.driver = options?.driver;
+  }
+
+  get driverName(): 'db' | 'local-fs' | 's3' {
+    return this.driver?.driverName ?? 'db';
+  }
+
+  private sanitizeFilename(raw: string): string {
+    const cleaned = raw
+      .replace(/[/\\]/g, '_')
+      .replace(/[^a-zA-Z0-9._\u4e00-\u9fa5 -]/g, '')
+      .trim();
+    return cleaned.slice(0, 120) || 'attachment.bin';
+  }
+
+  signDownloadToken(blobId: string, expiresAtMs = Date.now() + DEFAULT_SIGNED_TTL_MS): string {
+    const exp = String(Math.floor(expiresAtMs));
+    const sig = createHmac('sha256', this.signingSecret)
+      .update(`${blobId}.${exp}`)
+      .digest('base64url');
+    return `${exp}.${sig}`;
+  }
+
+  verifyDownloadToken(blobId: string, token: string, nowMs = Date.now()): boolean {
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
+    const exp = Number(parts[0]);
+    const sig = parts[1]!;
+    if (!Number.isFinite(exp) || exp <= nowMs) return false;
+    const expected = createHmac('sha256', this.signingSecret)
+      .update(`${blobId}.${parts[0]}`)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  }
+
+  async putObject(input: {
+    filename: string;
+    mimeType?: string;
+    data: Buffer;
+    principal: Principal;
+  }): Promise<StoredBlobMeta> {
+    if (input.data.length === 0) {
+      throw new Error('Cannot store empty file');
+    }
+    if (input.data.length > this.maxFileBytes) {
+      throw new Error(
+        `File exceeds storage quota (${input.data.length} bytes > max ${this.maxFileBytes} bytes)`
+      );
+    }
+
+    const id = `blob_${randomUUID().slice(0, 12)}`;
+    const filename = this.sanitizeFilename(input.filename);
+    const mimeType = input.mimeType?.trim() || 'application/octet-stream';
+    const digest = sha256Hex(input.data);
+
+    let storageBackend: 'db' | 'local-fs' | 's3' = 'db';
+    let storageKey: string | null = null;
+    let dataBase64 = '';
+
+    if (this.driver && this.driver.driverName !== 'db') {
+      storageBackend = this.driver.driverName;
+      storageKey = `${input.principal.workspaceId}/${digest.slice(0, 2)}/${id}`;
+      await this.driver.put(storageKey, input.data, mimeType);
+    } else {
+      dataBase64 = input.data.toString('base64');
+    }
+
+    const rows = await this.db.coreQuery<BlobRow>(
+      `INSERT INTO core_storage_blobs
+       (id, workspace_id, filename, mime_type, size_bytes, sha256, data_base64, storage_backend, storage_key, uploaded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       RETURNING *`,
+      [
+        id,
+        input.principal.workspaceId,
+        filename,
+        mimeType,
+        input.data.length,
+        digest,
+        dataBase64,
+        storageBackend,
+        storageKey,
+        input.principal.id,
+      ]
+    );
+    return this.toMeta(rows[0]!);
+  }
+
+  async getObjectMeta(blobId: string): Promise<StoredBlobMeta | null> {
+    const rows = await this.db.coreQuery<BlobRow>(
+      `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
+       FROM core_storage_blobs WHERE id = $1`,
+      [blobId]
+    );
+    return rows[0] ? this.toMeta(rows[0]) : null;
+  }
+
+  async getObject(blobId: string): Promise<StoredBlobWithData | null> {
+    const rows = await this.db.coreQuery<BlobRow>(
+      'SELECT * FROM core_storage_blobs WHERE id = $1',
+      [blobId]
+    );
+    const row = rows[0];
+    if (!row) return null;
+
+    let data: Buffer | null = null;
+    if (row.storage_key && row.storage_backend && row.storage_backend !== 'db' && this.driver) {
+      data = await this.driver.get(row.storage_key);
+    }
+    if (!data && row.data_base64) {
+      data = Buffer.from(row.data_base64, 'base64');
+    }
+    if (!data) return null;
+
+    return {
+      ...this.toMeta(row),
+      data,
+    };
+  }
+
+  async getObjectRange(
+    blobId: string,
+    start: number,
+    end: number
+  ): Promise<{ meta: StoredBlobMeta; chunk: Buffer } | null> {
+    const rows = await this.db.coreQuery<BlobRow>(
+      'SELECT * FROM core_storage_blobs WHERE id = $1',
+      [blobId]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const meta = this.toMeta(row);
+
+    if (
+      row.storage_key &&
+      row.storage_backend &&
+      row.storage_backend !== 'db' &&
+      this.driver?.getRange
+    ) {
+      const chunk = await this.driver.getRange(row.storage_key, start, end);
+      if (chunk) return { meta, chunk };
+    }
+
+    const full = await this.getObject(blobId);
+    if (!full) return null;
+    return { meta, chunk: full.data.subarray(start, end + 1) };
+  }
+
+  async listObjects(workspaceId: string, limit = 50): Promise<StoredBlobMeta[]> {
+    const rows = await this.db.coreQuery<BlobRow>(
+      `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
+       FROM core_storage_blobs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [workspaceId, limit]
+    );
+    return rows.map((r) => this.toMeta(r));
+  }
+
+  private toMeta(row: BlobRow): StoredBlobMeta {
+    const token = this.signDownloadToken(row.id);
+    const backend =
+      row.storage_backend === 'local-fs' || row.storage_backend === 's3'
+        ? row.storage_backend
+        : 'db';
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      filename: row.filename,
+      mimeType: row.mime_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      uploadedBy: row.uploaded_by,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : row.created_at.toISOString(),
+      signedPath: `/api/storage/files/${encodeURIComponent(row.id)}?sig=${encodeURIComponent(token)}`,
+      storageBackend: backend,
+    };
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "id": "nebulaloom",
+  "name": "NebulaLoom Channel",
+  "description": "Connect OpenClaw to any self-hosted NebulaLoom organization server as a native DM & Group chat bot channel via persistent WebSocket stream.",
+  "channels": ["nebulaloom"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": true,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "serverUrl": {
+        "type": "string",
+        "description": "Base URL of your NebulaLoom server (e.g. https://test.nebulaloom.com)"
+      },
+      "botToken": {
+        "type": "string",
+        "description": "OpenClaw bot token generated in NebulaLoom (starts with ocl_)"
+      },
+      "dmPolicy": {
+        "type": "string",
+        "enum": ["open", "allowlist"],
+        "default": "open"
+      },
+      "groupPolicy": {
+        "type": "string",
+        "enum": ["open", "allowlist"],
+        "default": "open"
+      },
+      "accounts": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "serverUrl": { "type": "string" },
+            "botToken": { "type": "string" }
+          },
+          "required": ["serverUrl", "botToken"]
+        }
+      }
+    }
+  },
+  "channelConfigs": {
+    "nebulaloom": {
+      "label": "NebulaLoom",
+      "description": "Connect OpenClaw to your self-hosted NebulaLoom organization server via persistent WebSocket stream (DM + Group chats).",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean", "default": true },
+          "serverUrl": {
+            "type": "string",
+            "description": "Base URL of your NebulaLoom server (e.g. https://test.nebulaloom.com)"
+          },
+          "botToken": {
+            "type": "string",
+            "description": "OpenClaw bot token generated in NebulaLoom (starts with ocl_)"
+          },
+          "dmPolicy": {
+            "type": "string",
+            "enum": ["open", "allowlist"],
+            "default": "open"
+          },
+          "groupPolicy": {
+            "type": "string",
+            "enum": ["open", "allowlist"],
+            "default": "open"
+          },
+          "accounts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "serverUrl": { "type": "string" },
+                "botToken": { "type": "string" },
+                "dmPolicy": { "type": "string", "enum": ["open", "allowlist"] },
+                "groupPolicy": { "type": "string", "enum": ["open", "allowlist"] }
+              },
+              "required": ["serverUrl", "botToken"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "uiHints": {
+        "channels.nebulaloom.serverUrl": {
+          "label": "NebulaLoom Server URL",
+          "help": "你的 NebulaLoom 组织服务器地址，例如 https://test.nebulaloom.com"
+        },
+        "channels.nebulaloom.botToken": {
+          "label": "Bot Token",
+          "help": "在 NebulaLoom「OpenClaw 频道」中创建的机器人 Token（ocl_ 开头）",
+          "sensitive": true
+        }
+      }
+    }
+  }
+}

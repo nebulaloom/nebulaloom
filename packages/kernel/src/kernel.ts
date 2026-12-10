@@ -1,0 +1,1720 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { basename, resolve } from 'node:path';
+import type {
+  AiToolDeclaration,
+  DirectoryProviderContract,
+  EntityExtensionDeclaration,
+  IdentityProviderContract,
+  InstalledPluginRecord,
+  InstanceIdentityPublic,
+  NavItem,
+  PermissionDeclaration,
+  PermissionDiff,
+  PluginManifest,
+  Principal,
+  RealtimeEvent,
+  SlotContribution,
+  WorkspaceSummary,
+} from '@nebulaloom/protocol';
+import { PluginManifestSchema } from '@nebulaloom/protocol';
+import type {
+  NebulaLoomPlugin,
+  PluginActionHandler,
+  PluginContext,
+  PluginDatabase,
+  PluginHookHandler,
+  PluginToolHandler,
+} from '@nebulaloom/sdk';
+import {
+  assertSafeNetworkBinding,
+  AuditLogger,
+  computePermissionDiff,
+  EgressGuard,
+  generateSigningKeyPair,
+  PolicyEngine,
+  SecretVault,
+  sha256Hex,
+  verifyOfflineLicense,
+  verifyPluginBundle,
+  type SignedPluginEnvelope,
+  type SigningKeyPair,
+} from '@nebulaloom/security';
+import { KernelDatabase } from './db.js';
+import type { SqlBackend } from './db-backend.js';
+import {
+  DEFAULT_WORKSPACE_ID,
+  LOCAL_OWNER_PRINCIPAL,
+  LocalSingleUserDirectoryProvider,
+  LocalSingleUserIdentityProvider,
+} from './default-identity.js';
+import { InMemoryEventBus, type RealtimeEventBus } from './event-bus.js';
+import { RealtimeEventJournal, type RealtimeReplayResult } from './realtime-journal.js';
+import { PushGatewayService } from './push-gateway.js';
+import { InMemoryEphemeralStore, type EphemeralStore } from './ephemeral.js';
+import { loadSandboxedPluginModule } from './sandbox-worker.js';
+import { GlobalSearchService, type SearchResultItem } from './search.js';
+import {
+  BlobStorageService,
+  LocalFsStorageDriver,
+  type StorageBackendDriver,
+} from './storage.js';
+import { createWorkerSandboxedPlugin } from './worker-sandbox.js';
+
+export interface KernelOptions {
+  dataDir?: string;
+  blobDir?: string;
+  dbBackend?: SqlBackend;
+  eventBus?: RealtimeEventBus;
+  ephemeralStore?: EphemeralStore;
+  storageDriver?: StorageBackendDriver;
+  vaultMasterKey?: string;
+  safeMode?: boolean;
+  instanceFingerprint?: string;
+  hubPublicKeyPem?: string;
+  /** Optional demo Hub keypair for issuing verifiable dev/test licenses */
+  devHubKeyPair?: SigningKeyPair;
+  /** When true, dynamic Tier-2 plugins execute inside isolated worker_threads with watchdog kills */
+  useWorkerThreadsForUntrusted?: boolean;
+  maxBlobBytes?: number;
+  pushFetchFn?: typeof fetch;
+}
+
+export interface RegisterPluginOptions {
+  origin?: InstalledPluginRecord['origin'];
+  signedEnvelope?: SignedPluginEnvelope;
+  bundleSha256?: string;
+  licenseToken?: string;
+  grantedPermissions?: string[];
+  grantedHosts?: string[];
+}
+
+interface InternalPluginEntry {
+  plugin: NebulaLoomPlugin;
+  record: InstalledPluginRecord;
+  licenseToken?: string;
+  db?: PluginDatabase;
+  ctx?: PluginContext;
+  disposers: Array<() => void>;
+}
+
+export interface RegisteredAiTool {
+  pluginId: string;
+  fullName: string;
+  declaration: AiToolDeclaration;
+  handler: PluginToolHandler;
+}
+
+export interface UiBootstrapPayload {
+  authMode: 'local-single-user' | 'multi-user';
+  safeMode: boolean;
+  instanceFingerprint: string;
+  principal: Principal | null;
+  requiresSetupAdmin: boolean;
+  workspaces: WorkspaceSummary[];
+  activeWorkspace: WorkspaceSummary | null;
+  canCreateWorkspace: boolean;
+  allowMemberCreateWorkspace: boolean;
+  navItems: Array<NavItem & { pluginId: string }>;
+  slots: Record<string, Array<SlotContribution & { pluginId: string }>>;
+  declaredPermissions: Array<PermissionDeclaration & { pluginId: string }>;
+  plugins: InstalledPluginRecord[];
+}
+
+export class NebulaLoomKernel {
+  readonly db: KernelDatabase;
+  readonly eventBus: RealtimeEventBus;
+  readonly realtimeJournal: RealtimeEventJournal;
+  readonly pushGateway: PushGatewayService;
+  readonly ephemeral: EphemeralStore;
+  readonly vault: SecretVault;
+  readonly policy: PolicyEngine;
+  readonly egress: EgressGuard;
+  readonly audit: AuditLogger;
+  readonly search: GlobalSearchService;
+  readonly storage: BlobStorageService;
+  readonly safeMode: boolean;
+  readonly useWorkerThreadsForUntrusted: boolean;
+  readonly instanceFingerprint: string;
+  readonly hubPublicKeyPem: string;
+  /** Additional trusted Hub / Enterprise Private Registry Ed25519 public keys */
+  private readonly trustedPublicKeys = new Map<string, string>();
+  /** Available only in local dev/demo mode so users can test commercial offline licensing */
+  readonly devHubPrivateKeyPem?: string;
+
+  private readonly defaultIdentity = new LocalSingleUserIdentityProvider();
+  private readonly defaultDirectory = new LocalSingleUserDirectoryProvider();
+
+  private readonly plugins = new Map<string, InternalPluginEntry>();
+  private readonly capabilities = new Map<string, { pluginId: string; implementation: unknown }>();
+  private readonly hooks = new Map<string, Array<{ pluginId: string; handler: PluginHookHandler }>>();
+  private readonly actions = new Map<string, { pluginId: string; handler: PluginActionHandler }>();
+  private readonly tools = new Map<string, RegisteredAiTool>();
+  private readonly declaredPermissions = new Map<
+    string,
+    PermissionDeclaration & { pluginId: string }
+  >();
+  private readonly slots = new Map<string, Array<SlotContribution & { pluginId: string }>>();
+  private readonly entityExtensions = new Map<
+    string,
+    Array<EntityExtensionDeclaration & { pluginId: string }>
+  >();
+  private readonly realtimeListeners = new Set<(event: RealtimeEvent) => void>();
+  private readonly topicSubscribers = new Map<string, Set<(payload: unknown) => void>>();
+  private readonly activeWorkspaceAls = new AsyncLocalStorage<string>();
+  private instanceIdentityCache: InstanceIdentityPublic | null = null;
+  private instancePrivateKeyRef = 'ed25519_private_key';
+  private unsubBus?: () => void;
+
+  constructor(options: KernelOptions = {}) {
+    this.db = new KernelDatabase(options.dbBackend ?? options.dataDir);
+    this.eventBus = options.eventBus ?? new InMemoryEventBus();
+    this.realtimeJournal = new RealtimeEventJournal(this.db);
+    this.ephemeral = options.ephemeralStore ?? new InMemoryEphemeralStore();
+    const masterKey =
+      options.vaultMasterKey ??
+      process.env.NEBULALOOM_VAULT_MASTER_KEY ??
+      'nebulaloom-dev-vault-master-key-change-in-production';
+    this.vault = new SecretVault(masterKey, this.db.createVaultStore());
+    this.pushGateway = new PushGatewayService(this.db, this.vault, {
+      fetchFn: options.pushFetchFn,
+    });
+    this.policy = new PolicyEngine();
+    this.egress = new EgressGuard();
+    this.audit = new AuditLogger();
+    this.search = new GlobalSearchService(this.policy);
+    const resolvedBlobDir =
+      options.blobDir ??
+      (options.dataDir && options.dataDir !== ':memory:'
+        ? basename(resolve(options.dataDir)) === 'pgdata'
+          ? resolve(options.dataDir, '../blobs')
+          : resolve(options.dataDir, 'blobs')
+        : undefined);
+    const resolvedStorageDriver: StorageBackendDriver | undefined =
+      options.storageDriver ??
+      (resolvedBlobDir ? new LocalFsStorageDriver(resolvedBlobDir) : undefined);
+    this.storage = new BlobStorageService(this.db, sha256Hex(`storage:${masterKey}`), {
+      maxFileBytes: options.maxBlobBytes,
+      driver: resolvedStorageDriver,
+    });
+    this.safeMode = options.safeMode ?? false;
+    this.useWorkerThreadsForUntrusted = options.useWorkerThreadsForUntrusted ?? false;
+    this.instanceFingerprint =
+      options.instanceFingerprint ?? sha256Hex(`nebulaloom-instance:${options.dataDir ?? 'memory'}`).slice(0, 24);
+
+    if (options.hubPublicKeyPem) {
+      this.hubPublicKeyPem = options.hubPublicKeyPem;
+    } else {
+      const pair = options.devHubKeyPair ?? generateSigningKeyPair();
+      this.hubPublicKeyPem = pair.publicKeyPem;
+      this.devHubPrivateKeyPem = pair.privateKeyPem;
+    }
+    this.trustedPublicKeys.set('default', this.hubPublicKeyPem);
+  }
+
+  /** Registers an additional trusted Ed25519 Hub or Private Enterprise Registry public key */
+  trustPublicKey(keyId: string, publicKeyPem: string): void {
+    this.trustedPublicKeys.set(keyId, publicKeyPem);
+  }
+
+  listTrustedPublicKeys(): string[] {
+    return [...this.trustedPublicKeys.values()];
+  }
+
+  async init(): Promise<void> {
+    await this.db.init();
+    await this.ensureInstanceIdentity();
+    await this.realtimeJournal.init();
+    await this.pushGateway.init();
+    await this.eventBus.init();
+    await this.ephemeral.init();
+    this.unsubBus = this.eventBus.subscribe((event) => this.dispatchLocalRealtime(event));
+
+    const existingLogs = await this.db.loadAuditLogs();
+    this.audit.hydrate(existingLogs);
+    this.audit.setPersister((entry) => this.db.appendAuditLog(entry));
+
+    // Register built-in zero-config core capabilities
+    this.capabilities.set('cap:identity/v1', {
+      pluginId: 'core',
+      implementation: this.defaultIdentity,
+    });
+    this.capabilities.set('cap:directory/v1', {
+      pluginId: 'core',
+      implementation: this.defaultDirectory,
+    });
+    this.capabilities.set('cap:storage/v1', {
+      pluginId: 'core',
+      implementation: this.storage,
+    });
+
+    // Built-in live cross-plugin search aggregator (strictly ACL-filtered by GlobalSearchService!)
+    this.search.registerProvider('core-aggregator', async (q, principal) => {
+      const items: SearchResultItem[] = [];
+      // 1. Enabled plugin navigation items
+      for (const entry of this.plugins.values()) {
+        if (entry.record.status !== 'enabled') continue;
+        for (const nav of entry.record.manifest.ui.navItems) {
+          items.push({
+            id: `nav:${nav.id}`,
+            pluginId: entry.record.manifest.id,
+            entityType: 'plugin',
+            title: nav.label,
+            snippet: entry.record.manifest.description,
+            route: nav.route,
+            requiredPermission: nav.requiredPermission,
+          });
+        }
+      }
+      // 2. Directory users
+      if (this.policy.evaluate({ principal, requiredPermission: 'org.directory.read' }).allowed) {
+        const users = await this.getDirectoryProvider().listUsers(principal.workspaceId);
+        for (const u of users) {
+          items.push({
+            id: `user:${u.id}`,
+            pluginId: 'official.auth-org',
+            entityType: 'user',
+            title: `${u.displayName} (@${u.username})`,
+            snippet: `角色：${u.roles.join(', ')}`,
+            route: '/org',
+            requiredPermission: 'org.directory.read',
+          });
+        }
+      }
+      // 3. IM channels & messages
+      if (this.plugins.get('official.im')?.record.status === 'enabled') {
+        try {
+          const chRes = await this.invokeAction<{
+            channels: Array<{ id: string; name: string; type: string; memberIds: string[] }>;
+          }>('official.im', 'list_channels', {}, principal);
+          for (const ch of chRes.channels) {
+            items.push({
+              id: `ch:${ch.id}`,
+              pluginId: 'official.im',
+              entityType: ch.type === 'direct' ? 'direct_chat' : 'group_chat',
+              title: ch.name,
+              snippet: `会话 ID: ${ch.id}`,
+              route: '/im',
+              requiredPermission: 'im.chat.read',
+              allowedUserIds: ch.memberIds,
+            });
+            if (q) {
+              const mRes = await this.invokeAction<{
+                messages: Array<{ id: string; senderName: string; text?: string }>;
+              }>('official.im', 'list_messages', { channelId: ch.id }, principal);
+              for (const m of mRes.messages) {
+                if (m.text && m.text.toLowerCase().includes(q)) {
+                  items.push({
+                    id: `msg:${m.id}`,
+                    pluginId: 'official.im',
+                    entityType: 'message',
+                    title: `${ch.name} · ${m.senderName}`,
+                    snippet: m.text,
+                    route: '/im',
+                    requiredPermission: 'im.chat.read',
+                    allowedUserIds: ch.memberIds,
+                  });
+                }
+              }
+            }
+          }
+        } catch {
+          // User lacks im.chat.read
+        }
+      }
+      // 4. OA Approvals
+      if (this.plugins.get('official.oa-approval')?.record.status === 'enabled') {
+        try {
+          const apRes = await this.invokeAction<{
+            approvals: Array<{ id: string; title: string; reason: string; status: string; amount: number }>;
+          }>('official.oa-approval', 'list_approvals', {}, principal);
+          for (const ap of apRes.approvals) {
+            items.push({
+              id: `apr:${ap.id}`,
+              pluginId: 'official.oa-approval',
+              entityType: 'approval',
+              title: `审批：${ap.title}`,
+              snippet: `状态 ${ap.status} · ¥${ap.amount} · ${ap.reason}`,
+              route: '/oa',
+              requiredPermission: 'oa.approval.read',
+            });
+          }
+        } catch {
+          // User lacks oa.approval.read
+        }
+      }
+      return items;
+    });
+
+    await this.audit.record({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      actorId: 'system',
+      actorType: 'system',
+      action: 'kernel.boot',
+      decision: 'allow',
+      metadata: {
+        safeMode: this.safeMode,
+        instanceFingerprint: this.instanceFingerprint,
+      },
+    });
+  }
+
+  async close(): Promise<void> {
+    // Gracefully tear down live plugins WITHOUT overwriting persisted enabled states
+    for (const entry of this.plugins.values()) {
+      if (entry.record.status === 'enabled') {
+        if (entry.ctx && entry.plugin.teardown) {
+          await Promise.resolve(entry.plugin.teardown(entry.ctx)).catch(() => {});
+        }
+        this.runDisposers(entry);
+      }
+    }
+    this.unsubBus?.();
+    await this.realtimeJournal.close();
+    await this.eventBus.close();
+    await this.ephemeral.close();
+    await this.db.close();
+  }
+
+  /**
+   * Restores persisted dynamic bundles (Studio / Hub plugins) and previous enabled/quarantined
+   * plugin states across server restarts. Falls back to `defaultAutoEnable` on first-ever boot.
+   */
+  async rehydratePersistedPlugins(defaultAutoEnable: string[] = []): Promise<{
+    restoredBundles: number;
+    restoredEnabled: string[];
+  }> {
+    // 1. Re-load trusted hub keys persisted in core_hub_config
+    const hubRows = await this.db.coreQuery<{ id: string; hub_public_key_pem: string | null }>(
+      'SELECT id, hub_public_key_pem FROM core_hub_config'
+    );
+    for (const row of hubRows) {
+      if (row.hub_public_key_pem) {
+        this.trustPublicKey(`hub:${row.id}`, row.hub_public_key_pem);
+      }
+    }
+
+    // 2. Re-load persisted dynamic Studio/Marketplace bundles via VM sandbox
+    const bundles = await this.db.loadPluginBundles();
+    let restoredBundles = 0;
+    for (const b of bundles) {
+      try {
+        const plugin = loadSandboxedPluginModule(b.sourceCode, `${b.pluginId}.js`);
+        const signedEnvelope = b.signedEnvelopeJson
+          ? (JSON.parse(b.signedEnvelopeJson) as SignedPluginEnvelope)
+          : undefined;
+        await this.registerPlugin(plugin, {
+          origin: b.origin as InstalledPluginRecord['origin'],
+          signedEnvelope,
+          bundleSha256: sha256Hex(b.sourceCode),
+        });
+        restoredBundles++;
+      } catch (err) {
+        console.warn(
+          `[rehydrate] Skipped persisted bundle "${b.pluginId}":`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+
+    // 3. Restore persisted plugin statuses (or enable defaults on first boot)
+    const savedStates = await this.db.loadPluginStates();
+    const restoredEnabled: string[] = [];
+
+    if (savedStates.length === 0) {
+      for (const pid of defaultAutoEnable) {
+        if (this.plugins.has(pid) && !this.safeMode) {
+          await this.enablePlugin(pid, LOCAL_OWNER_PRINCIPAL).catch((err) => {
+            console.warn(`[boot] Skipped auto-enabling ${pid}:`, err instanceof Error ? err.message : err);
+          });
+          if (this.plugins.get(pid)?.record.status === 'enabled') {
+            restoredEnabled.push(pid);
+          }
+        }
+      }
+      return { restoredBundles, restoredEnabled };
+    }
+
+    // Enable providers (e.g. auth-org, im) before consumers
+    const ordered = [...savedStates].sort((a, b) => {
+      const pa = this.plugins.get(a.pluginId)?.record.manifest.provides.length ?? 0;
+      const pb = this.plugins.get(b.pluginId)?.record.manifest.provides.length ?? 0;
+      return pb - pa;
+    });
+
+    for (const st of ordered) {
+      const entry = this.plugins.get(st.pluginId);
+      if (!entry) continue;
+
+      entry.record.grantedPermissions = st.grantedPermissions;
+      entry.record.grantedHosts = st.grantedHosts;
+      entry.licenseToken = st.licenseToken;
+
+      if (st.licenseToken) {
+        const lic = await this.evaluateLicense(entry.record.manifest, st.licenseToken);
+        entry.record.licenseStatus = lic.status;
+        entry.record.licenseDetails = lic.details;
+      }
+
+      if (st.status === 'quarantined') {
+        entry.record.status = 'quarantined';
+        entry.record.lastError = st.lastError;
+        continue;
+      }
+
+      if (st.status === 'enabled') {
+        if (this.safeMode && entry.record.origin !== 'official') {
+          entry.record.status = 'disabled';
+          continue;
+        }
+        try {
+          await this.enablePlugin(st.pluginId, LOCAL_OWNER_PRINCIPAL, {
+            grantedPermissions: st.grantedPermissions,
+            grantedHosts: st.grantedHosts,
+            licenseToken: st.licenseToken,
+          });
+          restoredEnabled.push(st.pluginId);
+        } catch (err) {
+          console.warn(
+            `[rehydrate] Could not re-enable "${st.pluginId}":`,
+            err instanceof Error ? err.message : err
+          );
+        }
+      } else {
+        entry.record.status = 'disabled';
+      }
+    }
+
+    // Auto-enable newly shipped default official plugins that have no persisted state row yet
+    // (explicitly disabled/quarantined plugins keep their saved status in `savedStates`).
+    const persistedIds = new Set(savedStates.map((s) => s.pluginId));
+    for (const pid of defaultAutoEnable) {
+      if (persistedIds.has(pid)) continue;
+      const entry = this.plugins.get(pid);
+      if (!entry || entry.record.status === 'enabled') continue;
+      if (this.safeMode && entry.record.origin !== 'official') continue;
+      try {
+        await this.enablePlugin(pid, LOCAL_OWNER_PRINCIPAL);
+        if (this.plugins.get(pid)?.record.status === 'enabled') {
+          restoredEnabled.push(pid);
+        }
+      } catch (err) {
+        console.warn(
+          `[rehydrate] Skipped new default plugin "${pid}":`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+
+    return { restoredBundles, restoredEnabled };
+  }
+
+  // ==================== Identity & Network Security ====================
+
+  getIdentityProvider(): IdentityProviderContract {
+    const cap = this.capabilities.get('cap:identity/v1');
+    return (cap?.implementation as IdentityProviderContract | undefined) ?? this.defaultIdentity;
+  }
+
+  getDirectoryProvider(): DirectoryProviderContract {
+    const cap = this.capabilities.get('cap:directory/v1');
+    return (cap?.implementation as DirectoryProviderContract | undefined) ?? this.defaultDirectory;
+  }
+
+  async resolvePrincipal(
+    token?: string | null,
+    preferredWorkspaceId?: string | null
+  ): Promise<Principal | null> {
+    return this.getIdentityProvider().resolveSession(token, preferredWorkspaceId);
+  }
+
+  assertSafeToBind(
+    host: string,
+    options?: { bootstrapToken?: string; allowUnsafePublicNoAuth?: boolean }
+  ): void {
+    assertSafeNetworkBinding({
+      host,
+      authMode: this.getIdentityProvider().mode,
+      bootstrapToken: options?.bootstrapToken,
+      allowUnsafePublicNoAuth: options?.allowUnsafePublicNoAuth,
+    });
+  }
+
+  // ==================== Plugin Registration & Lifecycle ====================
+
+  async registerPlugin(
+    plugin: NebulaLoomPlugin,
+    options: RegisterPluginOptions = {}
+  ): Promise<{ record: InstalledPluginRecord; permissionDiff: PermissionDiff }> {
+    const manifest = PluginManifestSchema.parse(plugin.manifest);
+    const existing = this.plugins.get(manifest.id);
+
+    // Check permission diff on upgrade to prevent silent privilege escalation
+    const permissionDiff = computePermissionDiff(
+      existing ? existing.record.manifest : null,
+      manifest
+    );
+
+    // Supply-chain Ed25519 signature verification
+    let signatureValid = options.origin === 'official' || options.origin === 'studio' || !options.signedEnvelope;
+    let signedBy: string | undefined = options.origin === 'official' ? 'nebulaloom-official' : undefined;
+
+    if (options.signedEnvelope) {
+      let valid = false;
+      let lastReason = 'No matching trusted Ed25519 Hub public key';
+      for (const pubKey of this.trustedPublicKeys.values()) {
+        const check = verifyPluginBundle(options.signedEnvelope, pubKey, options.bundleSha256);
+        if (check.valid) {
+          valid = true;
+          break;
+        }
+        if (check.reason) lastReason = check.reason;
+      }
+      signatureValid = valid;
+      signedBy = options.signedEnvelope.signerId;
+      if (!valid) {
+        await this.audit.record({
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          actorId: 'system',
+          actorType: 'system',
+          pluginId: manifest.id,
+          action: 'plugin.signature.verify',
+          decision: 'deny',
+          reason: lastReason,
+        });
+      }
+    }
+
+    // Commercial offline license evaluation
+    const licenseEval = await this.evaluateLicense(manifest, options.licenseToken);
+
+    const now = new Date().toISOString();
+    const record: InstalledPluginRecord = {
+      manifest,
+      status: existing?.record.status === 'enabled' ? 'installed' : 'installed',
+      grantedPermissions: options.grantedPermissions ?? [...manifest.permissions.request],
+      grantedHosts: options.grantedHosts ?? [...manifest.network.allowedHosts],
+      signedBy,
+      signatureValid,
+      licenseStatus: licenseEval.status,
+      licenseDetails: licenseEval.details,
+      installedAt: existing?.record.installedAt ?? now,
+      updatedAt: now,
+      origin: options.origin ?? 'local',
+    };
+
+    if (existing && existing.record.status === 'enabled') {
+      await this.disablePlugin(manifest.id, LOCAL_OWNER_PRINCIPAL, 'upgrading plugin version');
+    }
+
+    this.plugins.set(manifest.id, {
+      plugin,
+      record,
+      licenseToken: options.licenseToken,
+      disposers: [],
+    });
+
+    await this.audit.record({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      actorId: 'system',
+      actorType: 'system',
+      pluginId: manifest.id,
+      action: 'plugin.register',
+      decision: 'allow',
+      metadata: {
+        version: manifest.version,
+        origin: record.origin,
+        signatureValid,
+        licenseStatus: record.licenseStatus,
+        requiresReconsent: permissionDiff.requiresReconsent,
+      },
+    });
+
+    return { record: { ...record }, permissionDiff };
+  }
+
+  /** Evaluates dynamic JS plugin source inside the restricted VM sandbox, persists it, and registers it */
+  async installSandboxedPluginSource(
+    sourceCode: string,
+    actor: Principal,
+    options?: {
+      origin?: InstalledPluginRecord['origin'];
+      signedEnvelope?: SignedPluginEnvelope;
+      autoEnable?: boolean;
+      grantedPermissions?: string[];
+      grantedHosts?: string[];
+      licenseToken?: string;
+    }
+  ): Promise<{ record: InstalledPluginRecord; permissionDiff: PermissionDiff }> {
+    this.policy.assertAllowed({
+      principal: actor,
+      requiredPermission: 'core.plugins.manage',
+    });
+
+    const plugin = this.useWorkerThreadsForUntrusted
+      ? createWorkerSandboxedPlugin(sourceCode, {
+          onWatchdogKill: (pid, reason) => {
+            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
+          },
+        })
+      : loadSandboxedPluginModule(sourceCode, 'studio-plugin.js');
+    const bundleSha256 = sha256Hex(sourceCode);
+    const result = await this.registerPlugin(plugin, {
+      origin: options?.origin ?? 'studio',
+      signedEnvelope: options?.signedEnvelope,
+      bundleSha256,
+      licenseToken: options?.licenseToken,
+      grantedPermissions: options?.grantedPermissions,
+      grantedHosts: options?.grantedHosts,
+    });
+
+    if (options?.signedEnvelope && !result.record.signatureValid) {
+      throw new Error(
+        `Plugin "${plugin.manifest.id}" failed Ed25519 supply-chain signature verification`
+      );
+    }
+
+    // Persist bundle so it survives restarts
+    await this.db.savePluginBundle({
+      pluginId: plugin.manifest.id,
+      origin: options?.origin ?? 'studio',
+      sourceCode,
+      signedEnvelopeJson: options?.signedEnvelope
+        ? JSON.stringify(options.signedEnvelope)
+        : undefined,
+    });
+
+    await this.persistEntryState(this.plugins.get(plugin.manifest.id)!);
+
+    if (options?.autoEnable) {
+      const enabled = await this.enablePlugin(plugin.manifest.id, actor, {
+        grantedPermissions: options.grantedPermissions,
+        grantedHosts: options.grantedHosts,
+        licenseToken: options.licenseToken,
+      });
+      return { record: enabled, permissionDiff: result.permissionDiff };
+    }
+    return result;
+  }
+
+  async updatePluginLicense(
+    pluginId: string,
+    licenseToken: string,
+    actor: Principal
+  ): Promise<InstalledPluginRecord> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const entry = this.plugins.get(pluginId);
+    if (!entry) throw new Error(`Plugin "${pluginId}" not found`);
+
+    const evalRes = await this.evaluateLicense(entry.record.manifest, licenseToken);
+    entry.licenseToken = licenseToken;
+    entry.record.licenseStatus = evalRes.status;
+    entry.record.licenseDetails = evalRes.details;
+    entry.record.updatedAt = new Date().toISOString();
+    await this.persistEntryState(entry);
+
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.license.update',
+      decision: evalRes.status === 'valid' ? 'allow' : 'deny',
+      reason: evalRes.reason,
+    });
+
+    return { ...entry.record };
+  }
+
+  async enablePlugin(
+    pluginId: string,
+    actor: Principal,
+    approval?: {
+      grantedPermissions?: string[];
+      grantedHosts?: string[];
+      licenseToken?: string;
+    }
+  ): Promise<InstalledPluginRecord> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+
+    const entry = this.plugins.get(pluginId);
+    if (!entry) {
+      throw new Error(`Plugin "${pluginId}" is not registered`);
+    }
+    if (entry.record.status === 'enabled') {
+      return { ...entry.record };
+    }
+    if (entry.record.status === 'quarantined') {
+      throw new Error(
+        `Plugin "${pluginId}" is currently quarantined (${entry.record.lastError ?? 'security hold'})`
+      );
+    }
+
+    // Layer 7: Safe Mode blocks non-core / third-party plugins
+    if (this.safeMode && entry.record.origin !== 'official') {
+      await this.audit.record({
+        workspaceId: actor.workspaceId,
+        actorId: actor.id,
+        actorType: actor.type,
+        pluginId,
+        action: 'plugin.enable',
+        decision: 'deny',
+        reason: 'Blocked by kernel Safe Mode',
+      });
+      throw new Error(`Cannot enable non-official plugin "${pluginId}" while kernel is in Safe Mode`);
+    }
+
+    // Layer 6: Supply-chain signature check
+    if (!entry.record.signatureValid) {
+      throw new Error(`Plugin "${pluginId}" failed cryptographic signature verification`);
+    }
+
+    // Commercial offline license check
+    const tokenToUse = approval?.licenseToken ?? entry.licenseToken;
+    const licenseEval = await this.evaluateLicense(entry.record.manifest, tokenToUse);
+    entry.licenseToken = tokenToUse;
+    entry.record.licenseStatus = licenseEval.status;
+    entry.record.licenseDetails = licenseEval.details;
+
+    if (
+      entry.record.manifest.pricing.licenseCheck === 'ed25519-offline' &&
+      licenseEval.status !== 'valid'
+    ) {
+      await this.audit.record({
+        workspaceId: actor.workspaceId,
+        actorId: actor.id,
+        actorType: actor.type,
+        pluginId,
+        action: 'plugin.enable',
+        decision: 'deny',
+        reason: `Commercial license check failed: ${licenseEval.reason ?? licenseEval.status}`,
+      });
+      throw new Error(
+        `Commercial plugin "${pluginId}" requires a valid offline Ed25519 license (${licenseEval.reason ?? licenseEval.status})`
+      );
+    }
+
+    // Verify required consumed capabilities exist
+    for (const req of entry.record.manifest.consumes) {
+      if (req.required && !this.capabilities.has(req.capability)) {
+        throw new Error(
+          `Plugin "${pluginId}" requires capability "${req.capability}", which is not currently provided by any enabled plugin`
+        );
+      }
+    }
+
+    if (approval?.grantedPermissions) {
+      entry.record.grantedPermissions = [...approval.grantedPermissions];
+    }
+    if (approval?.grantedHosts) {
+      entry.record.grantedHosts = [...approval.grantedHosts];
+    }
+
+    // Provision isolated PostgreSQL schema for this plugin
+    const pluginDb = await this.db.createPluginDatabase(pluginId);
+    entry.db = pluginDb;
+    entry.record.schemaName = pluginDb.schemaName;
+
+    // Build capability-scoped PluginContext
+    const ctx = this.createPluginContext(entry, pluginDb);
+    entry.ctx = ctx;
+
+    try {
+      await entry.plugin.setup(ctx);
+
+      // Register manifest-declared permissions, UI slots, and entity extensions
+      for (const perm of entry.record.manifest.permissions.declare) {
+        this.declaredPermissions.set(perm.key, { ...perm, pluginId });
+        entry.disposers.push(() => {
+          const cur = this.declaredPermissions.get(perm.key);
+          if (cur?.pluginId === pluginId) this.declaredPermissions.delete(perm.key);
+        });
+      }
+
+      for (const slot of entry.record.manifest.ui.injectSlots) {
+        const list = this.slots.get(slot.targetSlot) ?? [];
+        const item = { ...slot, pluginId };
+        list.push(item);
+        this.slots.set(slot.targetSlot, list);
+        entry.disposers.push(() => {
+          const current = this.slots.get(slot.targetSlot);
+          if (current) {
+            this.slots.set(
+              slot.targetSlot,
+              current.filter((s) => !(s.pluginId === pluginId && s.id === slot.id))
+            );
+          }
+        });
+      }
+
+      for (const ext of entry.record.manifest.entityExtensions) {
+        const list = this.entityExtensions.get(ext.targetEntity) ?? [];
+        list.push({ ...ext, pluginId });
+        this.entityExtensions.set(ext.targetEntity, list);
+        entry.disposers.push(() => {
+          const current = this.entityExtensions.get(ext.targetEntity);
+          if (current) {
+            this.entityExtensions.set(
+              ext.targetEntity,
+              current.filter((e) => e.pluginId !== pluginId)
+            );
+          }
+        });
+      }
+
+      entry.record.status = 'enabled';
+      entry.record.lastError = undefined;
+      entry.record.updatedAt = new Date().toISOString();
+      await this.persistEntryState(entry);
+
+      await this.audit.record({
+        workspaceId: actor.workspaceId,
+        actorId: actor.id,
+        actorType: actor.type,
+        pluginId,
+        action: 'plugin.enable',
+        decision: 'allow',
+        metadata: {
+          schemaName: pluginDb.schemaName,
+          grantedPermissions: entry.record.grantedPermissions,
+          grantedHosts: entry.record.grantedHosts,
+        },
+      });
+
+      this.broadcastRealtime({
+        topic: 'kernel.plugin.changed',
+        pluginId: 'core',
+        workspaceId: actor.workspaceId,
+        payload: { pluginId, status: 'enabled' },
+        timestamp: new Date().toISOString(),
+      });
+
+      return { ...entry.record };
+    } catch (err) {
+      // Roll back partial registrations cleanly
+      this.runDisposers(entry);
+      entry.record.status = 'error';
+      entry.record.lastError = err instanceof Error ? err.message : String(err);
+      entry.record.updatedAt = new Date().toISOString();
+      await this.audit.record({
+        workspaceId: actor.workspaceId,
+        actorId: actor.id,
+        actorType: actor.type,
+        pluginId,
+        action: 'plugin.enable',
+        decision: 'error',
+        reason: entry.record.lastError,
+      });
+      throw err;
+    }
+  }
+
+  async disablePlugin(
+    pluginId: string,
+    actor: Principal,
+    reason?: string
+  ): Promise<InstalledPluginRecord> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const entry = this.plugins.get(pluginId);
+    if (!entry) throw new Error(`Plugin "${pluginId}" not found`);
+
+    if (entry.record.status === 'enabled' && entry.ctx && entry.plugin.teardown) {
+      await entry.plugin.teardown(entry.ctx);
+    }
+
+    this.runDisposers(entry);
+    entry.record.status = 'disabled';
+    entry.record.updatedAt = new Date().toISOString();
+    await this.persistEntryState(entry);
+
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.disable',
+      decision: 'allow',
+      reason,
+    });
+
+    this.broadcastRealtime({
+      topic: 'kernel.plugin.changed',
+      pluginId: 'core',
+      workspaceId: actor.workspaceId,
+      payload: { pluginId, status: 'disabled' },
+      timestamp: new Date().toISOString(),
+    });
+
+    return { ...entry.record };
+  }
+
+  /** Layer 7 Kill-Switch: Immediately isolates a misbehaving or compromised plugin */
+  async quarantinePlugin(
+    pluginId: string,
+    actor: Principal,
+    reason: string
+  ): Promise<InstalledPluginRecord> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const entry = this.plugins.get(pluginId);
+    if (!entry) throw new Error(`Plugin "${pluginId}" not found`);
+
+    if (entry.record.status === 'enabled') {
+      if (entry.ctx && entry.plugin.teardown) {
+        await Promise.resolve(entry.plugin.teardown(entry.ctx)).catch(() => {});
+      }
+      this.runDisposers(entry);
+    }
+
+    entry.record.status = 'quarantined';
+    entry.record.lastError = reason;
+    entry.record.updatedAt = new Date().toISOString();
+    await this.persistEntryState(entry);
+
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.quarantine',
+      decision: 'allow',
+      reason,
+    });
+
+    this.broadcastRealtime({
+      topic: 'kernel.plugin.changed',
+      pluginId: 'core',
+      workspaceId: actor.workspaceId,
+      payload: { pluginId, status: 'quarantined', reason },
+      timestamp: new Date().toISOString(),
+    });
+
+    return { ...entry.record };
+  }
+
+  async unquarantinePlugin(pluginId: string, actor: Principal): Promise<InstalledPluginRecord> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const entry = this.plugins.get(pluginId);
+    if (!entry) throw new Error(`Plugin "${pluginId}" not found`);
+    if (entry.record.status === 'quarantined') {
+      entry.record.status = 'disabled';
+      entry.record.lastError = undefined;
+      entry.record.updatedAt = new Date().toISOString();
+      await this.persistEntryState(entry);
+    }
+    return { ...entry.record };
+  }
+
+  private async ensureInstanceIdentity(): Promise<InstanceIdentityPublic> {
+    const existing = await this.db.loadInstanceIdentity();
+    if (existing) {
+      this.instancePrivateKeyRef = existing.privateKeySecretRef;
+      const resolvedDomain =
+        existing.publicDomain || (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
+      this.instanceIdentityCache = {
+        publicDomain: resolvedDomain,
+        instanceFingerprint: this.instanceFingerprint,
+        publicKeyPem: existing.publicKeyPem,
+        federationEnabled: existing.federationEnabled,
+        allowlistDomains: existing.allowlistDomains,
+        denylistDomains: existing.denylistDomains,
+        updatedAt: existing.updatedAt,
+      };
+      return this.instanceIdentityCache;
+    }
+
+    const pair = generateSigningKeyPair();
+    const secretRef = 'ed25519_private_key';
+    await this.vault.setSecret('core.instance', secretRef, pair.privateKeyPem);
+    const publicDomain = (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
+    await this.db.saveInstanceIdentity({
+      publicDomain,
+      publicKeyPem: pair.publicKeyPem,
+      privateKeySecretRef: secretRef,
+      federationEnabled: false,
+      allowlistDomains: [],
+      denylistDomains: [],
+    });
+    this.instancePrivateKeyRef = secretRef;
+    this.instanceIdentityCache = {
+      publicDomain,
+      instanceFingerprint: this.instanceFingerprint,
+      publicKeyPem: pair.publicKeyPem,
+      federationEnabled: false,
+      allowlistDomains: [],
+      denylistDomains: [],
+      updatedAt: new Date().toISOString(),
+    };
+    return this.instanceIdentityCache;
+  }
+
+  async getInstanceIdentity(): Promise<InstanceIdentityPublic> {
+    if (this.instanceIdentityCache) {
+      return { ...this.instanceIdentityCache };
+    }
+    return this.ensureInstanceIdentity();
+  }
+
+  async getInstancePrivateKeyPem(): Promise<string> {
+    await this.getInstanceIdentity();
+    const pem = await this.vault.getSecret('core.instance', this.instancePrivateKeyRef);
+    if (!pem) {
+      throw new Error('Instance Ed25519 private key missing from vault');
+    }
+    return pem;
+  }
+
+  async updateInstanceIdentity(
+    patch: {
+      publicDomain?: string;
+      federationEnabled?: boolean;
+      allowlistDomains?: string[];
+      denylistDomains?: string[];
+    },
+    actor: Principal
+  ): Promise<InstanceIdentityPublic> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const cur = await this.getInstanceIdentity();
+    const nextDomain =
+      patch.publicDomain !== undefined ? patch.publicDomain.trim().toLowerCase() : cur.publicDomain;
+    const nextEnabled =
+      patch.federationEnabled !== undefined ? Boolean(patch.federationEnabled) : cur.federationEnabled;
+    const nextAllow =
+      patch.allowlistDomains !== undefined
+        ? patch.allowlistDomains.map((d) => d.trim().toLowerCase()).filter(Boolean)
+        : cur.allowlistDomains;
+    const nextDeny =
+      patch.denylistDomains !== undefined
+        ? patch.denylistDomains.map((d) => d.trim().toLowerCase()).filter(Boolean)
+        : cur.denylistDomains;
+
+    await this.db.saveInstanceIdentity({
+      publicDomain: nextDomain,
+      publicKeyPem: cur.publicKeyPem,
+      privateKeySecretRef: this.instancePrivateKeyRef,
+      federationEnabled: nextEnabled,
+      allowlistDomains: nextAllow,
+      denylistDomains: nextDeny,
+    });
+    this.instanceIdentityCache = {
+      ...cur,
+      publicDomain: nextDomain,
+      federationEnabled: nextEnabled,
+      allowlistDomains: nextAllow,
+      denylistDomains: nextDeny,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      action: 'instance.identity.update',
+      decision: 'allow',
+      metadata: { publicDomain: nextDomain, federationEnabled: nextEnabled },
+    });
+    return { ...this.instanceIdentityCache };
+  }
+
+  async getWellKnownFederationDocument(): Promise<{
+    protocol: 'nebulaloom-fed/v1';
+    domain: string;
+    instanceFingerprint: string;
+    publicKeyPem: string;
+    endpoints: { inbox: string; directory: string };
+  } | null> {
+    const id = await this.getInstanceIdentity();
+    if (!id.federationEnabled) return null;
+    return {
+      protocol: 'nebulaloom-fed/v1',
+      domain: id.publicDomain,
+      instanceFingerprint: id.instanceFingerprint,
+      publicKeyPem: id.publicKeyPem,
+      endpoints: {
+        inbox: '/api/federation/v1/inbox',
+        directory: '/api/federation/v1/users/:username',
+      },
+    };
+  }
+
+  runInWorkspace<T>(workspaceId: string, fn: () => Promise<T> | T): Promise<T> | T {
+    return this.activeWorkspaceAls.run(workspaceId, fn);
+  }
+
+  // ==================== Actions, Hooks, Capabilities, Tools, Export ====================
+
+  async invokeAction<TOutput = unknown>(
+    targetPluginId: string,
+    actionName: string,
+    payload: Record<string, unknown>,
+    principal: Principal,
+    sourcePluginId?: string
+  ): Promise<TOutput> {
+    const key = `${targetPluginId}:${actionName}`;
+    const registered = this.actions.get(key);
+    if (!registered) {
+      throw new Error(`Action "${key}" is not registered or its plugin is disabled`);
+    }
+    return this.activeWorkspaceAls.run(principal?.workspaceId || DEFAULT_WORKSPACE_ID, async () => {
+      return (await registered.handler(payload, { principal, sourcePluginId })) as TOutput;
+    });
+  }
+
+  async emitHook<T = Record<string, unknown>>(
+    hookName: string,
+    payload: T,
+    principal: Principal,
+    sourcePluginId: string
+  ): Promise<T> {
+    const listeners = this.hooks.get(hookName) ?? [];
+    return this.activeWorkspaceAls.run(principal?.workspaceId || DEFAULT_WORKSPACE_ID, async () => {
+      let current = payload;
+      for (const listener of listeners) {
+        const next = await listener.handler(current as Record<string, unknown>, {
+          principal,
+          sourcePluginId,
+        });
+        if (next !== undefined) {
+          current = next as T;
+        }
+      }
+      return current;
+    });
+  }
+
+  getCapability<T>(capability: string): T | null {
+    const cap = this.capabilities.get(capability);
+    return (cap?.implementation as T | undefined) ?? null;
+  }
+
+  listCapabilities(): string[] {
+    return [...this.capabilities.keys()];
+  }
+
+  listRegisteredTools(): RegisteredAiTool[] {
+    return [...this.tools.values()];
+  }
+
+  getRegisteredTool(fullName: string): RegisteredAiTool | undefined {
+    return this.tools.get(fullName);
+  }
+
+  async exportPluginData(
+    pluginId: string,
+    actor: Principal
+  ): Promise<{ pluginId: string; exportedAt: string; data: Record<string, unknown> }> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const entry = this.plugins.get(pluginId);
+    if (!entry || entry.record.status !== 'enabled' || !entry.ctx) {
+      throw new Error(`Plugin "${pluginId}" must be enabled to export data`);
+    }
+    const data = entry.plugin.exportData ? await entry.plugin.exportData(entry.ctx) : {};
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.data.export',
+      decision: 'allow',
+    });
+    return { pluginId, exportedAt: new Date().toISOString(), data };
+  }
+
+  // ==================== Queries & Realtime ====================
+
+  listPlugins(): InstalledPluginRecord[] {
+    return [...this.plugins.values()].map((e) => ({ ...e.record }));
+  }
+
+  getPlugin(pluginId: string): InstalledPluginRecord | undefined {
+    const entry = this.plugins.get(pluginId);
+    return entry ? { ...entry.record } : undefined;
+  }
+
+  listDeclaredPermissions(): Array<PermissionDeclaration & { pluginId: string }> {
+    const corePermissions: Array<PermissionDeclaration & { pluginId: string }> = [
+      {
+        pluginId: 'core',
+        key: 'core.plugins.manage',
+        name: '管理插件与安全策略',
+        description: '安装、启停、熔断插件与查看权限授权',
+        defaultRoles: ['owner', 'admin'],
+        riskLevel: 'critical',
+      },
+      {
+        pluginId: 'core',
+        key: 'core.audit.read',
+        name: '查看安全审计日志',
+        defaultRoles: ['owner', 'admin'],
+        riskLevel: 'read',
+      },
+      {
+        pluginId: 'core',
+        key: 'core.ai.use',
+        name: '使用内置 AI 助手',
+        defaultRoles: ['owner', 'admin', 'manager', 'member'],
+        riskLevel: 'read',
+      },
+      {
+        pluginId: 'core',
+        key: 'core.ai.studio',
+        name: '使用 Plugin Studio 编写插件',
+        defaultRoles: ['owner', 'admin'],
+        riskLevel: 'critical',
+      },
+      {
+        pluginId: 'core',
+        key: 'core.models.manage',
+        name: '配置 AI 模型网关与密钥',
+        defaultRoles: ['owner', 'admin'],
+        riskLevel: 'critical',
+      },
+    ];
+    return [...corePermissions, ...this.declaredPermissions.values()];
+  }
+
+  onRealtimeEvent(listener: (event: RealtimeEvent) => void): () => void {
+    this.realtimeListeners.add(listener);
+    return () => {
+      this.realtimeListeners.delete(listener);
+    };
+  }
+
+  private dispatchLocalRealtime(event: RealtimeEvent): void {
+    for (const listener of this.realtimeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate listener failures
+      }
+    }
+    const subs = this.topicSubscribers.get(event.topic);
+    if (subs) {
+      for (const fn of subs) {
+        try {
+          fn(event.payload);
+        } catch {
+          // Isolate topic subscriber failures
+        }
+      }
+    }
+  }
+
+  broadcastRealtime(event: RealtimeEvent): void {
+    const sequenced = this.realtimeJournal.record(event);
+    this.pushGateway.handleRealtimeEvent(sequenced);
+    void Promise.resolve(this.eventBus.publish(sequenced)).catch(() => {
+      // Fallback to local delivery if external bus temporarily disconnects
+      this.dispatchLocalRealtime(sequenced);
+    });
+  }
+
+  getRealtimeCursor(): { latestSeq: number; earliestSeq: number; instanceId: string } {
+    const cur = this.realtimeJournal.getCursor();
+    return { ...cur, instanceId: this.instanceFingerprint };
+  }
+
+  async getRealtimeEventsSince(params: {
+    workspaceId: string;
+    userId: string;
+    afterEventSeq: number;
+    limit?: number;
+  }): Promise<RealtimeReplayResult & { instanceId: string }> {
+    const res = await this.realtimeJournal.getEventsSince(params);
+    return { ...res, instanceId: this.instanceFingerprint };
+  }
+
+  async getUiBootstrap(principal: Principal | null): Promise<UiBootstrapPayload> {
+    const identityProvider = this.getIdentityProvider();
+    const requiresSetupAdmin =
+      identityProvider.mode === 'multi-user' && identityProvider.hasUsers
+        ? !(await identityProvider.hasUsers())
+        : false;
+
+    const navItems: Array<NavItem & { pluginId: string }> = [];
+    for (const entry of this.plugins.values()) {
+      if (entry.record.status !== 'enabled') continue;
+      for (const item of entry.record.manifest.ui.navItems) {
+        if (
+          !item.requiredPermission ||
+          (principal && this.policy.evaluate({ principal, requiredPermission: item.requiredPermission }).allowed)
+        ) {
+          navItems.push({ ...item, pluginId: entry.record.manifest.id });
+        }
+      }
+    }
+    navItems.sort((a, b) => a.order - b.order);
+
+    const slotsRecord: Record<string, Array<SlotContribution & { pluginId: string }>> = {};
+    for (const [targetSlot, contributions] of this.slots.entries()) {
+      slotsRecord[targetSlot] = contributions.filter(
+        (c) =>
+          !c.requiredPermission ||
+          (principal && this.policy.evaluate({ principal, requiredPermission: c.requiredPermission }).allowed)
+      );
+    }
+
+    const workspaces: WorkspaceSummary[] =
+      principal && identityProvider.listUserWorkspaces
+        ? await identityProvider.listUserWorkspaces(principal.id).catch(() => [])
+        : [];
+    const activeWorkspace =
+      (principal ? workspaces.find((w) => w.id === principal.workspaceId) : null) ??
+      workspaces[0] ??
+      null;
+    const creationPolicy = identityProvider.getWorkspaceCreationPolicy
+      ? await identityProvider.getWorkspaceCreationPolicy().catch(() => ({
+          allowMemberCreateWorkspace: false,
+        }))
+      : { allowMemberCreateWorkspace: false };
+    const isAdminActor = Boolean(
+      principal &&
+        (principal.roles.includes('admin') ||
+          principal.roles.includes('owner') ||
+          principal.permissions.includes('*') ||
+          principal.permissions.includes('core.plugins.manage'))
+    );
+    const canCreateWorkspace = Boolean(
+      principal &&
+        identityProvider.mode === 'multi-user' &&
+        (isAdminActor || creationPolicy.allowMemberCreateWorkspace)
+    );
+
+    return {
+      authMode: identityProvider.mode,
+      safeMode: this.safeMode,
+      instanceFingerprint: this.instanceFingerprint,
+      principal,
+      requiresSetupAdmin,
+      workspaces,
+      activeWorkspace,
+      canCreateWorkspace,
+      allowMemberCreateWorkspace: creationPolicy.allowMemberCreateWorkspace,
+      navItems,
+      slots: slotsRecord,
+      declaredPermissions: this.listDeclaredPermissions(),
+      plugins: this.listPlugins(),
+    };
+  }
+
+  // ==================== Internals ====================
+
+  private async persistEntryState(entry: InternalPluginEntry): Promise<void> {
+    await this.db.savePluginState({
+      pluginId: entry.record.manifest.id,
+      status: entry.record.status,
+      grantedPermissions: entry.record.grantedPermissions,
+      grantedHosts: entry.record.grantedHosts,
+      licenseToken: entry.licenseToken,
+      lastError: entry.record.lastError,
+    });
+  }
+
+  private async evaluateLicense(
+    manifest: PluginManifest,
+    licenseToken?: string
+  ): Promise<{
+    status: InstalledPluginRecord['licenseStatus'];
+    details?: InstalledPluginRecord['licenseDetails'];
+    reason?: string;
+  }> {
+    if (manifest.pricing.licenseCheck !== 'ed25519-offline') {
+      return { status: 'not-required' };
+    }
+    if (!licenseToken) {
+      return { status: 'missing', reason: 'No offline license token provided' };
+    }
+    const users = await this.getDirectoryProvider().listUsers(DEFAULT_WORKSPACE_ID);
+    let lastStatus: InstalledPluginRecord['licenseStatus'] = 'invalid';
+    let lastReason: string | undefined = 'No trusted Hub public key verified this license';
+
+    for (const pubKey of this.trustedPublicKeys.values()) {
+      const res = verifyOfflineLicense(licenseToken, pubKey, {
+        pluginId: manifest.id,
+        instanceFingerprint: this.instanceFingerprint,
+        currentSeats: users.length,
+      });
+      if (res.valid && res.payload) {
+        return {
+          status: 'valid',
+          details: {
+            orgId: res.payload.orgId,
+            plan: res.payload.plan,
+            maxSeats: res.payload.maxSeats,
+            expiresAt: res.payload.expiresAt,
+          },
+        };
+      }
+      if (res.status === 'expired') {
+        lastStatus = 'expired';
+        lastReason = res.reason;
+      } else if (res.status === 'seat_exceeded' || res.status === 'mismatch') {
+        lastStatus = 'invalid';
+        lastReason = res.reason;
+      } else if (!lastReason || lastReason.startsWith('No trusted')) {
+        lastReason = res.reason;
+      }
+    }
+
+    return {
+      status: lastStatus,
+      reason: lastReason,
+    };
+  }
+
+  private runDisposers(entry: InternalPluginEntry): void {
+    while (entry.disposers.length > 0) {
+      const dispose = entry.disposers.pop();
+      try {
+        dispose?.();
+      } catch {
+        // Ensure every disposer runs
+      }
+    }
+  }
+
+  private createPluginContext(entry: InternalPluginEntry, pluginDb: PluginDatabase): PluginContext {
+    const pluginId = entry.record.manifest.id;
+    const manifest = entry.record.manifest;
+
+    const declaredPermKeys = new Set(manifest.permissions.declare.map((d) => d.key));
+    const effectivePluginGranted = () => [
+      ...entry.record.grantedPermissions,
+      ...declaredPermKeys,
+    ];
+
+    return {
+      pluginId,
+      manifest,
+      db: pluginDb,
+      secrets: this.vault.scoped(pluginId),
+      ephemeral: {
+        hset: (bucket, field, value, ttlMs) =>
+          this.ephemeral.hset(`${pluginId}:${bucket}`, field, value, ttlMs),
+        hdel: (bucket, field) => this.ephemeral.hdel(`${pluginId}:${bucket}`, field),
+        hgetall: <T = unknown>(bucket: string) =>
+          this.ephemeral.hgetall<T>(`${pluginId}:${bucket}`),
+        del: (bucket) => this.ephemeral.del(`${pluginId}:${bucket}`),
+      },
+
+      network: {
+        fetch: async (url: string, init?: RequestInit) => {
+          return this.egress.safeFetch(
+            url,
+            {
+              allowedHosts: entry.record.grantedHosts,
+              allowPrivateNetwork: manifest.network.allowPrivateNetwork,
+            },
+            init
+          );
+        },
+      },
+
+      capabilities: {
+        register: <T>(capability: string, implementation: T) => {
+          const prev = this.capabilities.get(capability);
+          this.capabilities.set(capability, { pluginId, implementation });
+          entry.disposers.push(() => {
+            const cur = this.capabilities.get(capability);
+            if (cur?.pluginId === pluginId) {
+              if (prev) {
+                this.capabilities.set(capability, prev);
+              } else {
+                this.capabilities.delete(capability);
+              }
+            }
+          });
+        },
+        get: <T>(capability: string) => this.getCapability<T>(capability),
+        require: <T>(capability: string) => {
+          const impl = this.getCapability<T>(capability);
+          if (!impl) {
+            throw new Error(`Required capability "${capability}" is not available`);
+          }
+          return impl;
+        },
+        list: () => this.listCapabilities(),
+      },
+
+      hooks: {
+        on: <T = Record<string, unknown>>(hookName: string, handler: PluginHookHandler<T>) => {
+          const list = this.hooks.get(hookName) ?? [];
+          const wrapped = { pluginId, handler: handler as PluginHookHandler };
+          list.push(wrapped);
+          this.hooks.set(hookName, list);
+          const off = () => {
+            const cur = this.hooks.get(hookName);
+            if (cur) {
+              this.hooks.set(
+                hookName,
+                cur.filter((item) => item !== wrapped)
+              );
+            }
+          };
+          entry.disposers.push(off);
+          return off;
+        },
+        emit: <T = Record<string, unknown>>(hookName: string, payload: T, principal: Principal) =>
+          this.emitHook(hookName, payload, principal, pluginId),
+      },
+
+      events: {
+        publish: (topic: string, payload: unknown, targetUserIds?: string[], workspaceId?: string) => {
+          const payloadWs =
+            payload &&
+            typeof payload === 'object' &&
+            typeof (payload as Record<string, unknown>).workspaceId === 'string' &&
+            (payload as Record<string, unknown>).workspaceId
+              ? String((payload as Record<string, unknown>).workspaceId)
+              : undefined;
+          const resolvedWs =
+            workspaceId ?? payloadWs ?? this.activeWorkspaceAls.getStore() ?? DEFAULT_WORKSPACE_ID;
+          this.broadcastRealtime({
+            topic,
+            pluginId,
+            workspaceId: resolvedWs,
+            targetUserIds,
+            payload,
+            timestamp: new Date().toISOString(),
+          });
+        },
+        subscribe: (topic: string, handler: (payload: unknown) => void) => {
+          let set = this.topicSubscribers.get(topic);
+          if (!set) {
+            set = new Set();
+            this.topicSubscribers.set(topic, set);
+          }
+          set.add(handler);
+          const off = () => {
+            this.topicSubscribers.get(topic)?.delete(handler);
+          };
+          entry.disposers.push(off);
+          return off;
+        },
+      },
+
+      entities: {
+        setExtension: async (entityType, entityId, namespace, data, principal) => {
+          await this.db.setEntityExtension(entityType, entityId, namespace, pluginId, data);
+          await this.audit.record({
+            workspaceId: principal.workspaceId,
+            actorId: principal.id,
+            actorType: principal.type,
+            pluginId,
+            action: 'entity.extension.write',
+            resource: `${entityType}:${entityId}:${namespace}`,
+            decision: 'allow',
+          });
+        },
+        getExtensions: (entityType, entityId) => this.db.getEntityExtensions(entityType, entityId),
+      },
+
+      actions: {
+        register: <TInput = Record<string, unknown>, TOutput = unknown>(
+          actionName: string,
+          handler: PluginActionHandler<TInput, TOutput>
+        ) => {
+          const fullKey = `${pluginId}:${actionName}`;
+          this.actions.set(fullKey, { pluginId, handler: handler as PluginActionHandler });
+          entry.disposers.push(() => {
+            if (this.actions.get(fullKey)?.pluginId === pluginId) {
+              this.actions.delete(fullKey);
+            }
+          });
+        },
+        invoke: <TOutput = unknown>(
+          targetPluginId: string,
+          actionName: string,
+          payload: Record<string, unknown>,
+          principal: Principal
+        ) => this.invokeAction<TOutput>(targetPluginId, actionName, payload, principal, pluginId),
+      },
+
+      tools: {
+        register: <TArgs = Record<string, unknown>, TResult = unknown>(
+          toolName: string,
+          handler: PluginToolHandler<TArgs, TResult>
+        ) => {
+          const decl = manifest.ai.tools.find((t) => t.name === toolName);
+          if (!decl) {
+            throw new Error(
+              `Plugin "${pluginId}" tried to register undeclared AI tool "${toolName}"`
+            );
+          }
+          const fullName = `${pluginId}.${toolName}`;
+          this.tools.set(fullName, {
+            pluginId,
+            fullName,
+            declaration: decl,
+            handler: handler as PluginToolHandler,
+          });
+          entry.disposers.push(() => {
+            if (this.tools.get(fullName)?.pluginId === pluginId) {
+              this.tools.delete(fullName);
+            }
+          });
+        },
+      },
+
+      security: {
+        checkPermission: (principal: Principal, requiredPermission: string) =>
+          this.policy.evaluate({
+            principal,
+            requiredPermission,
+            pluginGrantedPermissions: effectivePluginGranted(),
+            pluginId,
+          }),
+        assertPermission: (principal: Principal, requiredPermission: string) =>
+          this.policy.assertAllowed({
+            principal,
+            requiredPermission,
+            pluginGrantedPermissions: effectivePluginGranted(),
+            pluginId,
+          }),
+        listDeclaredPermissions: () => this.listDeclaredPermissions(),
+        audit: async (input) => {
+          await this.audit.record({
+            workspaceId: input.principal.workspaceId,
+            actorId: input.principal.id,
+            actorType: input.principal.type,
+            pluginId,
+            action: input.action,
+            resource: input.resource,
+            decision: input.decision,
+            reason: input.reason,
+            metadata: input.metadata,
+          });
+        },
+      },
+
+      identity: {
+        getIdentityProvider: () => this.getIdentityProvider(),
+        getDirectoryProvider: () => this.getDirectoryProvider(),
+      },
+
+      search: {
+        registerProvider: (provider) => {
+          const off = this.search.registerProvider(pluginId, async (q, principal) => {
+            const raw = await provider(q, principal);
+            return raw.map((item) => ({ ...item, pluginId }));
+          });
+          entry.disposers.push(() => {
+            off();
+            this.search.removePluginDocuments(pluginId);
+          });
+          return off;
+        },
+        indexDocument: (doc) => {
+          const resolvedWs = doc.workspaceId ?? this.activeWorkspaceAls.getStore();
+          this.search.indexDocument({ ...doc, workspaceId: resolvedWs, pluginId });
+        },
+        removeDocument: (id) => {
+          this.search.removeDocument(pluginId, id);
+        },
+      },
+
+      logger: {
+        info: (message, meta) => console.log(`[plugin:${pluginId}] ${message}`, meta ?? ''),
+        warn: (message, meta) => console.warn(`[plugin:${pluginId}] ${message}`, meta ?? ''),
+        error: (message, meta) => console.error(`[plugin:${pluginId}] ${message}`, meta ?? ''),
+      },
+    };
+  }
+}

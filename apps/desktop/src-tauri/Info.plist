@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>NebulaLoom 需要访问摄像头以开启视频会议和 1对1 视频通话。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>NebulaLoom 需要访问麦克风以进行实时语音通话、视频会议发言和发送语音消息。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>NebulaLoom 需要屏幕录制权限以支持单窗口/多显示器屏幕共享及同步共享电脑声音。</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>NebulaLoom 需要访问局域网以连接企业私有部署的服务端与音视频媒体节点。</string>
+</dict>
+</plist>

@@ -1,0 +1,41 @@
+{
+  "name": "nebulaloom",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "daxing <stephen@orangelab.cn>",
+  "homepage": "https://github.com/nebulaloom/nebulaloom",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nebulaloom/nebulaloom.git"
+  },
+  "description": "NebulaLoom — AI-native, security-first, infinitely extensible self-hosted organization OS & plugin ecosystem",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @nebulaloom/server dev",
+    "dev:web": "pnpm --filter @nebulaloom/web dev",
+    "hub": "pnpm --filter @nebulaloom/hub start",
+    "hub:dev": "pnpm --filter @nebulaloom/hub dev",
+    "cli": "pnpm --filter @nebulaloom/cli exec tsx src/cli.ts",
+    "build": "pnpm -r --filter=!@nebulaloom/desktop --filter=!@nebulaloom/mobile --workspace-concurrency=1 build",
+    "typecheck": "pnpm -r --filter=!@nebulaloom/desktop --filter=!@nebulaloom/mobile typecheck",
+    "icons:generate": "node scripts/generate-client-icons.mjs",
+    "desktop:dev": "pnpm --filter @nebulaloom/desktop dev",
+    "desktop:build": "pnpm --filter @nebulaloom/desktop build",
+    "mobile:sync": "pnpm --filter @nebulaloom/web build && pnpm --filter @nebulaloom/mobile sync",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "pnpm --filter @nebulaloom/server start",
+    "clean": "rm -rf packages/*/dist plugins/*/dist apps/*/dist"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.4"
+  }
+}

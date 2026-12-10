@@ -1,0 +1,2024 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  BookOpen,
+  Bot,
+  Building2,
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  Globe,
+  Home,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Puzzle,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Sparkles,
+  Stamp,
+  Sun,
+  Sunset,
+  Users,
+  Video,
+  Waves,
+  Webhook,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  apiRequest,
+  connectRealtime,
+  forceReconnectRealtime,
+  getRealtimeStatus,
+  invokePluginAction,
+  isNativeClient,
+  setActiveServerToken,
+  subscribeRealtimeStatus,
+  type BootstrapData,
+  type RealtimeStatusSnapshot,
+} from './api';
+import {
+  getActiveServerProfile,
+  getActiveServerUrl,
+  requiresServerOnboarding,
+} from './lib/server-connection';
+import { CLIENT_VERSION_TAG, detectClientPlatform } from './lib/app-version';
+import {
+  clearClientCache,
+  readHotCache,
+  setActiveCacheWorkspaceId,
+  writeHotCache,
+} from './lib/client-cache';
+import {
+  checkForClientUpdates,
+  isAndroidInAppUpdater,
+  isTauriDesktop,
+  resumePendingAndroidInstallIfAllowed,
+  useDesktopUpdater,
+} from './lib/desktop-updater';
+import {
+  handleTitlebarDoubleClick,
+  initNativeDesktopShell,
+  isMacDesktop,
+  notifyDesktopActivity,
+  syncDesktopWindowBadgeAndTitle,
+  syncDesktopWindowTheme,
+} from './lib/desktop-shell';
+import {
+  dismissNativeIncomingCall,
+  ensureAndroidNotificationPermissionOnce,
+  stopNativeBackgroundPushSession,
+  subscribeNativePushActions,
+  syncNativeBackgroundPushSession,
+} from './lib/mobile-push';
+import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
+import { ClientUpdateStrip } from './components/ClientUpdateStrip';
+import { useI18n } from './i18n';
+import { useTheme } from './theme';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
+import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
+import { NebulaLoomLogo } from './components/NebulaLoomLogo';
+import { ServerConnectionGate } from './components/ServerConnectionGate';
+import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoomPanel';
+import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
+import { AuthGate } from './views/AuthGate';
+import { CustomPluginView } from './views/CustomPluginView';
+import { DocsView } from './views/DocsView';
+import { HarnessAndStudioView } from './views/HarnessAndStudioView';
+import { HomeDashboardView } from './views/HomeDashboardView';
+import { ImView } from './views/ImView';
+import { IntegrationsView } from './views/IntegrationsView';
+import { OaView } from './views/OaView';
+import { OpenClawView } from './views/OpenClawView';
+import { OrgView } from './views/OrgView';
+import { PluginsAndSecurityView } from './views/PluginsAndSecurityView';
+import { PublicSharedDocView } from './views/PublicSharedDocView';
+import { SettingsView } from './views/SettingsView';
+import { TytalkView } from './views/TytalkView';
+
+function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; className?: string }) {
+  if (name === 'message-square') return <MessageSquare className={className} />;
+  if (name === 'stamp') return <Stamp className={className} />;
+  if (name === 'users') return <Users className={className} />;
+  if (name === 'video') return <Video className={className} />;
+  if (name === 'check-square') return <CheckSquare className={className} />;
+  if (name === 'book-open') return <BookOpen className={className} />;
+  if (name === 'webhook') return <Webhook className={className} />;
+  if (name === 'bot') return <Bot className={className} />;
+  if (name === 'sparkles') return <Sparkles className={className} />;
+  return <Puzzle className={className} />;
+}
+
+function ThemeModeIcon({ theme }: { theme: string }) {
+  if (theme === 'light') return <Sun className="w-3.5 h-3.5 text-amber-400" />;
+  if (theme === 'warm') return <Sunset className="w-3.5 h-3.5 text-amber-500" />;
+  if (theme === 'ocean') return <Waves className="w-3.5 h-3.5 text-sky-400" />;
+  return <Moon className="w-3.5 h-3.5 text-indigo-400" />;
+}
+
+const PINNED_PRIMARY_ROUTES = new Set(['/im', '/docs', '/tytalk']);
+
+function detectInitialRoute(): string {
+  if (typeof window === 'undefined') return '/home';
+  const path = window.location.pathname || '/';
+  const search = window.location.search || '';
+  if (path === '/' || path === '/index.html') return '/home';
+  const knownPrefixes = [
+    '/home',
+    '/im',
+    '/docs',
+    '/oa',
+    '/tytalk',
+    '/openclaw',
+    '/org',
+    '/integrations',
+    '/harness',
+    '/plugins',
+    '/settings',
+    '/custom/',
+  ];
+  if (knownPrefixes.some((p) => path === p || path.startsWith(`${p}/`) || (p.endsWith('/') && path.startsWith(p)))) {
+    return `${path}${search}`;
+  }
+  return '/home';
+}
+
+function detectPublicShareToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const m = /^\/share\/doc\/([^/?#]+)/.exec(window.location.pathname);
+  return m?.[1] ? decodeURIComponent(m[1]) : null;
+}
+
+export function App() {
+  useEffect(() => {
+    const cleanupShell = initNativeDesktopShell();
+    let timer: number | undefined;
+    if (isTauriDesktop() || isAndroidInAppUpdater()) {
+      timer = window.setTimeout(() => {
+        void checkForClientUpdates({ silent: true });
+      }, 1200);
+    }
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        void resumePendingAndroidInstallIfAllowed();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      cleanupShell();
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+
+  const publicShareToken = detectPublicShareToken();
+  if (publicShareToken) {
+    return (
+      <>
+        <PublicSharedDocView token={publicShareToken} />
+        <DesktopUpdateBanner />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AuthenticatedWorkspaceApp />
+      <DesktopUpdateBanner />
+    </>
+  );
+}
+
+function normalizeBootstrapData(raw: BootstrapData | null): BootstrapData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const principal = raw.principal
+    ? {
+        ...raw.principal,
+        roles: Array.isArray(raw.principal.roles) ? raw.principal.roles : [],
+        permissions: Array.isArray(raw.principal.permissions) ? raw.principal.permissions : [],
+      }
+    : null;
+  return {
+    ...raw,
+    principal,
+    workspaces: Array.isArray(raw.workspaces) ? raw.workspaces : [],
+    activeWorkspace: raw.activeWorkspace ?? null,
+    canCreateWorkspace: Boolean(raw.canCreateWorkspace),
+    allowMemberCreateWorkspace: Boolean(raw.allowMemberCreateWorkspace),
+    navItems: Array.isArray(raw.navItems) ? raw.navItems : [],
+    slots: raw.slots && typeof raw.slots === 'object' ? raw.slots : {},
+    declaredPermissions: Array.isArray(raw.declaredPermissions) ? raw.declaredPermissions : [],
+    plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
+    capabilities: Array.isArray(raw.capabilities) ? raw.capabilities : [],
+    models: Array.isArray(raw.models) ? raw.models : [],
+    pendingApprovals: Array.isArray(raw.pendingApprovals) ? raw.pendingApprovals : [],
+    tools: Array.isArray(raw.tools) ? raw.tools : [],
+  };
+}
+
+function AuthenticatedWorkspaceApp() {
+  const { locale, toggleLocale, l, localizeNavLabel } = useI18n();
+  const { effectiveTheme, cycleQuickTheme } = useTheme();
+  const desktopUpdater = useDesktopUpdater();
+  const macDesktop = isMacDesktop();
+  const hasDesktopUpdateBadge =
+    desktopUpdater.supported &&
+    (desktopUpdater.status === 'available' || desktopUpdater.status === 'ready-to-relaunch');
+  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(() =>
+    requiresServerOnboarding() ? null : normalizeBootstrapData(readHotCache<BootstrapData>('bootstrap'))
+  );
+  const [serverGateOpen, setServerGateOpen] = useState<boolean>(() => requiresServerOnboarding());
+  const [connectionError, setConnectionError] = useState<string>('');
+  const [serverGeneration, setServerGeneration] = useState<number>(0);
+  const [route, setRoute] = useState<string>(() => detectInitialRoute());
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const [mountedTabs, setMountedTabs] = useState<Record<string, boolean>>(() => {
+    const initial = detectInitialRoute().split('?')[0] ?? '/home';
+    return { [initial]: true };
+  });
+  // Sleek slim icon rail by default on desktop (more workspace for IM/Docs/Sheets); expandable with ⌘B
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [appsLauncherOpen, setAppsLauncherOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [realtimeTick, setRealtimeTick] = useState(0);
+  const [lastRealtimeEvent, setLastRealtimeEvent] = useState<{
+    topic: string;
+    payload: unknown;
+    seq: number;
+  } | null>(null);
+  const realtimeSeqRef = useRef(0);
+  const mountedTabsRef = useRef(mountedTabs);
+  mountedTabsRef.current = mountedTabs;
+  const unreadRefreshTimerRef = useRef<number | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [imUnreadTotal, setImUnreadTotal] = useState(0);
+  const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallInvite | null>(null);
+  const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() => getRealtimeStatus());
+  const [showConnPill, setShowConnPill] = useState(false);
+
+  useEffect(() => {
+    return subscribeRealtimeStatus((snap) => setRtStatus(snap));
+  }, []);
+
+  // Only show the subtle connection pill if disconnected/degraded for >2.5s (avoids brief flicker on normal switches)
+  useEffect(() => {
+    const degraded =
+      rtStatus.state === 'reconnecting' ||
+      rtStatus.state === 'degraded_http' ||
+      rtStatus.state === 'offline';
+    if (!degraded) {
+      setShowConnPill(false);
+      return;
+    }
+    const delay = rtStatus.state === 'offline' ? 800 : 2500;
+    const t = window.setTimeout(() => setShowConnPill(true), delay);
+    return () => window.clearTimeout(t);
+  }, [rtStatus.state]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setRoute('/settings');
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSidebarExpanded((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
+        const routeMap: Record<string, string> = {
+          '1': '/home',
+          '2': '/im',
+          '3': '/docs',
+          '4': '/tytalk',
+          '5': '/harness',
+        };
+        const target = routeMap[e.key];
+        if (target) {
+          e.preventDefault();
+          if (target === '/home' || target === '/im' || target === '/docs') {
+            setMountedTabs((prev) => (prev[target] ? prev : { ...prev, [target]: true }));
+          }
+          setRoute(target);
+        }
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setNotifOpen(false);
+        setWorkspaceModalOpen(false);
+        setMobileDrawerOpen(false);
+        setAppsLauncherOpen(false);
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const showToast = (msg: string, tone: 'info' | 'error' = 'info') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ msg, tone });
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToast((cur) => (cur?.msg === msg ? null : cur));
+        toastTimerRef.current = null;
+      },
+      tone === 'error' ? 6000 : 4000
+    );
+  };
+
+  const refreshImUnreadTotal = async () => {
+    try {
+      const res = await invokePluginAction<{ totalUnreadCount?: number }>(
+        'official.im',
+        'list_channels'
+      );
+      if (typeof res.result.totalUnreadCount === 'number') {
+        setImUnreadTotal(res.result.totalUnreadCount);
+      }
+    } catch {
+      // IM plugin may be disabled or user lacks permission
+    }
+  };
+
+  const scheduleUnreadRefresh = () => {
+    // Once ImView is mounted (keep-alive), it tracks unread counts incrementally in 0ms without HTTP polling
+    if (mountedTabsRef.current['/im']) return;
+    if (unreadRefreshTimerRef.current !== null) return;
+    unreadRefreshTimerRef.current = window.setTimeout(() => {
+      unreadRefreshTimerRef.current = null;
+      void refreshImUnreadTotal();
+    }, 1200);
+  };
+
+  const refreshPendingIncomingCalls = async () => {
+    try {
+      const res = await invokePluginAction<{ invites?: IncomingCallInvite[] }>(
+        'official.rtc-tytalk',
+        'list_pending_incoming_calls'
+      );
+      const first = res.result.invites?.[0] ?? null;
+      if (first) {
+        setIncomingCall((cur) => cur ?? first);
+      }
+    } catch {
+      // RTC plugin may be disabled
+    }
+  };
+
+  const loadBootstrap = async () => {
+    if (requiresServerOnboarding()) {
+      setBootstrap(null);
+      setServerGateOpen(true);
+      return;
+    }
+    try {
+      setConnectionError('');
+      const rawData = await apiRequest<BootstrapData>('/api/bootstrap');
+      const data = normalizeBootstrapData(rawData);
+      if (!data) {
+        throw new Error('服务器返回了空的初始化配置，请检查服务器地址是否正确');
+      }
+      if (data.principal?.workspaceId) {
+        setActiveCacheWorkspaceId(data.principal.workspaceId);
+      }
+      setBootstrap(data);
+      writeHotCache('bootstrap', data);
+      setRoute((cur) => {
+        const base = cur.split('?')[0] ?? cur;
+        if (base === '/home' || base === '/harness' || base === '/plugins' || base === '/settings') {
+          return cur;
+        }
+        const exists = data.navItems.some((n) => n.route === base);
+        return exists ? cur : '/home';
+      });
+      if (data.principal) {
+        if (data.plugins.some((p) => p.manifest.id === 'official.im' && p.status === 'enabled')) {
+          void refreshImUnreadTotal();
+        }
+        if (
+          data.plugins.some((p) => p.manifest.id === 'official.rtc-tytalk' && p.status === 'enabled')
+        ) {
+          void refreshPendingIncomingCalls();
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setConnectionError(msg);
+      if (!bootstrap) {
+        setServerGateOpen(true);
+      } else {
+        showToast(msg, 'error');
+      }
+    }
+  };
+
+  const handleWorkspaceSwitched = (nextWorkspaceId: string, toastMessage?: string) => {
+    setActiveCacheWorkspaceId(nextWorkspaceId);
+    setNotifications([]);
+    setImUnreadTotal(0);
+    setLastRealtimeEvent(null);
+    setActiveTytalkSession(null);
+    setIncomingCall(null);
+    setMountedTabs({ '/home': true });
+    setRoute('/home');
+    setServerGeneration((g) => g + 1);
+    if (toastMessage) {
+      showToast(toastMessage);
+    }
+  };
+
+  useEffect(() => {
+    if (!serverGateOpen) {
+      void loadBootstrap();
+    }
+  }, [serverGeneration, serverGateOpen]);
+
+  useEffect(() => {
+    if (!bootstrap?.principal) return;
+    const currentUserId = bootstrap.principal.id;
+    // Defer native Android FGS startup slightly so the post-login workspace paints first frame cleanly
+    const bgSyncTimer = window.setTimeout(() => {
+      void syncNativeBackgroundPushSession({
+        userId: currentUserId,
+        instanceId: bootstrap.instanceFingerprint,
+        lastEventSeq: getRealtimeStatus().lastEventSeq,
+      });
+      void ensureAndroidNotificationPermissionOnce();
+    }, 1200);
+    const unsubscribeNativeActions = subscribeNativePushActions((action) => {
+      if (action.type === 'open_route' && action.route) {
+        const base = action.route.split('?')[0] ?? '/home';
+        if (base === '/home' || base === '/im' || base === '/docs') {
+          setMountedTabs((prev) => (prev[base] ? prev : { ...prev, [base]: true }));
+        }
+        setRoute(action.route);
+        return;
+      }
+      if (action.type === 'answer_call' && action.invite?.inviteId) {
+        const inv = action.invite;
+        setIncomingCall(null);
+        void invokePluginAction<{ accepted: boolean; session?: TytalkJoinSession }>(
+          'official.rtc-tytalk',
+          'respond_call',
+          {
+            inviteId: inv.inviteId,
+            meetingId: inv.meetingId,
+            decision: 'accept',
+          }
+        )
+          .then((res) => {
+            if (res.result.accepted && res.result.session) {
+              setActiveTytalkSession({
+                ...res.result.session,
+                joinSource: 'callee_accept',
+                initialMic: 'on',
+                initialCamera: inv.callType === 'video' && inv.mode !== 'meeting' ? 'on' : 'off',
+              });
+            }
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : String(err), 'error');
+          });
+      }
+    });
+    return () => {
+      window.clearTimeout(bgSyncTimer);
+      unsubscribeNativeActions();
+    };
+  }, [bootstrap?.principal?.id, bootstrap?.instanceFingerprint, serverGeneration]);
+
+  useEffect(() => {
+    if (!bootstrap?.principal) return;
+    const currentUserId = bootstrap.principal.id;
+    const disconnect = connectRealtime((ev) => {
+      // Ignore internal transport control frames
+      if (
+        ev.topic === 'ws.pong' ||
+        ev.topic === 'ws.connected' ||
+        ev.topic === 'ws.replay' ||
+        ev.topic === 'ws.resync_required'
+      ) {
+        return;
+      }
+
+      if (ev.topic === 'kernel.plugin.changed') {
+        void loadBootstrap();
+      } else {
+        const nextSeq = ++realtimeSeqRef.current;
+        setLastRealtimeEvent({ topic: ev.topic, payload: ev.payload, seq: nextSeq });
+        // Only increment coarse-grained realtimeTick for events that actually require non-incremental views to resync;
+        // fine-grained IM/Docs/Presence events are patched incrementally in-place with ZERO HTTP refetch storms!
+        if (
+          ev.topic === 'ws.reconnected' ||
+          ev.topic === 'oa.approval' ||
+          ev.topic === 'tasks.updated' ||
+          ev.topic === 'docs.updated' ||
+          ev.topic === 'rtc.tytalk.started' ||
+          ev.topic === 'rtc.tytalk.ended' ||
+          ev.topic === 'openclaw.bot.status'
+        ) {
+          setRealtimeTick((t) => t + 1);
+        }
+      }
+
+      const p = (ev.payload ?? {}) as Record<string, unknown>;
+
+      // Handle global incoming/cancelled/missed call ringing events on ANY page
+      if (ev.topic === 'rtc.call.incoming' && p.inviteId && p.calleeId === currentUserId) {
+        setActiveTytalkSession((curSession) => {
+          if (curSession && curSession.meetingId === p.meetingId) {
+            return curSession;
+          }
+          setIncomingCall(p as unknown as IncomingCallInvite);
+          return curSession;
+        });
+      } else if (
+        ev.topic === 'rtc.call.cancelled' ||
+        ev.topic === 'rtc.call.missed' ||
+        ev.topic === 'rtc.call.answered' ||
+        ev.topic === 'rtc.call.declined'
+      ) {
+        setIncomingCall((cur) =>
+          cur && (cur.inviteId === p.inviteId || cur.meetingId === p.meetingId) ? null : cur
+        );
+      } else if (ev.topic === 'rtc.tytalk.ended') {
+        setIncomingCall((cur) => (cur && cur.meetingId === p.id ? null : cur));
+        setActiveTytalkSession((cur) => {
+          if (cur && (cur.meetingId === p.id || cur.roomId === p.roomId)) {
+            const reason = typeof p.endReason === 'string' ? p.endReason : undefined;
+            const msg =
+              reason === 'peer_left'
+                ? locale === 'en'
+                  ? 'Peer left — call ended'
+                  : '对方已离开，通话已结束'
+                : reason === 'call_declined'
+                  ? locale === 'en'
+                    ? 'Call declined'
+                    : '对方已拒绝接听'
+                  : reason === 'call_missed'
+                    ? locale === 'en'
+                      ? 'No answer — call ended'
+                      : '对方暂未接听，通话已结束'
+                    : reason === 'all_left'
+                      ? locale === 'en'
+                        ? 'All participants left — meeting ended'
+                        : '所有成员已离开，会议已自动结束'
+                      : reason === 'creator_ended'
+                        ? locale === 'en'
+                          ? 'Host ended the meeting'
+                          : '主持人已结束会议'
+                        : locale === 'en'
+                          ? 'Call / meeting ended'
+                          : '通话或会议已结束';
+            showToast(msg);
+            return null;
+          }
+          return cur;
+        });
+      } else if (ev.topic === 'ws.reconnected') {
+        void refreshPendingIncomingCalls();
+        scheduleUnreadRefresh();
+      } else if (
+        ev.topic === 'im.message.created' ||
+        ev.topic === 'im.messages.read' ||
+        ev.topic === 'im.message.updated'
+      ) {
+        if (ev.topic === 'im.message.created' && p.senderId && p.senderId !== currentUserId && !mountedTabsRef.current['/im']) {
+          setImUnreadTotal((n) => n + 1);
+        }
+        scheduleUnreadRefresh();
+      }
+
+      // Feed notable real-time events into Notification Center
+      if (
+        ev.topic !== 'docs.presence' &&
+        ev.topic !== 'docs.live_patch' &&
+        ev.topic !== 'ws.connected' &&
+        ev.topic !== 'ws.reconnected' &&
+        ev.topic !== 'ws.pong' &&
+        ev.topic !== 'rtc.tytalk.participants' &&
+        ev.topic !== 'rtc.tytalk.roster' &&
+        ev.topic !== 'rtc.tytalk.media_state' &&
+        ev.topic !== 'rtc.tytalk.network' &&
+        ev.topic !== 'rtc.meeting.file_shared' &&
+        ev.topic !== 'rtc.meeting.file_removed' &&
+        ev.topic !== 'rtc.meeting.stage_doc_changed' &&
+        ev.topic !== 'rtc.meeting.stage_doc_sync' &&
+        ev.topic !== 'im.messages.read' &&
+        ev.topic !== 'im.settings.updated' &&
+        ev.topic !== 'im.bot.status' &&
+        ev.topic !== 'openclaw.bot.status' &&
+        ev.topic !== 'rtc.call.invited'
+      ) {
+        let title = ev.topic;
+        let body = '';
+        let targetRoute = '/home';
+        if (ev.topic === 'im.message.created' || ev.topic === 'im.message') {
+          title = locale === 'en' ? 'New Team Message' : '收到新的群聊/私聊消息';
+          body = `${String(p.senderName ?? '')}${p.text ? `: ${String(p.text)}` : ''}`.trim();
+          targetRoute = '/im';
+        } else if (ev.topic === 'im.card.updated') {
+          title = locale === 'en' ? 'Chat Card Updated' : '会话卡片状态已更新';
+          const card = p.card as { header?: { title?: string; badge?: string } } | undefined;
+          body = [card?.header?.title, card?.header?.badge].filter(Boolean).join(' · ');
+          targetRoute = '/im';
+        } else if (ev.topic === 'rtc.call.incoming') {
+          title = locale === 'en' ? 'Incoming Call' : '收到语音/视频通话呼叫';
+          body = `${String(p.inviterName ?? '')} · ${String(p.roomName ?? '')}`;
+          targetRoute = p.channelId ? '/im' : '/tytalk';
+        } else if (ev.topic === 'rtc.tytalk.ended') {
+          title = locale === 'en' ? 'Call / Meeting Ended' : '通话或会议已结束';
+          body = String(p.roomName ?? '');
+          targetRoute = p.channelId ? '/im' : '/tytalk';
+        } else if (ev.topic === 'oa.approval') {
+          title = locale === 'en' ? 'Approval Workflow Update' : 'OA 审批状态更新';
+          body = String(p.title ?? p.approvalId ?? '');
+          targetRoute = '/oa';
+        } else if (ev.topic === 'tasks.updated') {
+          title = locale === 'en' ? 'Task Board Updated' : '协同待办看板有更新';
+          body = `${String(p.action ?? 'update')} · ${String(p.taskId ?? '')}`;
+          targetRoute = '/custom/official.tasks';
+        } else if (ev.topic === 'docs.comment' || ev.topic === 'docs.updated') {
+          title = locale === 'en' ? 'Knowledge Base Activity' : '知识库文档协同动态';
+          body = `${String(p.action ?? 'update')} · ${String(p.docId ?? '')}`;
+          targetRoute = p.docId ? `/docs?doc=${encodeURIComponent(String(p.docId))}` : '/docs';
+        } else if (ev.topic === 'rtc.tytalk.started') {
+          title = locale === 'en' ? 'Meeting Started' : '新的视频会议已发起';
+          body = String(p.roomName ?? '');
+          targetRoute = '/tytalk';
+        } else if (ev.topic === 'kernel.plugin.changed') {
+          title = locale === 'en' ? 'Plugin Lifecycle Changed' : '插件运行状态变更';
+          body = `${String(p.pluginId ?? '')} → ${String(p.status ?? '')}`;
+          targetRoute = '/plugins';
+        }
+        setNotifications((prev) => [
+          {
+            id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            topic: ev.topic,
+            title,
+            body,
+            route: targetRoute,
+            read: false,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.slice(0, 49),
+        ]);
+        const isStaleReplay =
+          Boolean(ev.replayed) &&
+          typeof ev.timestamp === 'string' &&
+          Date.now() - Date.parse(ev.timestamp) > 45_000;
+        if (
+          !isStaleReplay &&
+          ((ev.topic === 'im.message.created' && p.senderId !== currentUserId) ||
+            ev.topic === 'rtc.call.incoming' ||
+            ev.topic === 'oa.approval')
+        ) {
+          const onChatView = (routeRef.current.split('?')[0] ?? '') === '/im';
+          const isIncomingMessage = ev.topic === 'im.message.created';
+          const notifTitle = isIncomingMessage
+            ? String(p.senderName || title)
+            : title;
+          const notifBody = isIncomingMessage
+            ? String(p.text || (locale === 'en' ? '[New message]' : '[收到一条新消息/卡片]'))
+            : body;
+          void notifyDesktopActivity({
+            title: notifTitle,
+            body: notifBody,
+            route: targetRoute,
+            channelId: typeof p.channelId === 'string' ? p.channelId : undefined,
+            urgent: ev.topic === 'rtc.call.incoming',
+            allowForeground: isIncomingMessage ? !onChatView : ev.topic === 'oa.approval',
+          });
+        }
+      }
+    }, { userId: currentUserId });
+    return disconnect;
+  }, [bootstrap?.principal?.id, locale, serverGeneration]);
+
+  useEffect(() => {
+    void syncDesktopWindowTheme(effectiveTheme);
+  }, [effectiveTheme]);
+
+  useEffect(() => {
+    const baseRoute = route.split('?')[0] ?? '/home';
+    const section =
+      baseRoute === '/home'
+        ? l('工作台', 'Workbench')
+        : baseRoute === '/harness'
+          ? 'AI Studio'
+          : baseRoute === '/plugins'
+            ? l('插件与安全', 'Plugins')
+            : baseRoute === '/settings'
+              ? l('偏好设置', 'Settings')
+              : (() => {
+                  const found = bootstrap?.navItems.find((n) => n.route === baseRoute);
+                  return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
+                })();
+    void syncDesktopWindowBadgeAndTitle({ sectionTitle: section, unreadCount: imUnreadTotal });
+  }, [route, bootstrap?.navItems, imUnreadTotal, locale]);
+
+  const activeServerProfile = getActiveServerProfile();
+  const activeServerUrl = getActiveServerUrl();
+  const nativeClient = isNativeClient();
+
+  if (serverGateOpen) {
+    return (
+      <ServerConnectionGate
+        reason={connectionError || undefined}
+        canDismiss={Boolean(bootstrap && (!nativeClient || activeServerUrl))}
+        onConnected={() => {
+          void stopNativeBackgroundPushSession();
+          clearClientCache();
+          setConnectionError('');
+          setBootstrap(null);
+          setRoute('/home');
+          setMountedTabs({ '/home': true });
+          setNotifications([]);
+          setImUnreadTotal(0);
+          setActiveTytalkSession(null);
+          setIncomingCall(null);
+          setServerGateOpen(false);
+          setServerGeneration((g) => g + 1);
+        }}
+        onCancel={() => setServerGateOpen(false)}
+      />
+    );
+  }
+
+  if (!bootstrap) {
+    return (
+      <div className="min-h-[100dvh] bg-slate-950 flex flex-col items-center justify-center gap-4 p-6 text-slate-400 text-sm safe-pt safe-pb">
+        <NebulaLoomLogo size={48} className="animate-pulse" />
+        <div>{l('正在连接 NebulaLoom 微内核...', 'Connecting to NebulaLoom Microkernel...')}</div>
+        {activeServerUrl && (
+          <div className="text-xs font-mono text-slate-500">{activeServerUrl}</div>
+        )}
+        <button
+          type="button"
+          onClick={() => setServerGateOpen(true)}
+          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-indigo-300 cursor-pointer"
+        >
+          {l('切换服务器地址', 'Switch Server')}
+        </button>
+        <div className="w-full max-w-sm pt-2">
+          <ClientUpdateStrip />
+        </div>
+      </div>
+    );
+  }
+
+  if (bootstrap.authMode === 'multi-user' && !bootstrap.principal) {
+    return (
+      <AuthGate
+        requiresSetupAdmin={bootstrap.requiresSetupAdmin}
+        onAuthenticated={() => void loadBootstrap()}
+        onSwitchServer={() => setServerGateOpen(true)}
+      />
+    );
+  }
+
+  const handleLogout = async () => {
+    setProfileMenuOpen(false);
+    void stopNativeBackgroundPushSession();
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore offline logout error and clear local token
+    } finally {
+      setActiveServerToken(null);
+      clearClientCache();
+      setMountedTabs({ '/home': true });
+    }
+    await loadBootstrap();
+  };
+
+  const navigateTo = (nextRoute: string) => {
+    const base = nextRoute.split('?')[0] ?? '/home';
+    if (base === '/home' || base === '/im' || base === '/docs') {
+      setMountedTabs((prev) => (prev[base] ? prev : { ...prev, [base]: true }));
+    }
+    setRoute(nextRoute);
+    setMobileDrawerOpen(false);
+    setAppsLauncherOpen(false);
+    setProfileMenuOpen(false);
+  };
+
+  const [routePath, routeQuery] = route.split('?');
+  const routeParams = new URLSearchParams(routeQuery ?? '');
+  const isCustomRoute = (routePath ?? '').startsWith('/custom/');
+  const customPluginId = isCustomRoute ? (routePath ?? '').slice('/custom/'.length) : '';
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
+  const currentNavTitle = (() => {
+    if (routePath === '/home') return l('工作台', 'Workbench');
+    if (routePath === '/harness') return 'AI Harness / Studio';
+    if (routePath === '/plugins') return l('插件与安全中心', 'Plugins & Security');
+    if (routePath === '/settings') return l('外观与偏好设置', 'Themes & Settings');
+    const found = bootstrap.navItems.find((n) => n.route === routePath);
+    return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
+  })();
+
+  const pinnedNavItems = bootstrap.navItems.filter((item) => PINNED_PRIMARY_ROUTES.has(item.route));
+  const secondaryAppItems = bootstrap.navItems.filter(
+    (item) => !PINNED_PRIMARY_ROUTES.has(item.route)
+  );
+  const isSecondaryRouteActive = secondaryAppItems.some((item) => item.route === routePath);
+
+  const shortRailLabel = (itemId: string, routeVal: string, fallback: string) => {
+    if (routeVal === '/im') return l('消息', 'Chat');
+    if (routeVal === '/docs') return l('知识库', 'Docs');
+    if (routeVal === '/tytalk') return l('会议', 'Meet');
+    return localizeNavLabel(itemId, fallback).slice(0, 4);
+  };
+
+  const hasImNav = bootstrap.navItems.some((n) => n.route === '/im');
+  const hasDocsNav = bootstrap.navItems.some((n) => n.route === '/docs');
+  const mobileQuickTabs: Array<{
+    route: string;
+    label: string;
+    icon: 'home' | 'im' | 'docs' | 'ai' | 'plugins';
+    badge?: number;
+  }> = [
+    { route: '/home', label: l('工作台', 'Home'), icon: 'home' },
+    ...(hasImNav
+      ? [{ route: '/im', label: l('消息', 'Chat'), icon: 'im' as const, badge: imUnreadTotal }]
+      : []),
+    ...(hasDocsNav ? [{ route: '/docs', label: l('知识库', 'Docs'), icon: 'docs' as const }] : []),
+    { route: '/harness', label: 'AI', icon: 'ai' },
+    { route: '/plugins', label: l('插件', 'Plugins'), icon: 'plugins' },
+  ];
+
+  const userInitials = (bootstrap.principal?.displayName || 'U').trim().slice(-2).toUpperCase();
+
+  return (
+    <div className="nebulaloom-viewport-shell w-full flex flex-col md:flex-row bg-slate-950 text-slate-100 overflow-hidden">
+      {/* ==================== Mobile Top Header Bar (< 768px) ==================== */}
+      <header className="md:hidden safe-pt shrink-0 border-b border-slate-800 bg-slate-900/95">
+        <div className="h-12 px-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label={l('打开导航菜单', 'Open menu')}
+              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <NebulaLoomLogo size={26} />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">{currentNavTitle}</div>
+              {bootstrap.authMode === 'multi-user' ? (
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceModalOpen(true)}
+                  className="inline-flex items-center gap-1 text-[10px] text-indigo-300 hover:text-indigo-200 truncate max-w-[140px] cursor-pointer"
+                >
+                  <Building2 className="w-2.5 h-2.5 shrink-0" />
+                  <span className="truncate">
+                    {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                  </span>
+                  <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                </button>
+              ) : (
+                activeServerProfile && (
+                  <div className="text-[9px] font-mono text-slate-400 truncate">
+                    {activeServerProfile.name}
+                  </div>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {showConnPill && (
+              <button
+                type="button"
+                onClick={() => forceReconnectRealtime()}
+                title={l('点击立即重连实时通道', 'Click to reconnect realtime sync')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium cursor-pointer ${
+                  rtStatus.state === 'offline'
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : rtStatus.state === 'degraded_http'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                {rtStatus.state === 'offline' ? (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />
+                )}
+                <span>
+                  {rtStatus.state === 'offline'
+                    ? l('离线', 'Offline')
+                    : rtStatus.state === 'degraded_http'
+                      ? l('兼容同步', 'HTTP')
+                      : l('重连中', 'Syncing')}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              title={l('全局搜索', 'Search')}
+              className="p-1.5 rounded-lg bg-slate-800/80 text-slate-300 cursor-pointer"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              title={l('通知', 'Inbox')}
+              className="relative p-1.5 rounded-lg bg-slate-800/80 text-slate-300 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="keep-white absolute -top-0.5 -right-0.5 min-w-[14px] h-3.5 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center">
+                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                </span>
+              )}
+            </button>
+            {(nativeClient || activeServerUrl) && (
+              <button
+                type="button"
+                onClick={() => setServerGateOpen(true)}
+                title={l('切换服务器', 'Switch Server')}
+                className="p-1.5 rounded-lg bg-slate-800/80 text-indigo-300 cursor-pointer"
+              >
+                <Server className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* ==================== Mobile Slide-Over Navigation Drawer (< 768px) ==================== */}
+      {mobileDrawerOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-black/65 backdrop-blur-xs"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-slate-900 border-r border-slate-800 flex flex-col safe-pt safe-pb shadow-2xl">
+            <div className="h-14 px-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <NebulaLoomLogo size={32} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-white">NebulaLoom</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                      {CLIENT_VERSION_TAG}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {activeServerProfile?.name ||
+                      (bootstrap.authMode === 'local-single-user'
+                        ? l('个人零配置模式', 'Personal Mode')
+                        : l('企业多账号模式', 'Enterprise RBAC'))}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setWorkspaceModalOpen(true);
+                }}
+                className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-indigo-500/12 border border-indigo-500/30 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Building2 className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-white truncate">
+                      {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                    </span>
+                    <span className="block text-[10px] text-slate-400 truncate">
+                      {l(
+                        `${bootstrap.workspaces?.length || 1} 个团队 · 点击切换或新建`,
+                        `${bootstrap.workspaces?.length || 1} teams · Switch or create`
+                      )}
+                    </span>
+                  </span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+              </button>
+
+            <div className="px-3 pt-2.5 grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={cycleQuickTheme}
+                className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 cursor-pointer"
+              >
+                <ThemeModeIcon theme={effectiveTheme} />
+                <span>{l('主题', 'Theme')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-slate-300 cursor-pointer"
+              >
+                <Globe className="w-3 h-3 text-indigo-400" />
+                <span>{locale === 'en' ? '中文' : 'EN'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setServerGateOpen(true);
+                }}
+                className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] text-indigo-300 cursor-pointer"
+              >
+                <Server className="w-3 h-3" />
+                <span>{l('服务器', 'Server')}</span>
+              </button>
+            </div>
+
+            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => navigateTo('/home')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                  routePath === '/home' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Home className="w-4 h-4 shrink-0" />
+                <span>{l('工作台', 'Workbench')}</span>
+              </button>
+              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {l('业务应用插件', 'Workplace Apps')}
+              </div>
+              {bootstrap.navItems.map((item) => {
+                const label = localizeNavLabel(item.id, item.label);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.route)}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                      routePath === item.route
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <NavIcon name={item.icon} />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    {item.route === '/im' && imUnreadTotal > 0 && (
+                      <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {l('平台底座', 'Platform Core')}
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateTo('/harness')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                  routePath === '/harness' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Bot className="w-4 h-4 shrink-0" />
+                  <span>AI Harness / Studio</span>
+                </span>
+                {bootstrap.pendingApprovals.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                    {bootstrap.pendingApprovals.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/plugins')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                  routePath === '/plugins' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>{l('插件与安全中心', 'Plugins & Security')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                  routePath === '/settings' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+                <span>{l('外观与偏好设置', 'Themes & Settings')}</span>
+              </button>
+            </nav>
+
+            <div className="p-3 border-t border-slate-800 bg-slate-950/50 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white truncate">
+                  {bootstrap.principal?.displayName}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono truncate">
+                  @{bootstrap.principal?.username}
+                </div>
+              </div>
+              {bootstrap.authMode === 'multi-user' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    void handleLogout();
+                  }}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  title={l('退出登录', 'Sign Out')}
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* ==================== Desktop Primary App Rail / Expandable Sidebar (>= 768px) ==================== */}
+      <aside
+        className={`hidden md:flex relative z-30 ${
+          sidebarExpanded ? 'w-56' : macDesktop ? 'w-[78px]' : 'w-[72px]'
+        } border-r border-slate-800 bg-slate-900/95 flex-col shrink-0 transition-all duration-150 select-none`}
+      >
+        {/* macOS Overlay Traffic-Light Clearance + Draggable Strip */}
+        {macDesktop && (
+          <div
+            data-tauri-drag-region
+            onDoubleClick={(e) => void handleTitlebarDoubleClick(e)}
+            className="h-9 shrink-0 w-full"
+          />
+        )}
+
+        {/* Brand Emblem Header */}
+        <div
+          className={`h-14 border-b border-slate-800/90 flex items-center ${
+            sidebarExpanded ? 'justify-between px-3' : 'justify-center px-2'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => navigateTo('/home')}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer group"
+            title="NebulaLoom"
+          >
+            <NebulaLoomLogo size={36} className="shadow-md rounded-xl group-hover:scale-105 transition" />
+            {sidebarExpanded && (
+              <div className="min-w-0 text-left">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-bold text-white tracking-tight">NebulaLoom</span>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                    {CLIENT_VERSION_TAG}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  {bootstrap.authMode === 'local-single-user'
+                    ? l('个人模式', 'Personal')
+                    : l('企业多账号', 'Enterprise')}
+                </div>
+              </div>
+            )}
+          </button>
+
+          {sidebarExpanded && (
+            <button
+              type="button"
+              onClick={() => setSidebarExpanded(false)}
+              title={l('收起为精简导航轨 (⌘B)', 'Collapse to App Rail (⌘B)')}
+              className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Navigation Destinations */}
+        <nav
+          className={`flex-1 py-2.5 overflow-y-auto ${
+            sidebarExpanded ? 'px-2.5 space-y-1' : 'px-1.5 space-y-1.5 flex flex-col items-center'
+          }`}
+        >
+          {/* 1. Workbench Home */}
+          <button
+            type="button"
+            onClick={() => navigateTo('/home')}
+            title={l('工作台首页', 'Workbench Home')}
+            className={
+              sidebarExpanded
+                ? `w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                    routePath === '/home'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800/80'
+                  }`
+                : `relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                    routePath === '/home'
+                      ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                  }`
+            }
+          >
+            <Home className={sidebarExpanded ? 'w-4 h-4 shrink-0' : 'w-[18px] h-[18px]'} />
+            <span className={sidebarExpanded ? 'truncate' : 'text-[10px] font-medium leading-none'}>
+              {l('工作台', 'Home')}
+            </span>
+          </button>
+
+          {sidebarExpanded ? (
+            <>
+              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {l('业务插件', 'Apps')}
+              </div>
+              {bootstrap.navItems.map((item) => {
+                const label = localizeNavLabel(item.id, item.label);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.route)}
+                    title={label}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                      routePath === item.route
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <NavIcon name={item.icon} />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    {item.route === '/im' && imUnreadTotal > 0 && (
+                      <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
+                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {l('平台与扩展', 'Platform')}
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateTo('/harness')}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  routePath === '/harness'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Bot className="w-4 h-4 shrink-0" />
+                  <span>AI Studio</span>
+                </span>
+                {bootstrap.pendingApprovals.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                    {bootstrap.pendingApprovals.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/plugins')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  routePath === '/plugins'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800/80'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span className="truncate">{l('插件与安全', 'Plugins')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  routePath === '/settings'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800/80'
+                }`}
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+                <span className="truncate">{l('外观与设置', 'Settings')}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {/* Pinned High-Frequency Rail Items: IM, Docs, Meetings */}
+              {pinnedNavItems.map((item) => {
+                const active = routePath === item.route;
+                const fullLabel = localizeNavLabel(item.id, item.label);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.route)}
+                    title={fullLabel}
+                    className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                        : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                    }`}
+                  >
+                    <NavIcon name={item.icon} className="w-[18px] h-[18px]" />
+                    <span className="text-[10px] font-medium leading-none truncate max-w-[52px]">
+                      {shortRailLabel(item.id, item.route, item.label)}
+                    </span>
+                    {item.route === '/im' && imUnreadTotal > 0 && (
+                      <span className="keep-white absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center shadow">
+                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Modular Apps Launcher Button (OA, Tasks, Org, Integrations, Custom Plugins) */}
+              {secondaryAppItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppsLauncherOpen((v) => !v);
+                    setProfileMenuOpen(false);
+                  }}
+                  title={l('更多业务应用插件', 'All Workplace Apps')}
+                  className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                    appsLauncherOpen || isSecondaryRouteActive
+                      ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                  }`}
+                >
+                  <LayoutGrid className="w-[18px] h-[18px]" />
+                  <span className="text-[10px] font-medium leading-none">{l('应用', 'Apps')}</span>
+                </button>
+              )}
+
+              <div className="w-8 h-px bg-slate-800/90 my-1" />
+
+              {/* AI Studio */}
+              <button
+                type="button"
+                onClick={() => navigateTo('/harness')}
+                title="AI Harness / Studio"
+                className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                  routePath === '/harness'
+                    ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                }`}
+              >
+                <Bot className="w-[18px] h-[18px]" />
+                <span className="text-[10px] font-medium leading-none">AI</span>
+                {bootstrap.pendingApprovals.length > 0 && (
+                  <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold text-slate-950 flex items-center justify-center">
+                    {bootstrap.pendingApprovals.length}
+                  </span>
+                )}
+              </button>
+
+              {/* Plugins & Security */}
+              <button
+                type="button"
+                onClick={() => navigateTo('/plugins')}
+                title={l('插件与安全中心', 'Plugins & Security')}
+                className={`w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                  routePath === '/plugins'
+                    ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                }`}
+              >
+                <Shield className="w-[18px] h-[18px]" />
+                <span className="text-[10px] font-medium leading-none">{l('插件', 'Plugins')}</span>
+              </button>
+            </>
+          )}
+        </nav>
+
+        {/* Bottom Rail Utility & Avatar Profile Trigger */}
+        <div
+          className={`p-2 border-t border-slate-800/90 flex ${
+            sidebarExpanded ? 'items-center justify-between gap-2' : 'flex-col items-center gap-2'
+          }`}
+        >
+          {!sidebarExpanded && (
+            <button
+              type="button"
+              onClick={() => setSidebarExpanded(true)}
+              title={l('展开完整菜单 (⌘B)', 'Expand Menu (⌘B)')}
+              className="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileMenuOpen((v) => !v);
+              setAppsLauncherOpen(false);
+            }}
+            title={bootstrap.principal?.displayName || 'Profile'}
+            className={`relative flex items-center gap-2 rounded-xl hover:bg-slate-800/80 transition cursor-pointer ${
+              sidebarExpanded ? 'flex-1 min-w-0 p-1.5' : 'p-1'
+            }`}
+          >
+            <div className="relative shrink-0">
+              <div className="keep-white w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-xs font-bold text-white shadow">
+                {userInitials}
+              </div>
+              {hasDesktopUpdateBadge && (
+                <span
+                  title={l(`有新版本 ${desktopUpdater.latestTag}`, `Update ${desktopUpdater.latestTag} available`)}
+                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-slate-900 animate-pulse"
+                />
+              )}
+            </div>
+            {sidebarExpanded && (
+              <div className="min-w-0 text-left">
+                <div className="text-xs font-semibold text-white truncate">
+                  {bootstrap.principal?.displayName}
+                </div>
+                <div className="text-[10px] font-mono text-slate-400 truncate">
+                  @{bootstrap.principal?.username}
+                </div>
+              </div>
+            )}
+          </button>
+        </div>
+
+        {/* Floating Apps Launcher Popover (when in Slim Rail mode) */}
+        {appsLauncherOpen && !sidebarExpanded && (
+          <>
+            <div
+              className="fixed inset-0 z-30"
+              onClick={() => setAppsLauncherOpen(false)}
+            />
+            <div className="absolute left-[76px] top-16 z-40 w-72 rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">
+                  {l('全部业务应用插件', 'All Workplace Apps')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('/plugins')}
+                  className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {l('管理', 'Manage')}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {secondaryAppItems.map((item) => {
+                  const active = routePath === item.route;
+                  const label = localizeNavLabel(item.id, item.label);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTo(item.route)}
+                      className={`flex items-center gap-2 px-2.5 py-2.5 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <NavIcon name={item.icon} className="w-4 h-4 shrink-0 text-indigo-400" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Floating User Profile & Quick Preferences Popover */}
+        {profileMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setProfileMenuOpen(false)} />
+            <div
+              className={`absolute ${
+                sidebarExpanded ? 'left-[228px]' : macDesktop ? 'left-[82px]' : 'left-[76px]'
+              } bottom-3 z-40 w-64 max-w-[calc(100vw-6rem)] rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-3.5 space-y-3`}
+            >
+              <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-800">
+                <div className="keep-white w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                  {userInitials}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate">
+                    {bootstrap.principal?.displayName}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 truncate">
+                    @{bootstrap.principal?.username} · [{(bootstrap.principal?.roles ?? []).join(', ')}]
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                {bootstrap.authMode === 'multi-user' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setWorkspaceModalOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span className="truncate">
+                        {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                      </span>
+                    </span>
+                    <span className="text-[10px] text-indigo-400 shrink-0">
+                      {l('团队', 'Teams')}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateTo('/settings')}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 text-indigo-400" />
+                  {l('外观主题与账号设置', 'Themes & Account Settings')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setServerGateOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">
+                      {activeServerProfile?.name || l('切换组织服务器', 'Switch Server')}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-indigo-400 shrink-0">{l('切换', 'Switch')}</span>
+                </button>
+                {bootstrap.authMode === 'local-single-user' && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/plugins')}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-xs text-indigo-300 cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    {l('启用账号插件切换企业模式', 'Enable Multi-User Mode')}
+                  </button>
+                )}
+                {bootstrap.authMode === 'multi-user' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl hover:bg-rose-950/60 text-xs text-rose-400 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {l('退出登录', 'Sign Out')}
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                className="w-full pt-2.5 border-t border-slate-800 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400 hover:text-indigo-300 transition cursor-pointer"
+                title={l('查看客户端/服务端版本与检查更新', 'View client/server versions & check for updates')}
+              >
+                <span className="truncate">
+                  {detectClientPlatform(locale)} · {CLIENT_VERSION_TAG}
+                </span>
+                <span className={`shrink-0 ${hasDesktopUpdateBadge ? 'text-emerald-400 font-semibold' : 'text-indigo-400'}`}>
+                  {desktopUpdater.status === 'ready-to-relaunch'
+                    ? l('重启生效 →', 'Restart →')
+                    : hasDesktopUpdateBadge
+                      ? l(`升级 ${desktopUpdater.latestTag} →`, `Update ${desktopUpdater.latestTag} →`)
+                      : l('检查更新 →', 'Updates →')}
+                </span>
+              </button>
+            </div>
+          </>
+        )}
+      </aside>
+
+      {/* ==================== Main Workspace Column (Slim Top Command Bar + Active View) ==================== */}
+      <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
+        {/* Desktop Slim Top Command Bar (>= 768px) */}
+        <header
+          data-tauri-drag-region
+          onDoubleClick={(e) => void handleTitlebarDoubleClick(e)}
+          className="hidden md:flex h-12 px-3 lg:px-4 border-b border-slate-800/90 bg-slate-900/60 backdrop-blur items-center justify-between gap-3 shrink-0 min-w-0"
+        >
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-2 min-w-0 shrink overflow-hidden"
+          >
+            <span data-tauri-drag-region className="text-sm font-semibold text-white truncate">
+              {currentNavTitle}
+            </span>
+            {bootstrap.authMode === 'multi-user' && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-[11px] font-medium text-indigo-200 cursor-pointer shrink-0 max-w-[175px]"
+                title={l('点击切换团队、创建新团队或邀请码加入', 'Switch, create, or join a team workspace')}
+              >
+                <Building2 className="w-3 h-3 text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {bootstrap.activeWorkspace?.name || l('默认团队', 'Default Team')}
+                </span>
+                <ChevronDown className="w-3 h-3 text-indigo-300/80 shrink-0" />
+              </button>
+            )}
+            {(nativeClient || activeServerProfile) && (
+              <button
+                type="button"
+                onClick={() => setServerGateOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/80 hover:bg-slate-700 text-[10px] font-mono text-slate-300 cursor-pointer shrink-0 max-w-[140px]"
+                title={l('点击切换自部署服务器', 'Click to switch server')}
+              >
+                <Server className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{activeServerProfile?.name || activeServerUrl || 'Local'}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Center Clickable Global Search Pill */}
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            className="flex-1 min-w-[150px] max-w-sm flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-slate-700 text-xs text-slate-400 transition cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Search className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span className="truncate">
+                {l('搜索消息、文档、审批、同事...', 'Search messages, docs, people...')}
+              </span>
+            </span>
+            <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono shrink-0">
+              ⌘K
+            </kbd>
+          </button>
+
+          {/* Right Quick Utility Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {showConnPill && (
+              <button
+                type="button"
+                onClick={() => forceReconnectRealtime()}
+                title={l(
+                  '实时同步通道异常，点击立即重连',
+                  'Realtime sync degraded — click to reconnect now'
+                )}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
+                  rtStatus.state === 'offline'
+                    ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                    : rtStatus.state === 'degraded_http'
+                      ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300'
+                      : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                {rtStatus.state === 'offline' ? (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />
+                )}
+                <span>
+                  {rtStatus.state === 'offline'
+                    ? l('网络已断开', 'Offline')
+                    : rtStatus.state === 'degraded_http'
+                      ? l('兼容同步中 · 重试', 'HTTP Sync · Retry')
+                      : l('重连中 · 立即重连', 'Reconnecting · Retry')}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cycleQuickTheme}
+              title={l('快速切换页面主题', 'Cycle Theme')}
+              className="p-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-slate-300 cursor-pointer"
+            >
+              <ThemeModeIcon theme={effectiveTheme} />
+            </button>
+            <button
+              type="button"
+              onClick={toggleLocale}
+              title={l('Switch to English', '切换为简体中文')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300 cursor-pointer"
+            >
+              <Globe className="w-3 h-3 text-indigo-400" />
+              <span>{locale === 'en' ? '中文' : 'EN'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              title={l('实时通知中心', 'Notifications')}
+              className="relative p-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-slate-300 cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 text-indigo-400" />
+              {unreadNotifCount > 0 && (
+                <span className="keep-white absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Active Call / Meeting Stage (Global overlay or floating capsule) */}
+        {activeTytalkSession && (
+          <TytalkRoomPanel
+            session={activeTytalkSession}
+            lastRealtimeEvent={lastRealtimeEvent}
+            currentUserId={bootstrap.principal?.id}
+            onClose={() => {
+              setActiveTytalkSession(null);
+              setRealtimeTick((t) => t + 1);
+            }}
+            onToast={showToast}
+          />
+        )}
+
+        {/* Active View Canvas (Keep-Alive for Primary Views: /home, /im, /docs -> 0ms instant tab switches!) */}
+        <div className="flex-1 min-h-0 overflow-hidden relative">
+          {(mountedTabs['/home'] || routePath === '/home') && (
+            <div className={routePath === '/home' ? 'h-full w-full flex flex-col min-h-0' : 'hidden'}>
+              <HomeDashboardView
+                key={`home-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
+                bootstrap={bootstrap}
+                realtimeTick={realtimeTick}
+                imUnreadTotal={imUnreadTotal}
+                onNavigate={(r) => navigateTo(r)}
+                onOpenSearch={() => setSearchOpen(true)}
+              />
+            </div>
+          )}
+          {(mountedTabs['/im'] || routePath === '/im') && (
+            <div className={routePath === '/im' ? 'h-full w-full flex flex-col min-h-0' : 'hidden'}>
+              <ImView
+                key={`im-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
+                bootstrap={bootstrap}
+                initialChannelId={routeParams.get('channel') ?? undefined}
+                isActive={routePath === '/im'}
+                realtimeTick={realtimeTick}
+                lastRealtimeEvent={lastRealtimeEvent}
+                onJoinTytalkSession={(s) => setActiveTytalkSession(s)}
+                onUnreadTotalChange={(n) => setImUnreadTotal(n)}
+                onNavigate={(r) => navigateTo(r)}
+                onToast={showToast}
+              />
+            </div>
+          )}
+          {routePath === '/oa' && (
+            <OaView
+              key={`oa-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              realtimeTick={realtimeTick}
+              onToast={showToast}
+            />
+          )}
+          {(mountedTabs['/docs'] || routePath === '/docs') && (
+            <div className={routePath === '/docs' ? 'h-full w-full flex flex-col min-h-0' : 'hidden'}>
+              <DocsView
+                key={`docs-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
+                initialDocId={routeParams.get('doc') ?? undefined}
+                currentUserId={bootstrap.principal?.id}
+                isActive={routePath === '/docs'}
+                realtimeTick={realtimeTick}
+                lastRealtimeEvent={lastRealtimeEvent}
+                onToast={showToast}
+              />
+            </div>
+          )}
+          {routePath === '/tytalk' && (
+            <TytalkView
+              key={`tytalk-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              canConfigure={Boolean(
+                (bootstrap.principal?.permissions ?? []).includes('*') ||
+                  (bootstrap.principal?.permissions ?? []).includes('rtc.tytalk.configure')
+              )}
+              realtimeTick={realtimeTick}
+              onJoinSession={(s) => setActiveTytalkSession(s)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/integrations' && (
+            <IntegrationsView
+              key={`int-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/openclaw' && (
+            <OpenClawView
+              key={`claw-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/org' && (
+            <OrgView
+              key={`org-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onRefreshBootstrap={() => void loadBootstrap()}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/harness' && (
+            <HarnessAndStudioView
+              bootstrap={bootstrap}
+              onRefresh={() => void loadBootstrap()}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/plugins' && (
+            <PluginsAndSecurityView
+              bootstrap={bootstrap}
+              onRefresh={() => void loadBootstrap()}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/settings' && (
+            <SettingsView
+              bootstrap={bootstrap}
+              onRefreshBootstrap={() => {
+                setServerGeneration((g) => g + 1);
+                void loadBootstrap();
+              }}
+              onSwitchServer={() => setServerGateOpen(true)}
+              onToast={showToast}
+            />
+          )}
+          {isCustomRoute && (
+            <CustomPluginView
+              pluginId={customPluginId}
+              realtimeTick={realtimeTick}
+              onToast={showToast}
+            />
+          )}
+        </div>
+
+        {/* Global Incoming Call Ringing Overlay */}
+        <IncomingCallModal
+          invite={incomingCall}
+          onAccept={(session) => {
+            dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
+            setIncomingCall(null);
+            setActiveTytalkSession(session);
+          }}
+          onDismiss={() => {
+            dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
+            setIncomingCall(null);
+          }}
+          onToast={showToast}
+        />
+
+        <GlobalSearchModal
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onNavigate={(r) => navigateTo(r)}
+        />
+
+        <WorkspaceSwitcherModal
+          open={workspaceModalOpen}
+          bootstrap={bootstrap}
+          onClose={() => setWorkspaceModalOpen(false)}
+          onWorkspaceSwitched={handleWorkspaceSwitched}
+          onRefreshBootstrap={() => void loadBootstrap()}
+          onToast={showToast}
+        />
+
+        <NotificationDrawer
+          open={notifOpen}
+          items={notifications}
+          onClose={() => setNotifOpen(false)}
+          onMarkAllRead={() =>
+            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+          }
+          onClear={() => setNotifications([])}
+          onClickItem={(item) => {
+            setNotifications((prev) =>
+              prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
+            );
+            navigateTo(item.route);
+            setNotifOpen(false);
+          }}
+        />
+
+        {toast && (
+          <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[60] pointer-events-none px-4 w-full max-w-xl flex justify-center">
+            <div
+              role={toast.tone === 'error' ? 'alert' : 'status'}
+              aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
+              className={`pointer-events-auto flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl border text-xs font-medium shadow-2xl backdrop-blur-xl max-w-full ${
+                toast.tone === 'error'
+                  ? 'bg-rose-950/95 border-rose-500/50 text-rose-200'
+                  : 'bg-slate-900/95 border-slate-700/90 text-slate-100'
+              }`}
+            >
+              {toast.tone === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span className="leading-snug break-words">{toast.msg}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (toastTimerRef.current !== null) {
+                    window.clearTimeout(toastTimerRef.current);
+                    toastTimerRef.current = null;
+                  }
+                  setToast(null);
+                }}
+                aria-label={l('关闭提示', 'Dismiss')}
+                className={`p-1 rounded-lg transition cursor-pointer shrink-0 ${
+                  toast.tone === 'error'
+                    ? 'text-rose-300/80 hover:text-rose-100 hover:bg-rose-500/20'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ==================== Mobile Bottom Navigation Bar (< 768px) ==================== */}
+      <nav className="md:hidden safe-pb shrink-0 border-t border-slate-800 bg-slate-900/95">
+        <div
+          className="grid h-14 px-1"
+          style={{ gridTemplateColumns: `repeat(${mobileQuickTabs.length}, minmax(0, 1fr))` }}
+        >
+          {mobileQuickTabs.map((tab) => {
+            const active = routePath === tab.route;
+            return (
+              <button
+                key={tab.route}
+                type="button"
+                onClick={() => navigateTo(tab.route)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition cursor-pointer ${
+                  active ? 'text-indigo-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span className="relative">
+                  {tab.icon === 'home' && <Home className="w-4 h-4" />}
+                  {tab.icon === 'im' && <MessageSquare className="w-4 h-4" />}
+                  {tab.icon === 'docs' && <BookOpen className="w-4 h-4" />}
+                  {tab.icon === 'ai' && <Bot className="w-4 h-4" />}
+                  {tab.icon === 'plugins' && <Shield className="w-4 h-4" />}
+                  {tab.badge && tab.badge > 0 ? (
+                    <span className="keep-white absolute -top-1.5 -right-2.5 min-w-[14px] h-3.5 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center">
+                      {tab.badge > 99 ? '99+' : tab.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="truncate max-w-full px-1">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

@@ -1,0 +1,137 @@
+import { z } from 'zod';
+
+export const ActorTypeSchema = z.enum(['user', 'bot', 'system', 'anonymous-owner']);
+export type ActorType = z.infer<typeof ActorTypeSchema>;
+
+export interface WorkspaceSummary {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  ownerUserId: string;
+  roleKeys: string[];
+  memberCount?: number;
+  inviteCode?: string;
+  status?: 'active' | 'archived';
+  createdAt: string;
+}
+
+export interface WorkspaceCreationPolicy {
+  allowMemberCreateWorkspace: boolean;
+}
+
+export interface CreateWorkspaceInput {
+  name: string;
+  slug?: string;
+  description?: string;
+}
+
+export interface Principal {
+  id: string;
+  workspaceId: string;
+  type: ActorType;
+  username: string;
+  displayName: string;
+  email?: string;
+  departmentId?: string | null;
+  roles: string[];
+  /** Effective resolved permissions granted to this principal in the active workspace */
+  permissions: string[];
+  isLocalSingleUser?: boolean;
+  /** Optional canonical federated handle, e.g. "@alice@test.nebulaloom.com" */
+  federatedHandle?: string;
+  /** Home server domain (empty or local domain for local users, remote domain for external peers) */
+  homeServer?: string;
+  /** True for federated external collaborators (strictly barred from internal workspace data) */
+  isExternal?: boolean;
+}
+
+export interface Department {
+  id: string;
+  workspaceId: string;
+  name: string;
+  parentId: string | null;
+  leaderUserId?: string | null;
+  description?: string;
+  createdAt: string;
+}
+
+export interface RoleDefinition {
+  id: string;
+  workspaceId: string;
+  key: string;
+  name: string;
+  description?: string;
+  permissions: string[];
+  isSystem?: boolean;
+}
+
+export interface DirectoryUser {
+  id: string;
+  workspaceId: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  jobTitle?: string;
+  employeeNo?: string;
+  departmentId: string | null;
+  roles: string[];
+  directGrants?: string[];
+  directDenies?: string[];
+  status: 'active' | 'disabled';
+  lastLoginAt?: string | null;
+  activeSessionCount?: number;
+  createdAt: string;
+}
+
+export interface AuthCredentials {
+  username: string;
+  password: string;
+}
+
+export interface AuthSession {
+  token: string;
+  principal: Principal;
+  expiresAt: string;
+}
+
+/** cap:identity/v1 — Implemented by built-in local mode or auth plugins */
+export interface IdentityProviderContract {
+  readonly mode: 'local-single-user' | 'multi-user';
+  resolveSession(token?: string | null, preferredWorkspaceId?: string | null): Promise<Principal | null>;
+  authenticate?(credentials: AuthCredentials): Promise<AuthSession>;
+  revokeSession?(token: string): Promise<void>;
+  hasUsers?(): Promise<boolean>;
+  // ---- Multi-Workspace capabilities (Phase 1) ----
+  listUserWorkspaces?(userId: string): Promise<WorkspaceSummary[]>;
+  switchSessionWorkspace?(token: string, workspaceId: string): Promise<Principal>;
+  createWorkspace?(
+    actor: Principal,
+    input: CreateWorkspaceInput,
+    sessionToken?: string | null
+  ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
+  joinWorkspaceByInviteCode?(
+    actor: Principal,
+    inviteCode: string,
+    sessionToken?: string | null
+  ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
+  getWorkspaceCreationPolicy?(): Promise<WorkspaceCreationPolicy>;
+  setWorkspaceCreationPolicy?(
+    actor: Principal,
+    policy: WorkspaceCreationPolicy
+  ): Promise<WorkspaceCreationPolicy>;
+  regenerateWorkspaceInviteCode?(
+    actor: Principal,
+    workspaceId: string
+  ): Promise<{ workspaceId: string; inviteCode: string }>;
+}
+
+/** cap:directory/v1 — Implemented by built-in local mode or org directory plugins */
+export interface DirectoryProviderContract {
+  listUsers(workspaceId: string): Promise<DirectoryUser[]>;
+  getUserById(userId: string): Promise<DirectoryUser | null>;
+  listDepartments(workspaceId: string): Promise<Department[]>;
+  listRoles(workspaceId: string): Promise<RoleDefinition[]>;
+  resolvePermissionsForRoles(workspaceId: string, roleKeys: string[]): Promise<string[]>;
+}

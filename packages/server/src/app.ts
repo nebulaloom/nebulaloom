@@ -1,0 +1,2183 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { GLOBAL_WORKSPACE_ID, PluginManifestSchema, type Principal } from '@nebulaloom/protocol';
+import { AgentHarness, ModelGateway, PluginStudio } from '@nebulaloom/harness';
+import {
+  loadSandboxedPluginModule,
+  NebulaLoomKernel,
+  RedisEphemeralStore,
+  RedisPubSubEventBus,
+  type EphemeralStore,
+  type PushGatewayConfigPatch,
+  type PushPlatform,
+  type PushProvider,
+  type RealtimeEventBus,
+  type SqlBackend,
+  type StorageBackendDriver,
+} from '@nebulaloom/kernel';
+import { authOrgPlugin } from '@nebulaloom/plugin-auth-org';
+import { docsPlugin } from '@nebulaloom/plugin-docs';
+import { imPlugin } from '@nebulaloom/plugin-im';
+import {
+  integrationsPlugin,
+  type IntegrationsCapabilityV1,
+} from '@nebulaloom/plugin-integrations';
+import { oaApprovalPlugin } from '@nebulaloom/plugin-oa-approval';
+import {
+  openclawPlugin,
+  type OpenClawChannelCapabilityV1,
+} from '@nebulaloom/plugin-openclaw';
+import { rtcTytalkPlugin } from '@nebulaloom/plugin-rtc-tytalk';
+import { tasksPlugin } from '@nebulaloom/plugin-tasks';
+import { issueOfflineLicense, scanPluginSource } from '@nebulaloom/security';
+import { HubFederationClient } from './hub-client.js';
+import { DEMO_HUB_CATALOG, rtcLivekitPlugin } from './marketplace-catalog.js';
+
+export interface ServerBundle {
+  app: Hono;
+  kernel: NebulaLoomKernel;
+  modelGateway: ModelGateway;
+  agentHarness: AgentHarness;
+  pluginStudio: PluginStudio;
+  hubClient: HubFederationClient;
+  listen: (options: {
+    host: string;
+    port: number;
+    bootstrapToken?: string;
+    allowUnsafePublicNoAuth?: boolean;
+  }) => Promise<{ url: string; close: () => Promise<void> }>;
+}
+
+export interface CreateServerOptions {
+  dataDir?: string;
+  blobDir?: string;
+  dbBackend?: SqlBackend;
+  eventBus?: RealtimeEventBus;
+  ephemeralStore?: EphemeralStore;
+  storageDriver?: StorageBackendDriver;
+  maxBlobBytes?: number;
+  redisUrl?: string;
+  safeMode?: boolean;
+  useWorkerThreadsForUntrusted?: boolean;
+  vaultMasterKey?: string;
+  webDistDir?: string;
+  autoEnablePlugins?: string[];
+  hubUrl?: string;
+  hubFetchFn?: typeof fetch;
+  pushFetchFn?: typeof fetch;
+  corsOrigins?: string[];
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+const SESSION_COOKIE = 'nebulaloom_session';
+
+export async function createNebulaLoomServer(
+  options: CreateServerOptions = {}
+): Promise<ServerBundle> {
+  const eventBus =
+    options.eventBus ??
+    (options.redisUrl ? new RedisPubSubEventBus(options.redisUrl) : undefined);
+  const ephemeralStore =
+    options.ephemeralStore ??
+    (options.redisUrl ? new RedisEphemeralStore(options.redisUrl) : undefined);
+
+  const kernel = new NebulaLoomKernel({
+    dataDir: options.dataDir,
+    blobDir: options.blobDir,
+    dbBackend: options.dbBackend,
+    eventBus,
+    ephemeralStore,
+    storageDriver: options.storageDriver,
+    maxBlobBytes: options.maxBlobBytes,
+    safeMode: options.safeMode,
+    useWorkerThreadsForUntrusted: options.useWorkerThreadsForUntrusted,
+    vaultMasterKey: options.vaultMasterKey,
+    pushFetchFn: options.pushFetchFn,
+  });
+  await kernel.init();
+
+  const modelGateway = new ModelGateway(kernel);
+  await modelGateway.init();
+  const agentHarness = new AgentHarness(kernel, modelGateway);
+  const pluginStudio = new PluginStudio(kernel, modelGateway);
+  const hubClient = new HubFederationClient(kernel, {
+    defaultHubUrl: options.hubUrl,
+    fetchFn: options.hubFetchFn,
+  });
+  await hubClient.init();
+
+  // Register official baseline plugins & commercial sidecar reference plugin
+  await kernel.registerPlugin(authOrgPlugin, { origin: 'official' });
+  await kernel.registerPlugin(imPlugin, { origin: 'official' });
+  await kernel.registerPlugin(oaApprovalPlugin, { origin: 'official' });
+  await kernel.registerPlugin(tasksPlugin, { origin: 'official' });
+  await kernel.registerPlugin(docsPlugin, { origin: 'official' });
+  await kernel.registerPlugin(rtcTytalkPlugin, { origin: 'official' });
+  await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
+  await kernel.registerPlugin(openclawPlugin, { origin: 'official' });
+  await kernel.registerPlugin(rtcLivekitPlugin, { origin: 'marketplace' });
+
+  // Rehydrate persisted dynamic bundles & previous plugin states across restarts;
+  // falls back to personal-mode defaults on first-ever boot.
+  const defaultAutoEnable = options.autoEnablePlugins ?? [
+    'official.im',
+    'official.oa-approval',
+    'official.tasks',
+    'official.docs',
+    'official.rtc-tytalk',
+    'official.integrations',
+    'official.openclaw',
+  ];
+  await kernel.rehydratePersistedPlugins(defaultAutoEnable);
+  const bootPrincipal = (await kernel.resolvePrincipal()) ?? {
+    id: 'system_boot',
+    workspaceId: 'ws_default',
+    type: 'system' as const,
+    username: 'system',
+    displayName: 'System',
+    roles: ['owner'],
+    permissions: ['*'],
+  };
+
+  const app = new Hono();
+
+  // CORS allowlist for native Desktop (Tauri v2) & Mobile (Capacitor) shells + configured self-hosted origins
+  const nativeCorsOrigins = new Set([
+    'tauri://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost',
+    'capacitor://localhost',
+    'http://localhost',
+    'https://localhost',
+  ]);
+  const extraCorsOrigins = [
+    ...(options.corsOrigins ?? []),
+    ...(process.env.NEBULALOOM_CORS_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ];
+  const isAllowedCorsOrigin = (origin: string): boolean => {
+    if (!origin) return false;
+    if (nativeCorsOrigins.has(origin)) return true;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+    if (extraCorsOrigins.includes('*')) return true;
+    return extraCorsOrigins.includes(origin);
+  };
+
+  // CORS + Security headers baseline on every response
+  app.use('*', async (c, next) => {
+    const origin = c.req.header('origin');
+    const allowedOrigin = origin && isAllowedCorsOrigin(origin) ? origin : null;
+
+    if (c.req.method === 'OPTIONS') {
+      const headers: Record<string, string> = {
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      };
+      if (allowedOrigin) {
+        headers['Access-Control-Allow-Origin'] = allowedOrigin;
+        headers['Access-Control-Allow-Credentials'] = 'true';
+        headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-NebulaLoom-Workspace';
+        headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
+        headers['Access-Control-Max-Age'] = '86400';
+        headers['Vary'] = 'Origin';
+      }
+      return new Response(null, { status: 204, headers });
+    }
+
+    await next();
+
+    if (allowedOrigin) {
+      c.header('Access-Control-Allow-Origin', allowedOrigin);
+      c.header('Access-Control-Allow-Credentials', 'true');
+      c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-NebulaLoom-Workspace');
+      c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      c.header('Vary', 'Origin');
+    }
+    c.header('X-Content-Type-Options', 'nosniff');
+    if (!c.res.headers.has('X-Frame-Options')) {
+      c.header('X-Frame-Options', 'DENY');
+    }
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
+    );
+  });
+
+  const extractToken = (c: { req: { header: (k: string) => string | undefined } }): string | null => {
+    const authHeader = c.req.header('authorization');
+    if (authHeader?.toLowerCase().startsWith('bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    return getCookie(c as Parameters<typeof getCookie>[0], SESSION_COOKIE) ?? null;
+  };
+
+  const extractPreferredWorkspaceId = (c: {
+    req: { header: (k: string) => string | undefined };
+  }): string | null => {
+    const h = c.req.header('x-nebulaloom-workspace')?.trim();
+    return h || null;
+  };
+
+  const requirePrincipal = async (c: Parameters<typeof getCookie>[0]): Promise<Principal> => {
+    const token = extractToken(c);
+    const preferredWs = extractPreferredWorkspaceId(c);
+    const principal = await kernel.resolvePrincipal(token, preferredWs);
+    if (!principal) {
+      const err = new Error('Unauthorized: please sign in');
+      err.name = 'UnauthorizedError';
+      throw err;
+    }
+    return principal;
+  };
+
+  const handleError = (c: { json: (body: unknown, status?: number) => Response }, err: unknown) => {
+    const e = err instanceof Error ? err : new Error(String(err));
+    const status =
+      e.name === 'UnauthorizedError'
+        ? 401
+        : e.name === 'PermissionDeniedError' ||
+            e.name === 'EgressBlockedError' ||
+            e.name === 'DatabaseIsolationError' ||
+            e.name === 'AiDlpBlockedError'
+          ? 403
+          : 400;
+    return c.json({ error: e.message, code: e.name }, status);
+  };
+
+  const bootedAt = Date.now();
+  const serverVersion = (() => {
+    const envVer = (process.env.NEBULALOOM_VERSION || '').trim().replace(/^v/i, '');
+    if (envVer) return envVer;
+    try {
+      const rootPkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+        version?: string;
+      };
+      if (rootPkg.version) return rootPkg.version;
+    } catch {
+      // ignore
+    }
+    return '0.1.0';
+  })();
+
+  // ==================== Health & Bootstrap ====================
+
+  app.get('/api/health', (c) =>
+    c.json({
+      ok: true,
+      version: serverVersion,
+      uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
+      authMode: kernel.getIdentityProvider().mode,
+      safeMode: kernel.safeMode,
+      dbDriver: kernel.db.backend.driverName,
+      eventBusDriver: kernel.eventBus.driverName,
+      ephemeralDriver: kernel.ephemeral.driverName,
+      storageDriver: kernel.storage.driverName,
+      workerSandboxEnabled: kernel.useWorkerThreadsForUntrusted,
+      instanceFingerprint: kernel.instanceFingerprint,
+      realtimeLatestSeq: kernel.getRealtimeCursor().latestSeq,
+      enabledPlugins: kernel
+        .listPlugins()
+        .filter((p) => p.status === 'enabled')
+        .map((p) => p.manifest.id),
+      capabilities: kernel.listCapabilities(),
+    })
+  );
+
+  // ==================== Federation Discovery (.well-known) & Instance Identity ====================
+
+  app.get('/.well-known/nebulaloom-federation.json', async (c) => {
+    const doc = await kernel.getWellKnownFederationDocument();
+    if (!doc) {
+      return c.json({ error: 'Federation is disabled on this instance' }, 404);
+    }
+    return c.json(doc);
+  });
+
+  app.get('/api/instance/identity', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const identity = await kernel.getInstanceIdentity();
+      return c.json({ ok: true, identity });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/instance/identity', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        publicDomain?: string;
+        federationEnabled?: boolean;
+        allowlistDomains?: string[];
+        denylistDomains?: string[];
+      };
+      const identity = await kernel.updateInstanceIdentity(body, principal);
+      return c.json({ ok: true, identity });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Realtime Sync Engine v2 HTTP Catch-up & Long-Poll ====================
+
+  app.get('/api/events/since', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const afterEventSeq = Math.max(
+        0,
+        Number.parseInt(c.req.query('afterEventSeq') ?? '0', 10) || 0
+      );
+      const limit = Math.min(
+        500,
+        Math.max(1, Number.parseInt(c.req.query('limit') ?? '200', 10) || 200)
+      );
+      const waitMs = Math.min(
+        30_000,
+        Math.max(0, Number.parseInt(c.req.query('waitMs') ?? '0', 10) || 0)
+      );
+      const clientInstanceId = c.req.query('instanceId')?.trim() || undefined;
+
+      let result = await kernel.getRealtimeEventsSince({
+        workspaceId: principal.workspaceId,
+        userId: principal.id,
+        afterEventSeq,
+        limit,
+      });
+      const instanceMismatch = Boolean(
+        clientInstanceId && clientInstanceId !== result.instanceId
+      );
+
+      // Low-battery instant long-poll for native mobile background service (resolves in <15ms on new event)
+      if (
+        waitMs > 0 &&
+        afterEventSeq > 0 &&
+        !instanceMismatch &&
+        !result.gap &&
+        result.events.length === 0
+      ) {
+        const abortSignal = c.req.raw.signal;
+        if (!abortSignal?.aborted) {
+          await new Promise<void>((resolveWait) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              unsub();
+              abortSignal?.removeEventListener('abort', finish);
+              resolveWait();
+            };
+            const timer = setTimeout(finish, waitMs);
+            const unsub = kernel.onRealtimeEvent((ev) => {
+              if (ev.ephemeral) return;
+              const isGlobal = ev.workspaceId === GLOBAL_WORKSPACE_ID;
+              if (!isGlobal && ev.workspaceId !== principal.workspaceId) return;
+              if (isGlobal && (!ev.targetUserIds || !ev.targetUserIds.includes(principal.id))) return;
+              if (ev.targetUserIds && !ev.targetUserIds.includes(principal.id)) return;
+              finish();
+            });
+            abortSignal?.addEventListener('abort', finish, { once: true });
+            // Double-check race window between initial query and listener registration
+            if (kernel.getRealtimeCursor().latestSeq > result.latestSeq) {
+              finish();
+            }
+          });
+          if (!abortSignal?.aborted) {
+            result = await kernel.getRealtimeEventsSince({
+              workspaceId: principal.workspaceId,
+              userId: principal.id,
+              afterEventSeq,
+              limit,
+            });
+          }
+        }
+      }
+
+      return c.json({
+        ok: true,
+        events: instanceMismatch ? [] : result.events,
+        latestEventSeq: result.latestSeq,
+        earliestEventSeq: result.earliestSeq,
+        nextEventSeq: instanceMismatch ? result.latestSeq : result.nextEventSeq,
+        gap: instanceMismatch || result.gap,
+        reason: instanceMismatch ? 'instance_changed' : result.gap ? 'cursor_gap' : undefined,
+        hasMore: instanceMismatch ? false : result.hasMore,
+        instanceId: result.instanceId,
+        serverTime: Date.now(),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Mobile Push Gateway & Device Registry (Stage 2) ====================
+
+  const VALID_PUSH_PLATFORMS = new Set<PushPlatform>(['android', 'ios', 'web', 'desktop']);
+  const VALID_PUSH_PROVIDERS = new Set<PushProvider>([
+    'fcm',
+    'apns',
+    'apns_voip',
+    'unifiedpush',
+    'webhook',
+    'native_fgs',
+  ]);
+
+  const assertPushAdmin = (principal: Principal) => {
+    const allowed =
+      principal.permissions.includes('*') ||
+      principal.permissions.includes('core.plugins.manage') ||
+      principal.permissions.includes('org.roles.manage');
+    if (!allowed) {
+      const err = new Error('需要管理员权限以配置推送网关');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+  };
+
+  app.get('/api/push/devices', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const devices = await kernel.pushGateway.listUserDevices(principal.workspaceId, principal.id);
+      return c.json({ ok: true, devices });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/push/devices/register', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        platform?: string;
+        provider?: string;
+        pushToken?: string;
+        deviceName?: string;
+        appVersion?: string;
+      };
+      const platform = String(body.platform ?? 'android').toLowerCase() as PushPlatform;
+      const provider = String(body.provider ?? 'native_fgs').toLowerCase() as PushProvider;
+      if (!VALID_PUSH_PLATFORMS.has(platform)) {
+        return c.json({ error: `Unsupported push platform: ${platform}` }, 400);
+      }
+      if (!VALID_PUSH_PROVIDERS.has(provider)) {
+        return c.json({ error: `Unsupported push provider: ${provider}` }, 400);
+      }
+      const device = await kernel.pushGateway.registerDevice({
+        workspaceId: principal.workspaceId,
+        userId: principal.id,
+        platform,
+        provider,
+        pushToken: String(body.pushToken ?? ''),
+        deviceName: body.deviceName,
+        appVersion: body.appVersion,
+      });
+      return c.json({ ok: true, device }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/push/devices/unregister', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        deviceId?: string;
+        pushToken?: string;
+      };
+      const removed = await kernel.pushGateway.unregisterDevice({
+        workspaceId: principal.workspaceId,
+        userId: principal.id,
+        deviceId: body.deviceId,
+        pushToken: body.pushToken,
+      });
+      return c.json({ ok: true, removed });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/push/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      assertPushAdmin(principal);
+      return c.json({ ok: true, config: kernel.pushGateway.getPublicConfig() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/push/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      assertPushAdmin(principal);
+      const body = (await c.req.json()) as PushGatewayConfigPatch;
+      const config = await kernel.pushGateway.updateConfig(body);
+      return c.json({ ok: true, config });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/push/test', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        userId?: string;
+        title?: string;
+        body?: string;
+      };
+      let targetUserId = principal.id;
+      if (body.userId && body.userId !== principal.id) {
+        assertPushAdmin(principal);
+        targetUserId = body.userId;
+      }
+      const res = await kernel.pushGateway.sendTestPush({
+        workspaceId: principal.workspaceId,
+        userId: targetUserId,
+        title: body.title,
+        body: body.body,
+      });
+      return c.json({ ok: true, ...res });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== OpenClaw Channel Bot API (cap:openclaw/v1) ====================
+
+  const extractOpenClawToken = (c: {
+    req: { header: (k: string) => string | undefined; query: (k: string) => string | undefined };
+  }): string | null => {
+    const authHeader = c.req.header('authorization');
+    if (authHeader?.toLowerCase().startsWith('bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    return c.req.header('x-openclaw-token')?.trim() || c.req.query('token')?.trim() || null;
+  };
+
+  app.get('/api/openclaw/v1/bot/me', async (c) => {
+    const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+    if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
+    const token = extractOpenClawToken(c);
+    const bot = token ? await cap.authenticateBotToken(token) : null;
+    if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+    const channels = await cap.listBotChannels(bot.id);
+    return c.json({ ok: true, bot, channels });
+  });
+
+  app.get('/api/openclaw/v1/channels', async (c) => {
+    const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+    if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
+    const token = extractOpenClawToken(c);
+    const bot = token ? await cap.authenticateBotToken(token) : null;
+    if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+    const channels = await cap.listBotChannels(bot.id);
+    return c.json({ ok: true, channels });
+  });
+
+  app.post('/api/openclaw/v1/channels/direct', async (c) => {
+    try {
+      const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
+      const token = extractOpenClawToken(c);
+      const bot = token ? await cap.authenticateBotToken(token) : null;
+      if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+      const body = (await c.req.json()) as { targetUserId?: string; username?: string };
+      const target = String(body.targetUserId ?? body.username ?? '').trim();
+      if (!target) return c.json({ error: 'targetUserId or username is required' }, 400);
+      const channel = await cap.openDirectWithUser(bot.id, target);
+      return c.json({ ok: true, channel });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post('/api/openclaw/v1/status', async (c) => {
+    try {
+      const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
+      const token = extractOpenClawToken(c);
+      const bot = token ? await cap.authenticateBotToken(token) : null;
+      if (!bot) return c.json({ error: 'Invalid OpenClaw bot token' }, 401);
+      const body = (await c.req.json()) as {
+        channelId: string;
+        status: 'thinking' | 'processing' | 'done' | 'idle' | 'error';
+        detail?: string;
+      };
+      await cap.reportBotStatus?.(bot.id, body);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/openclaw/v1/messages', async (c) => {
+    try {
+      const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
+      const token = extractOpenClawToken(c);
+      const bot = token ? await cap.authenticateBotToken(token) : null;
+      if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+      const body = (await c.req.json()) as {
+        channelId: string;
+        text?: string;
+        card?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['card'];
+        replyToId?: string;
+      };
+      const sent = await cap.sendBotMessage(bot.id, {
+        channelId: body.channelId,
+        text: body.text,
+        card: body.card,
+        replyToId: body.replyToId,
+      });
+      return c.json(sent, 201);
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      const code =
+        typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+          ? e.statusCode
+          : 400;
+      return c.json({ error: e.message || String(err) }, code as 400);
+    }
+  });
+
+  // ==================== Public Shared Document Read-Only Endpoint ====================
+
+  app.get('/api/docs/public/:token', async (c) => {
+    try {
+      const cap = kernel.getCapability<{
+        getPublicSharedDoc?: (token: string) => Promise<Record<string, unknown> | null>;
+      }>('cap:docs/v1');
+      if (!cap?.getPublicSharedDoc) {
+        return c.json({ error: '知识库插件未启用' }, 503);
+      }
+      const token = c.req.param('token');
+      const doc = await cap.getPublicSharedDoc(token);
+      if (!doc) {
+        return c.json({ error: '公开分享链接无效、已重置或已关闭' }, 404);
+      }
+      return c.json({ doc });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Inbound Group Bot Webhook Gateway ====================
+
+  app.post('/api/webhooks/in/:token', async (c) => {
+    try {
+      const cap = kernel.getCapability<IntegrationsCapabilityV1>('cap:integrations/v1');
+      if (!cap) {
+        return c.json({ error: 'official.integrations 插件未启用' }, 503);
+      }
+      const rawBody = await c.req.text();
+      if (Buffer.byteLength(rawBody, 'utf8') > 512 * 1024) {
+        return c.json({ error: 'Webhook payload exceeds 512KB limit' }, 413);
+      }
+      let parsedBody: Record<string, unknown> = {};
+      if (rawBody.trim()) {
+        try {
+          parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+        } catch {
+          return c.json({ error: 'Webhook body must be valid JSON' }, 400);
+        }
+      }
+      const result = await cap.handleInboundWebhook({
+        token: c.req.param('token'),
+        rawBody,
+        body: parsedBody,
+        signatureHeader: c.req.header('x-nebulaloom-signature-256'),
+        timestampHeader: c.req.header('x-nebulaloom-timestamp'),
+      });
+      return c.json(result);
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      const code =
+        typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+          ? e.statusCode
+          : 400;
+      return c.json({ error: e.message || String(err) }, code as 400);
+    }
+  });
+
+  // ==================== Global ACL Search (Cmd+K) ====================
+
+  app.get('/api/search', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const q = c.req.query('q') ?? '';
+      const limit = Number(c.req.query('limit') ?? 20);
+      const results = await kernel.search.search(q, principal, limit);
+      return c.json({ query: q, results });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Unified Signed Object Storage (cap:storage/v1) ====================
+
+  app.get('/api/storage/files', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const files = await kernel.storage.listObjects(principal.workspaceId);
+      return c.json({ files });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/storage/upload', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        filename: string;
+        mimeType?: string;
+        dataBase64: string;
+      };
+      if (!body.filename || !body.dataBase64) {
+        return c.json({ error: 'filename 与 dataBase64 不能为空' }, 400);
+      }
+      const data = Buffer.from(body.dataBase64, 'base64');
+      const meta = await kernel.storage.putObject({
+        filename: body.filename,
+        mimeType: body.mimeType,
+        data,
+        principal,
+      });
+      await kernel.audit.record({
+        workspaceId: principal.workspaceId,
+        actorId: principal.id,
+        actorType: principal.type,
+        action: 'storage.upload',
+        resource: meta.id,
+        decision: 'allow',
+        metadata: { filename: meta.filename, sizeBytes: meta.sizeBytes },
+      });
+      return c.json({ file: meta }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/storage/files/:id', async (c) => {
+    const id = c.req.param('id');
+    const sig = c.req.query('sig') ?? '';
+    const meta = await kernel.storage.getObjectMeta(id);
+
+    if (sig) {
+      if (!kernel.storage.verifyDownloadToken(id, sig)) {
+        return c.json({ error: 'Invalid or expired HMAC download signature' }, 403);
+      }
+    } else {
+      // Allow authenticated workspace sessions (Cookie, Authorization Bearer, or ?token= for native WebView <img>/<video>)
+      const token = extractToken(c) ?? c.req.query('token')?.trim() ?? null;
+      const principal = token ? await kernel.resolvePrincipal(token) : null;
+      if (!principal || !meta || principal.workspaceId !== meta.workspaceId) {
+        return c.json({ error: 'Invalid or expired HMAC download signature' }, 403);
+      }
+    }
+
+    if (!meta) return c.json({ error: 'File not found' }, 404);
+    const asciiFallback = meta.filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '') || 'file';
+    const total = meta.sizeBytes;
+    const baseHeaders: Record<string, string> = {
+      'Content-Type': meta.mimeType,
+      'Content-Disposition': `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(meta.filename)}`,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
+    };
+
+    const rangeHeader = c.req.header('range');
+    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+      const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+      const start = startStr ? Math.max(0, Number(startStr)) : 0;
+      const end = endStr ? Math.min(total - 1, Number(endStr)) : total - 1;
+      if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < total) {
+        const rangeObj = await kernel.storage.getObjectRange(id, start, end);
+        if (!rangeObj) return c.json({ error: 'File not found' }, 404);
+        return new Response(new Uint8Array(rangeObj.chunk), {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Content-Length': String(rangeObj.chunk.byteLength),
+          },
+        });
+      }
+    }
+
+    const obj = await kernel.storage.getObject(id);
+    if (!obj) return c.json({ error: 'File not found' }, 404);
+    return new Response(new Uint8Array(obj.data), {
+      headers: {
+        ...baseHeaders,
+        'Content-Length': String(obj.data.byteLength),
+      },
+    });
+  });
+
+  app.get('/api/bootstrap', async (c) => {
+    try {
+      const token = extractToken(c);
+      const preferredWs = extractPreferredWorkspaceId(c);
+      const principal = await kernel.resolvePrincipal(token, preferredWs);
+      const bootstrap = await kernel.getUiBootstrap(principal);
+      const installedIds = new Set(bootstrap.plugins.map((p) => p.manifest.id));
+      return c.json({
+        ...bootstrap,
+        capabilities: kernel.listCapabilities(),
+        models: modelGateway.listModels(),
+        pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
+        tools: principal
+          ? agentHarness.discoverAllowedTools(principal).map((t) => ({
+              fullName: t.fullName,
+              pluginId: t.pluginId,
+              ...t.declaration,
+            }))
+          : [],
+        hubCatalog: DEMO_HUB_CATALOG.map((item) => ({
+          ...item,
+          installedLocally: installedIds.has(item.id),
+        })),
+        devLicenseHelperAvailable: Boolean(kernel.devHubPrivateKeyPem),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Multi-Workspace Management APIs ====================
+
+  app.get('/api/workspaces', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const idp = kernel.getIdentityProvider();
+      const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [];
+      const policy = idp.getWorkspaceCreationPolicy
+        ? await idp.getWorkspaceCreationPolicy()
+        : { allowMemberCreateWorkspace: false };
+      const isAdminActor =
+        principal.roles.includes('admin') ||
+        principal.roles.includes('owner') ||
+        principal.permissions.includes('*') ||
+        principal.permissions.includes('core.plugins.manage');
+      return c.json({
+        ok: true,
+        workspaces,
+        activeWorkspaceId: principal.workspaceId,
+        canCreateWorkspace:
+          idp.mode === 'multi-user' && (isAdminActor || policy.allowMemberCreateWorkspace),
+        allowMemberCreateWorkspace: policy.allowMemberCreateWorkspace,
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const token = extractToken(c);
+      const idp = kernel.getIdentityProvider();
+      if (!idp.createWorkspace) {
+        return c.json({ error: '当前认证模式暂不支持多团队创建，请先启用组织账号插件' }, 400);
+      }
+      const body = (await c.req.json()) as { name?: string; slug?: string; description?: string };
+      const res = await idp.createWorkspace(
+        principal,
+        {
+          name: String(body.name ?? ''),
+          slug: body.slug ? String(body.slug) : undefined,
+          description: body.description ? String(body.description) : undefined,
+        },
+        token
+      );
+      const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [res.workspace];
+      return c.json({ ok: true, workspace: res.workspace, principal: res.principal, workspaces }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/switch', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const token = extractToken(c);
+      const workspaceId = c.req.param('workspaceId');
+      const idp = kernel.getIdentityProvider();
+      if (!idp.switchSessionWorkspace || !token) {
+        return c.json({ error: '当前会话不支持切换团队空间' }, 400);
+      }
+      const nextPrincipal = await idp.switchSessionWorkspace(token, workspaceId);
+      const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [];
+      return c.json({ ok: true, principal: nextPrincipal, workspaces });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/join', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const token = extractToken(c);
+      const idp = kernel.getIdentityProvider();
+      if (!idp.joinWorkspaceByInviteCode) {
+        return c.json({ error: '当前认证模式暂不支持邀请码加入团队' }, 400);
+      }
+      const body = (await c.req.json()) as { inviteCode?: string };
+      const res = await idp.joinWorkspaceByInviteCode(principal, String(body.inviteCode ?? ''), token);
+      const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [res.workspace];
+      return c.json({ ok: true, workspace: res.workspace, principal: res.principal, workspaces });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/invite-code', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const workspaceId = c.req.param('workspaceId');
+      const idp = kernel.getIdentityProvider();
+      if (!idp.regenerateWorkspaceInviteCode) {
+        return c.json({ error: '当前认证模式暂不支持重置邀请码' }, 400);
+      }
+      const res = await idp.regenerateWorkspaceInviteCode(principal, workspaceId);
+      return c.json({ ok: true, ...res });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/workspaces/policy', async (c) => {
+    try {
+      await requirePrincipal(c);
+      const idp = kernel.getIdentityProvider();
+      const policy = idp.getWorkspaceCreationPolicy
+        ? await idp.getWorkspaceCreationPolicy()
+        : { allowMemberCreateWorkspace: false };
+      return c.json({ ok: true, policy });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/workspaces/policy', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const idp = kernel.getIdentityProvider();
+      if (!idp.setWorkspaceCreationPolicy) {
+        return c.json({ error: '当前认证模式暂不支持修改团队策略' }, 400);
+      }
+      const body = (await c.req.json()) as { allowMemberCreateWorkspace?: boolean };
+      const policy = await idp.setWorkspaceCreationPolicy(principal, {
+        allowMemberCreateWorkspace: Boolean(body.allowMemberCreateWorkspace),
+      });
+      return c.json({ ok: true, policy });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Auth Routes (delegated to official.auth-org) ====================
+
+  app.post('/api/auth/setup-admin', async (c) => {
+    try {
+      const body = (await c.req.json()) as Record<string, unknown>;
+      const session = await kernel.invokeAction<{ token: string; principal: Principal; expiresAt: string }>(
+        'official.auth-org',
+        'setup_admin',
+        body,
+        bootPrincipal
+      );
+      setCookie(c, SESSION_COOKIE, session.token, {
+        httpOnly: true,
+        sameSite: 'Strict',
+        path: '/',
+        maxAge: 7 * 24 * 3600,
+      });
+      return c.json({ session });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    try {
+      const body = (await c.req.json()) as Record<string, unknown>;
+      const session = await kernel.invokeAction<{ token: string; principal: Principal; expiresAt: string }>(
+        'official.auth-org',
+        'login',
+        body,
+        bootPrincipal
+      );
+      setCookie(c, SESSION_COOKIE, session.token, {
+        httpOnly: true,
+        sameSite: 'Strict',
+        path: '/',
+        maxAge: 7 * 24 * 3600,
+      });
+      return c.json({ session });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/auth/logout', async (c) => {
+    const token = extractToken(c);
+    const idp = kernel.getIdentityProvider();
+    if (token && idp.revokeSession) {
+      await idp.revokeSession(token);
+    }
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  // ==================== Plugin Lifecycle & Licensing ====================
+
+  app.get('/api/plugins', async (c) => {
+    try {
+      await requirePrincipal(c);
+      return c.json({ plugins: kernel.listPlugins() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/import-bundle', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const body = (await c.req.json()) as {
+        sourceCode?: string;
+        filename?: string;
+        autoEnable?: boolean;
+        licenseToken?: string;
+      };
+      const sourceCode = typeof body.sourceCode === 'string' ? body.sourceCode : '';
+      if (!sourceCode.trim()) {
+        return c.json({ error: '插件源码内容不能为空' }, 400);
+      }
+      if (Buffer.byteLength(sourceCode, 'utf8') > 512 * 1024) {
+        return c.json({ error: '本地插件单文件大小不得超过 512 KB' }, 413);
+      }
+      // Stage 1: Static source pattern scan BEFORE touching VM sandbox
+      const preManifest = PluginManifestSchema.parse({
+        id: 'precheck.bundle',
+        name: 'Precheck',
+        version: '0.0.0',
+        description: 'Pre-execution static scan',
+        author: 'local',
+        category: 'custom',
+        runtime: 'sandbox-worker',
+      });
+      const preScan = scanPluginSource(preManifest, sourceCode);
+      if (!preScan.passed) {
+        return c.json(
+          {
+            error: `静态安全扫描未通过（评分 ${preScan.score}/100），已阻断本地安装`,
+            scanReport: preScan,
+          },
+          400
+        );
+      }
+
+      // Stage 2: Load manifest in sandbox and perform full manifest + source scan
+      const previewPlugin = loadSandboxedPluginModule(
+        sourceCode,
+        body.filename || 'local-plugin.js'
+      );
+      const parsedManifest = PluginManifestSchema.parse(previewPlugin.manifest);
+      const scanReport = scanPluginSource(parsedManifest, sourceCode);
+      if (!scanReport.passed) {
+        return c.json(
+          {
+            error: `静态安全扫描未通过（评分 ${scanReport.score}/100），已阻断本地安装`,
+            scanReport,
+          },
+          400
+        );
+      }
+      const installed = await kernel.installSandboxedPluginSource(sourceCode, principal, {
+        origin: 'local',
+        autoEnable: body.autoEnable ?? true,
+        licenseToken: body.licenseToken,
+      });
+      return c.json(
+        {
+          plugin: installed.record,
+          permissionDiff: installed.permissionDiff,
+          scanReport,
+          filename: body.filename,
+        },
+        201
+      );
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/enable', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        grantedPermissions?: string[];
+        grantedHosts?: string[];
+        licenseToken?: string;
+      };
+      const record = await kernel.enablePlugin(c.req.param('id'), principal, body);
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/disable', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+      const record = await kernel.disablePlugin(c.req.param('id'), principal, body.reason);
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/quarantine', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+      const record = await kernel.quarantinePlugin(
+        c.req.param('id'),
+        principal,
+        body.reason || '管理员触发安全熔断'
+      );
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/unquarantine', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const record = await kernel.unquarantinePlugin(c.req.param('id'), principal);
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/license', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as { licenseToken: string };
+      const record = await kernel.updatePluginLicense(c.req.param('id'), body.licenseToken, principal);
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/plugins/:id/dev-issue-license', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      if (!kernel.devHubPrivateKeyPem) {
+        return c.json({ error: 'Dev Hub license issuer is disabled in production mode' }, 403);
+      }
+      const pluginId = c.req.param('id');
+      const body = (await c.req.json().catch(() => ({}))) as { orgId?: string; maxSeats?: number; days?: number };
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + (body.days ?? 365) * 24 * 3600 * 1000).toISOString();
+      const token = issueOfflineLicense(
+        {
+          licenseId: `lic_${Date.now().toString(36)}`,
+          pluginId,
+          orgId: body.orgId ?? 'org_self_hosted_demo',
+          instanceFingerprint: kernel.instanceFingerprint,
+          plan: 'enterprise-offline',
+          maxSeats: body.maxSeats ?? 200,
+          features: ['hd-video', 'screen-share', 'sidecar-sfu'],
+          issuedAt: now.toISOString(),
+          expiresAt,
+        },
+        kernel.devHubPrivateKeyPem
+      );
+      const record = await kernel.updatePluginLicense(pluginId, token, principal);
+      return c.json({ licenseToken: token, plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/plugins/:id/export', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const exported = await kernel.exportPluginData(c.req.param('id'), principal);
+      return c.json(exported);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  /** Unified Plugin RPC & A2UI Interactive Card Callback endpoint */
+  app.post('/api/plugins/:id/actions/:action', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await kernel.invokeAction(
+        c.req.param('id'),
+        c.req.param('action'),
+        payload,
+        principal
+      );
+      return c.json({ ok: true, result });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Security & Audit ====================
+
+  app.get('/api/security/audit', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.audit.read' });
+      const limit = Number(c.req.query('limit') ?? 80);
+      return c.json({
+        entries: kernel.audit.list(limit),
+        chainVerification: kernel.audit.verifyChain(),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/security/egress-test', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const body = (await c.req.json()) as {
+        url: string;
+        allowedHosts?: string[];
+        allowPrivateNetwork?: boolean;
+      };
+      const result = kernel.egress.checkUrl(body.url, {
+        allowedHosts: body.allowedHosts ?? ['api.deepseek.com'],
+        allowPrivateNetwork: Boolean(body.allowPrivateNetwork),
+      });
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== AI Harness & Model Gateway ====================
+
+  app.get('/api/harness/models', async (c) => {
+    try {
+      await requirePrincipal(c);
+      return c.json({ models: modelGateway.listModels() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/models', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as Parameters<ModelGateway['upsertModel']>[0];
+      const saved = await modelGateway.upsertModel(body, principal);
+      return c.json({ model: saved, models: modelGateway.listModels() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/models/discover', async (c) => {
+    try {
+      await requirePrincipal(c);
+      const body = (await c.req.json()) as Parameters<ModelGateway['discoverRemoteModels']>[0];
+      const result = await modelGateway.discoverRemoteModels(body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/models/:id/test', async (c) => {
+    try {
+      await requirePrincipal(c);
+      const result = await modelGateway.testModel(c.req.param('id'));
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.delete('/api/harness/models/:id', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      await modelGateway.deleteModel(c.req.param('id'), principal);
+      return c.json({ ok: true, models: modelGateway.listModels() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/harness/sessions', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      return c.json({ sessions: agentHarness.listSessions(principal) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/chat', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        message: string;
+        sessionId?: string;
+        modelId?: string;
+        containsSensitiveData?: boolean;
+      };
+      const turn = await agentHarness.runTurn({
+        principal,
+        message: body.message,
+        sessionId: body.sessionId,
+        modelId: body.modelId,
+        containsSensitiveData: body.containsSensitiveData,
+      });
+      return c.json(turn);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/chat/stream', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        message: string;
+        sessionId?: string;
+        modelId?: string;
+        containsSensitiveData?: boolean;
+      };
+      if (!body.message || !String(body.message).trim()) {
+        return c.json({ error: 'message 不能为空' }, 400);
+      }
+
+      const encoder = new TextEncoder();
+      const abortSignal = c.req.raw.signal;
+
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let closed = false;
+          const sendRaw = (chunk: string) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              closed = true;
+            }
+          };
+          const sendEvent = (ev: unknown) => {
+            sendRaw(`data: ${JSON.stringify(ev)}\n\n`);
+          };
+
+          // Flush SSE headers immediately through reverse proxies (nginx / Caddy)
+          sendRaw(': nebulaloom-sse-ready\n\n');
+
+          try {
+            await agentHarness.runTurnStream({
+              principal,
+              message: String(body.message),
+              sessionId: body.sessionId,
+              modelId: body.modelId,
+              containsSensitiveData: body.containsSensitiveData,
+              signal: abortSignal,
+              onEvent: (ev) => sendEvent(ev),
+            });
+          } catch (err) {
+            if (!abortSignal.aborted) {
+              const msg = err instanceof Error ? err.message : String(err);
+              sendEvent({ type: 'error', error: msg });
+            }
+          } finally {
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // ignore already closed stream
+              }
+            }
+          }
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/harness/approvals', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      return c.json({ approvals: agentHarness.listPendingApprovals(principal) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/harness/approvals/:ticketId/resolve', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as { decision: 'approve' | 'reject' };
+      const outcome = await agentHarness.resolveApprovalTicket(
+        c.req.param('ticketId'),
+        body.decision,
+        principal
+      );
+      return c.json(outcome);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Plugin Studio ====================
+
+  app.get('/api/studio/drafts', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      return c.json({ drafts: pluginStudio.listDrafts() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/generate', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        prompt: string;
+        name?: string;
+        pluginId?: string;
+        attachToImSlot?: boolean;
+        modelId?: string;
+      };
+      const draft = await pluginStudio.generateDraft({ ...body, principal });
+      return c.json({ draft });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/generate/stream', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      const body = (await c.req.json()) as {
+        prompt: string;
+        name?: string;
+        pluginId?: string;
+        attachToImSlot?: boolean;
+        modelId?: string;
+      };
+      if (!body.prompt || !String(body.prompt).trim()) {
+        return c.json({ error: 'prompt is required' }, 400);
+      }
+
+      const encoder = new TextEncoder();
+      const abortSignal = c.req.raw.signal;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let closed = false;
+          const sendRaw = (chunk: string) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              closed = true;
+            }
+          };
+          const sendEvent = (ev: unknown) => {
+            sendRaw(`data: ${JSON.stringify(ev)}\n\n`);
+          };
+          sendRaw(': nebulaloom-studio-sse-ready\n\n');
+
+          try {
+            await pluginStudio.generateDraftStream({
+              ...body,
+              prompt: String(body.prompt).trim(),
+              principal,
+              signal: abortSignal,
+              onEvent: (ev) => sendEvent(ev),
+            });
+          } catch (err) {
+            if (!abortSignal.aborted) {
+              sendEvent({ type: 'error', error: err instanceof Error ? err.message : String(err) });
+            }
+          } finally {
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // already closed
+              }
+            }
+          }
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/refine/stream', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      const draftId = c.req.param('draftId');
+      const body = (await c.req.json()) as {
+        instruction: string;
+        sourceCode?: string;
+        modelId?: string;
+      };
+      if (!body.instruction || !String(body.instruction).trim()) {
+        return c.json({ error: 'instruction is required' }, 400);
+      }
+
+      const encoder = new TextEncoder();
+      const abortSignal = c.req.raw.signal;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let closed = false;
+          const sendRaw = (chunk: string) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              closed = true;
+            }
+          };
+          const sendEvent = (ev: unknown) => {
+            sendRaw(`data: ${JSON.stringify(ev)}\n\n`);
+          };
+          sendRaw(': nebulaloom-studio-sse-ready\n\n');
+
+          try {
+            await pluginStudio.refineDraftStream({
+              draftId,
+              instruction: String(body.instruction).trim(),
+              currentSourceCode: body.sourceCode,
+              modelId: body.modelId,
+              principal,
+              signal: abortSignal,
+              onEvent: (ev) => sendEvent(ev),
+            });
+          } catch (err) {
+            if (!abortSignal.aborted) {
+              sendEvent({ type: 'error', error: err instanceof Error ? err.message : String(err) });
+            }
+          } finally {
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // already closed
+              }
+            }
+          }
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/validate', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      const body = (await c.req.json().catch(() => ({}))) as { sourceCode?: string };
+      const draft = await pluginStudio.validateDraftAsync(c.req.param('draftId'), body.sourceCode);
+      return c.json({ draft });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/revert', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.ai.studio' });
+      const body = (await c.req.json()) as { version: number };
+      const draft = await pluginStudio.revertDraftRevision(
+        c.req.param('draftId'),
+        Number(body.version)
+      );
+      return c.json({ draft });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/publish', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const outcome = await pluginStudio.publishDraft(c.req.param('draftId'), principal, {
+        autoEnable: true,
+      });
+      return c.json(outcome);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/publish-hub', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const draft = await pluginStudio.validateDraftAsync(c.req.param('draftId'));
+      if (!draft.sandboxCompileOk || !draft.scanReport?.passed) {
+        return c.json({ error: '插件未通过沙箱编译、Dry-Run 或静态安全扫描，禁止推送到 Hub' }, 400);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        visibility?: 'public-free' | 'commercial' | 'private';
+        priceCents?: number;
+        orgId?: string;
+        releaseNotes?: string;
+      };
+      const result = await hubClient.publishSourceToHub(
+        {
+          sourceCode: draft.sourceCode,
+          visibility: body.visibility ?? 'public-free',
+          priceCents: body.priceCents,
+          orgId: body.orgId,
+          releaseNotes: body.releaseNotes ?? `Published from NebulaLoom Plugin Studio`,
+        },
+        principal
+      );
+      return c.json(result, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Central Hub Federation Routes ====================
+
+  app.get('/api/hub/config', async (c) => {
+    try {
+      await requirePrincipal(c);
+      return c.json({ config: hubClient.getConfig() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/hub/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        hubUrl: string;
+        apiToken?: string;
+        orgAccessToken?: string;
+      };
+      const config = await hubClient.configureAndSync(body, principal);
+      return c.json({ config });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/hub/catalog', async (c) => {
+    try {
+      await requirePrincipal(c);
+      const q = c.req.query('q');
+      const catalog = await hubClient.fetchCatalog(q);
+      return c.json(catalog);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/hub/install', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        pluginId: string;
+        version?: string;
+        licenseToken?: string;
+        autoEnable?: boolean;
+      };
+      const installed = await hubClient.installPluginFromHub(body.pluginId, principal, {
+        version: body.version,
+        licenseToken: body.licenseToken,
+        autoEnable: body.autoEnable ?? true,
+      });
+      return c.json(installed, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Static Web Client Shell ====================
+
+  const webDistDir = options.webDistDir ? resolve(options.webDistDir) : null;
+  if (webDistDir && existsSync(join(webDistDir, 'index.html'))) {
+    app.get('*', (c) => {
+      const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
+      const safePath = resolve(webDistDir, `.${reqPath}`);
+      if (safePath.startsWith(webDistDir) && existsSync(safePath)) {
+        const ext = extname(safePath);
+        const content = readFileSync(safePath);
+        return new Response(content, {
+          headers: { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' },
+        });
+      }
+      const indexHtml = readFileSync(join(webDistDir, 'index.html'));
+      return new Response(indexHtml, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    });
+  }
+
+  // ==================== Listen + WebSocket Multiplexer ====================
+
+  const listen: ServerBundle['listen'] = async ({
+    host,
+    port,
+    bootstrapToken,
+    allowUnsafePublicNoAuth,
+  }) => {
+    // Layer 1 Secure-by-Default Guard!
+    kernel.assertSafeToBind(host, { bootstrapToken, allowUnsafePublicNoAuth });
+
+    const server = serve({
+      fetch: app.fetch,
+      hostname: host,
+      port,
+    });
+
+    const wss = new WebSocketServer({ noServer: true });
+    interface WsClientMeta {
+      userId: string;
+      workspaceId: string;
+      isAlive: boolean;
+      lastActivityAt: number;
+    }
+    const clients = new Map<WebSocket, WsClientMeta>();
+    const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+    const safeWsSend = (ws: WebSocket, payload: string): boolean => {
+      if (ws.readyState !== 1) return false;
+      if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        clients.delete(ws);
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+      try {
+        ws.send(payload);
+        return true;
+      } catch {
+        clients.delete(ws);
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+    };
+
+    const sendResumeReply = async (
+      ws: WebSocket,
+      meta: WsClientMeta,
+      afterEventSeq: number,
+      clientInstanceId?: string,
+      limit = 200
+    ): Promise<void> => {
+      try {
+        const res = await kernel.getRealtimeEventsSince({
+          workspaceId: meta.workspaceId,
+          userId: meta.userId,
+          afterEventSeq,
+          limit,
+        });
+        if (ws.readyState !== 1) return;
+        if (clientInstanceId && clientInstanceId !== res.instanceId) {
+          safeWsSend(
+            ws,
+            JSON.stringify({
+              topic: 'ws.resync_required',
+              reason: 'instance_changed',
+              latestEventSeq: res.latestSeq,
+              earliestEventSeq: res.earliestSeq,
+              instanceId: res.instanceId,
+              serverTime: Date.now(),
+            })
+          );
+          return;
+        }
+        if (res.gap) {
+          safeWsSend(
+            ws,
+            JSON.stringify({
+              topic: 'ws.resync_required',
+              reason: 'cursor_gap',
+              latestEventSeq: res.latestSeq,
+              earliestEventSeq: res.earliestSeq,
+              instanceId: res.instanceId,
+              serverTime: Date.now(),
+            })
+          );
+          return;
+        }
+        safeWsSend(
+          ws,
+          JSON.stringify({
+            topic: 'ws.replay',
+            events: res.events,
+            latestEventSeq: res.latestSeq,
+            earliestEventSeq: res.earliestSeq,
+            nextEventSeq: res.nextEventSeq,
+            hasMore: res.hasMore,
+            instanceId: res.instanceId,
+            serverTime: Date.now(),
+          })
+        );
+      } catch {
+        safeWsSend(
+          ws,
+          JSON.stringify({
+            topic: 'ws.resync_required',
+            reason: 'replay_error',
+            latestEventSeq: kernel.getRealtimeCursor().latestSeq,
+            instanceId: kernel.instanceFingerprint,
+            serverTime: Date.now(),
+          })
+        );
+      }
+    };
+
+    // Server-side RFC 6455 liveness sweep: detects and terminates zombie mobile/NAT sockets
+    const wsHeartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [ws, meta] of clients.entries()) {
+        if (ws.readyState !== 1) {
+          clients.delete(ws);
+          continue;
+        }
+        if (!meta.isAlive && now - meta.lastActivityAt > 25_000) {
+          clients.delete(ws);
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+        meta.isAlive = false;
+        try {
+          ws.ping();
+        } catch {
+          clients.delete(ws);
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }, 20_000);
+    wsHeartbeatTimer.unref?.();
+
+    server.on('upgrade', async (req, socket, head) => {
+      try {
+        const urlObj = new URL(req.url ?? '/', `http://${host}:${port}`);
+
+        // OpenClaw Channel Bidirectional WebSocket Stream (/ws/openclaw or /api/openclaw/v1/stream)
+        if (urlObj.pathname === '/ws/openclaw' || urlObj.pathname === '/api/openclaw/v1/stream') {
+          const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+          if (!cap) {
+            socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          const authHeader =
+            typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+          const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+            ? authHeader.slice(7).trim()
+            : null;
+          const queryToken = urlObj.searchParams.get('token')?.trim() || null;
+          const botToken = queryToken ?? bearerToken;
+          const bot = botToken ? await cap.authenticateBotToken(botToken) : null;
+          if (!bot) {
+            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            const detach = cap.attachChannelStream(bot.id, (frame) => {
+              if (ws.readyState === 1) {
+                ws.send(JSON.stringify(frame));
+              }
+            });
+            ws.send(
+              JSON.stringify({
+                type: 'hello',
+                bot,
+                serverVersion,
+                ts: Date.now(),
+              })
+            );
+            ws.on('message', async (raw) => {
+              try {
+                const msg = JSON.parse(String(raw)) as {
+                  type?: string;
+                  requestId?: string;
+                  channelId?: string;
+                  status?: 'thinking' | 'processing' | 'done' | 'idle' | 'error';
+                  detail?: string;
+                  text?: string;
+                  replyToId?: string;
+                  card?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['card'];
+                };
+                if (msg.type === 'ping' && ws.readyState === 1) {
+                  ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+                } else if (msg.type === 'status' && msg.channelId && msg.status) {
+                  await cap.reportBotStatus?.(bot.id, {
+                    channelId: msg.channelId,
+                    status: msg.status,
+                    detail: msg.detail,
+                  });
+                } else if (msg.type === 'send' && msg.channelId) {
+                  try {
+                    const sent = await cap.sendBotMessage(bot.id, {
+                      channelId: msg.channelId,
+                      text: msg.text,
+                      card: msg.card,
+                      replyToId: msg.replyToId,
+                    });
+                    if (ws.readyState === 1) {
+                      ws.send(JSON.stringify({ type: 'send_result', requestId: msg.requestId, ...sent }));
+                    }
+                  } catch (sendErr) {
+                    if (ws.readyState === 1) {
+                      ws.send(
+                        JSON.stringify({
+                          type: 'send_result',
+                          requestId: msg.requestId,
+                          ok: false,
+                          error: sendErr instanceof Error ? sendErr.message : String(sendErr),
+                        })
+                      );
+                    }
+                  }
+                }
+              } catch {
+                // ignore malformed JSON frames
+              }
+            });
+            ws.on('close', () => detach());
+            ws.on('error', () => detach());
+          });
+          return;
+        }
+
+        if (urlObj.pathname !== '/ws') {
+          socket.destroy();
+          return;
+        }
+        const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : null;
+        const cookieHeader = req.headers.cookie ?? '';
+        const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
+        const queryToken = urlObj.searchParams.get('token')?.trim() || null;
+        const queryWs = urlObj.searchParams.get('workspaceId')?.trim() || null;
+        const token = queryToken ?? bearerToken ?? cookieMatch?.[1] ?? null;
+        const principal = await kernel.resolvePrincipal(token, queryWs);
+        if (!principal) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          const meta: WsClientMeta = {
+            userId: principal.id,
+            workspaceId: principal.workspaceId,
+            isAlive: true,
+            lastActivityAt: Date.now(),
+          };
+          clients.set(ws, meta);
+          const cursor = kernel.getRealtimeCursor();
+          safeWsSend(
+            ws,
+            JSON.stringify({
+              topic: 'ws.connected',
+              userId: principal.id,
+              workspaceId: principal.workspaceId,
+              latestEventSeq: cursor.latestSeq,
+              earliestEventSeq: cursor.earliestSeq,
+              instanceId: cursor.instanceId,
+              protocolVersion: 2,
+              serverTime: Date.now(),
+            })
+          );
+
+          // Optional immediate catch-up if client passes ?afterEventSeq= in WS query string
+          const queryAfterSeq = Number.parseInt(
+            urlObj.searchParams.get('afterEventSeq') ?? '0',
+            10
+          );
+          const queryInstanceId = urlObj.searchParams.get('instanceId')?.trim() || undefined;
+          if (Number.isFinite(queryAfterSeq) && queryAfterSeq > 0) {
+            void sendResumeReply(ws, meta, queryAfterSeq, queryInstanceId);
+          }
+
+          ws.on('pong', () => {
+            meta.isAlive = true;
+            meta.lastActivityAt = Date.now();
+          });
+
+          ws.on('message', (raw) => {
+            meta.isAlive = true;
+            meta.lastActivityAt = Date.now();
+            try {
+              const msg = JSON.parse(String(raw)) as {
+                type?: string;
+                id?: string | number;
+                afterEventSeq?: number;
+                instanceId?: string;
+                limit?: number;
+              };
+              if (msg.type === 'ping') {
+                safeWsSend(
+                  ws,
+                  JSON.stringify({
+                    topic: 'ws.pong',
+                    id: msg.id,
+                    ts: Date.now(),
+                    latestEventSeq: kernel.getRealtimeCursor().latestSeq,
+                  })
+                );
+              } else if (msg.type === 'resume') {
+                const afterSeq = Math.max(0, Math.floor(Number(msg.afterEventSeq) || 0));
+                const limit =
+                  typeof msg.limit === 'number' && Number.isFinite(msg.limit)
+                    ? Math.min(500, Math.max(1, Math.floor(msg.limit)))
+                    : 200;
+                const inst = typeof msg.instanceId === 'string' ? msg.instanceId.trim() : undefined;
+                void sendResumeReply(ws, meta, afterSeq, inst, limit);
+              }
+            } catch {
+              // ignore non-JSON client frames
+            }
+          });
+          ws.on('close', () => clients.delete(ws));
+          ws.on('error', () => clients.delete(ws));
+        });
+      } catch {
+        socket.destroy();
+      }
+    });
+
+    const unsubRealtime = kernel.onRealtimeEvent((event) => {
+      const payload = JSON.stringify(event);
+      const isGlobal = event.workspaceId === GLOBAL_WORKSPACE_ID;
+      for (const [ws, meta] of clients.entries()) {
+        if (ws.readyState !== 1) continue;
+        if (isGlobal) {
+          if (!event.targetUserIds || !event.targetUserIds.includes(meta.userId)) continue;
+        } else {
+          if (event.workspaceId && event.workspaceId !== meta.workspaceId) continue;
+          if (event.targetUserIds && !event.targetUserIds.includes(meta.userId)) continue;
+        }
+        safeWsSend(ws, payload);
+      }
+    });
+
+    const url = `http://${host}:${port}`;
+    return {
+      url,
+      close: async () => {
+        clearInterval(wsHeartbeatTimer);
+        unsubRealtime();
+        for (const ws of clients.keys()) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+        clients.clear();
+        wss.close();
+        await new Promise<void>((res) => server.close(() => res()));
+        await kernel.close();
+      },
+    };
+  };
+
+  return { app, kernel, modelGateway, agentHarness, pluginStudio, hubClient, listen };
+}

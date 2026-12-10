@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 144" width="680" height="144" fill="none">
+  <defs>
+    <linearGradient id="wd-bg" x1="10" y1="8" x2="122" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="52%" stop-color="#4338CA"/>
+      <stop offset="100%" stop-color="#6D28D9"/>
+    </linearGradient>
+    <linearGradient id="wd-a" x1="30" y1="30" x2="102" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="wd-b" x1="102" y1="30" x2="30" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <clipPath id="wd-tb">
+      <rect x="48" y="24" width="36" height="34"/>
+      <rect x="48" y="86" width="36" height="34"/>
+    </clipPath>
+    <clipPath id="wd-lr">
+      <rect x="24" y="48" width="34" height="36"/>
+      <rect x="86" y="48" width="34" height="36"/>
+    </clipPath>
+  </defs>
+  <g transform="translate(12 8)">
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#wd-bg)"/>
+    <rect x="1.5" y="1.5" width="125" height="125" rx="28.5" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3"/>
+    <g transform="translate(64 64) rotate(-45)">
+      <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#wd-b)" stroke-width="9"/>
+    </g>
+    <g transform="translate(64 64) rotate(45)">
+      <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#wd-a)" stroke-width="9"/>
+    </g>
+    <g clip-path="url(#wd-tb)">
+      <g transform="translate(64 64) rotate(45)">
+        <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="#251F66" stroke-width="13.5"/>
+        <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#wd-a)" stroke-width="9"/>
+      </g>
+    </g>
+    <g clip-path="url(#wd-lr)">
+      <g transform="translate(64 64) rotate(-45)">
+        <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="#251F66" stroke-width="13.5"/>
+        <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#wd-b)" stroke-width="9"/>
+      </g>
+    </g>
+    <circle cx="64" cy="64" r="4" fill="#7DD3FC"/>
+  </g>
+  <text x="166" y="76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.5" fill="#F8FAFC">Nebula<tspan fill="#818CF8">Loom</tspan></text>
+  <text x="168" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="18.5" font-weight="500" letter-spacing="0.4" fill="#94A3B8">Modular Organization OS · Plugin Ecosystem</text>
+</svg>

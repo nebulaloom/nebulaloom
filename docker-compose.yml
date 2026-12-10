@@ -1,0 +1,123 @@
+# ==============================================================================
+# NebulaLoom Self-Hosted Deployment Stack
+# ==============================================================================
+# 1) Lite Single-Box Mode (Default — 1 command, embedded PGlite + local-fs disk blobs):
+#      cp .env.example .env
+#      docker compose up -d --build
+#
+# 2) Lite + Self-Hosted Private Plugin Hub:
+#      docker compose --profile hub up -d --build
+#
+# 3) Enterprise HA Stack (PostgreSQL 16 + Redis 7 + MinIO S3 Object Storage):
+#      Uncomment the HA section in .env, then run:
+#      docker compose --profile ha up -d --build
+# ==============================================================================
+
+services:
+  nebulaloom:
+    build: .
+    ports:
+      - "${NEBULALOOM_BIND_ADDR:-127.0.0.1}:${NEBULALOOM_PORT:-3100}:3100"
+    environment:
+      NEBULALOOM_HOST: "0.0.0.0"
+      NEBULALOOM_PORT: "3100"
+      NEBULALOOM_DATA_DIR: "/data/pgdata"
+      NEBULALOOM_BLOB_DIR: "/data/blobs"
+      NEBULALOOM_STORAGE_DRIVER: "${NEBULALOOM_STORAGE_DRIVER:-auto}"
+      NEBULALOOM_MAX_BLOB_MB: "${NEBULALOOM_MAX_BLOB_MB:-50}"
+      # Enterprise multi-user auth + official workplace plugin suite
+      NEBULALOOM_AUTO_ENABLE_PLUGINS: "${NEBULALOOM_AUTO_ENABLE_PLUGINS:-official.auth-org,official.im,official.oa-approval,official.tasks,official.docs,official.rtc-tytalk,official.integrations,official.openclaw}"
+      NEBULALOOM_HUB_URL: "${NEBULALOOM_HUB_URL:-https://hub.nebulaloom.com}"
+      NEBULALOOM_WORKER_SANDBOX: "${NEBULALOOM_WORKER_SANDBOX:-true}"
+      NEBULALOOM_VAULT_MASTER_KEY: "${NEBULALOOM_VAULT_MASTER_KEY:-replace-with-64-char-hex-secret-in-production}"
+      # Optional HA External Infrastructure (leave empty for zero-config Lite mode)
+      NEBULALOOM_DB_URL: "${NEBULALOOM_DB_URL:-}"
+      NEBULALOOM_REDIS_URL: "${NEBULALOOM_REDIS_URL:-}"
+      NEBULALOOM_S3_ENDPOINT: "${NEBULALOOM_S3_ENDPOINT:-}"
+      NEBULALOOM_S3_BUCKET: "${NEBULALOOM_S3_BUCKET:-}"
+      NEBULALOOM_S3_REGION: "${NEBULALOOM_S3_REGION:-us-east-1}"
+      NEBULALOOM_S3_ACCESS_KEY: "${NEBULALOOM_S3_ACCESS_KEY:-}"
+      NEBULALOOM_S3_SECRET_KEY: "${NEBULALOOM_S3_SECRET_KEY:-}"
+      NEBULALOOM_S3_PREFIX: "${NEBULALOOM_S3_PREFIX:-nebulaloom}"
+    volumes:
+      - nebulaloom_data:/data
+    mem_limit: 1024m
+    restart: unless-stopped
+
+  # Optional: Self-Hosted Private Plugin Hub & Marketplace (`--profile hub`)
+  nebulaloom-hub:
+    profiles: ["hub"]
+    build: .
+    command: ["node", "packages/hub/dist/cli.js"]
+    ports:
+      - "${NEBULALOOM_BIND_ADDR:-127.0.0.1}:${NEBULALOOM_HUB_PORT:-3200}:3200"
+    environment:
+      NEBULALOOM_HUB_HOST: "0.0.0.0"
+      NEBULALOOM_HUB_PORT: "3200"
+      NEBULALOOM_HUB_DATA_DIR: "/data/hub-pgdata"
+    volumes:
+      - hub_data:/data
+    mem_limit: 768m
+    restart: unless-stopped
+
+  # Optional HA Infrastructure (`--profile ha`): PostgreSQL 16 + Redis 7 + MinIO S3
+  postgres:
+    profiles: ["ha"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-nebulaloom}"
+      POSTGRES_USER: "${POSTGRES_USER:-nebulaloom}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-nebulaloom_secret_change_me}"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nebulaloom} -d ${POSTGRES_DB:-nebulaloom}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    profiles: ["ha"]
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    profiles: ["ha"]
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-nebulaloom}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-nebulaloom_minio_change_me}"
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+
+  minio-init:
+    profiles: ["ha"]
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-nebulaloom} ${MINIO_ROOT_PASSWORD:-nebulaloom_minio_change_me}; do sleep 2; done;
+      mc mb -p local/${NEBULALOOM_S3_BUCKET:-nebulaloom} || true;
+      exit 0;
+      "
+
+volumes:
+  nebulaloom_data:
+  hub_data:
+  pg_data:
+  redis_data:
+  minio_data:

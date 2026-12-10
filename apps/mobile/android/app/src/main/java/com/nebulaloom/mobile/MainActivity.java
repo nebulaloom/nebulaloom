@@ -1,0 +1,48 @@
+package com.nebulaloom.mobile;
+
+import android.content.Intent;
+import android.os.Bundle;
+
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(AppUpdaterPlugin.class);
+        registerPlugin(ScreenSharePlugin.class);
+        registerPlugin(AudioRoutePlugin.class);
+        registerPlugin(MobilePushPlugin.class);
+        super.onCreate(savedInstanceState);
+        handleNebulaLoomActionIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNebulaLoomActionIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        BgSyncStore.setAppInForeground(true);
+        RealtimeKeepAliveService.notifyStateChanged();
+    }
+
+    @Override
+    public void onPause() {
+        BgSyncStore.setAppInForeground(false);
+        RealtimeKeepAliveService.notifyStateChanged();
+        super.onPause();
+    }
+
+    private void handleNebulaLoomActionIntent(Intent intent) {
+        if (intent == null) return;
+        String actionJson = intent.getStringExtra(BgSyncStore.EXTRA_NEBULALOOM_ACTION_JSON);
+        if (actionJson != null && !actionJson.isEmpty()) {
+            intent.removeExtra(BgSyncStore.EXTRA_NEBULALOOM_ACTION_JSON);
+            MobilePushPlugin.dispatchActionFromIntent(actionJson);
+        }
+    }
+}
