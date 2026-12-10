@@ -101,6 +101,225 @@ export interface ChatBotDirectoryCapabilityV1 {
   onChatMessage(event: ChatBotInboundMessage): Promise<void> | void;
 }
 
+/** cap:rtc/v1 — Pluggable real-time audio/video/screen-share engine (WebRTC P2P, TyTalk, LiveKit SFU, etc.) */
+export interface RtcCapabilityV1 {
+  readonly providerId: string;
+  readonly providerName: string;
+  readonly supportsP2P?: boolean;
+  readonly supportsScreenShare?: boolean;
+  createRoom(input: {
+    workspaceId: string;
+    title: string;
+    creatorId: string;
+    creatorName: string;
+    channelId?: string;
+    mode?: 'audio' | 'video';
+    inviteeUserIds?: string[];
+  }): Promise<{
+    meetingId: string;
+    roomId: string;
+    providerId: string;
+    title: string;
+    status: 'active' | 'ended';
+    joinUrl?: string;
+  }>;
+  getRoomStatus(input: {
+    workspaceId: string;
+    meetingId: string;
+  }): Promise<{
+    meetingId: string;
+    roomId: string;
+    providerId: string;
+    title: string;
+    status: 'active' | 'ended';
+    participantCount: number;
+  } | null>;
+  endRoom(input: {
+    workspaceId: string;
+    meetingId: string;
+    actorId: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; status: 'ended' }>;
+  listActiveRooms(workspaceId: string): Promise<
+    Array<{
+      meetingId: string;
+      roomId: string;
+      providerId: string;
+      title: string;
+      channelId?: string;
+      participantCount: number;
+    }>
+  >;
+}
+
+/** cap:docs/v1 — Standard collaborative knowledge base & multi-format document capability */
+export interface DocsCapabilityV1 {
+  listSpaces(workspaceId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      description?: string;
+    }>
+  >;
+  createDocument(input: {
+    workspaceId: string;
+    spaceId?: string;
+    parentId?: string | null;
+    title: string;
+    docType?: 'rich_text' | 'sheet' | 'pdf';
+    contentMarkdown?: string;
+    contentHtml?: string;
+    authorId: string;
+    authorName?: string;
+  }): Promise<{
+    id: string;
+    spaceId: string;
+    title: string;
+    docType: string;
+    uri: string;
+    route: string;
+  }>;
+  getDocument(input: {
+    workspaceId: string;
+    docId: string;
+  }): Promise<{
+    id: string;
+    spaceId: string;
+    title: string;
+    docType: string;
+    summaryText?: string;
+    uri: string;
+    route: string;
+    updatedAt: string;
+  } | null>;
+  appendContent?(input: {
+    workspaceId: string;
+    docId: string;
+    markdown: string;
+    authorId: string;
+  }): Promise<{ ok: boolean; version: number }>;
+  searchDocuments(input: {
+    workspaceId: string;
+    query: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      id: string;
+      spaceId: string;
+      title: string;
+      docType: string;
+      snippet?: string;
+      uri: string;
+      route: string;
+    }>
+  >;
+}
+
+/** cap:tasks/v1 — Standard collaborative tasks & Kanban capability */
+export interface TasksCapabilityV1 {
+  createTask(input: {
+    workspaceId: string;
+    title: string;
+    description?: string;
+    assigneeId?: string;
+    assigneeName?: string;
+    priority?: 'low' | 'medium' | 'high' | 'urgent';
+    dueDate?: string;
+    creatorId: string;
+    creatorName?: string;
+    sourceUri?: string;
+    channelId?: string;
+  }): Promise<{
+    id: string;
+    title: string;
+    status: string;
+    uri: string;
+    route: string;
+  }>;
+  listTasks(input: {
+    workspaceId: string;
+    status?: string;
+    assigneeId?: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      id: string;
+      title: string;
+      status: string;
+      priority: string;
+      assigneeId?: string | null;
+      dueDate?: string | null;
+      uri: string;
+    }>
+  >;
+  updateTaskStatus(input: {
+    workspaceId: string;
+    taskId: string;
+    status: 'todo' | 'in_progress' | 'done';
+    actorId: string;
+  }): Promise<{ id: string; status: string }>;
+}
+
+/** cap:calendar/v1 — Standard calendar & availability capability (implemented by calendar plugins) */
+export interface CalendarCapabilityV1 {
+  createEvent(input: {
+    workspaceId: string;
+    title: string;
+    startAt: string;
+    endAt: string;
+    organizerId: string;
+    attendeeIds?: string[];
+    description?: string;
+    location?: string;
+    meetingUrl?: string;
+    sourceUri?: string;
+  }): Promise<{ id: string; title: string; startAt: string; endAt: string; uri: string }>;
+  listEvents(input: {
+    workspaceId: string;
+    userId: string;
+    fromIso: string;
+    toIso: string;
+  }): Promise<
+    Array<{
+      id: string;
+      title: string;
+      startAt: string;
+      endAt: string;
+      status: string;
+      uri: string;
+    }>
+  >;
+}
+
+/** cap:mail/v1 — Standard IMAP/SMTP mail bridge capability (implemented by mail plugins) */
+export interface MailCapabilityV1 {
+  isConfigured(workspaceId: string, userId?: string): Promise<boolean>;
+  sendMail(input: {
+    workspaceId: string;
+    actorId: string;
+    to: string[];
+    cc?: string[];
+    subject: string;
+    text?: string;
+    html?: string;
+    attachmentBlobIds?: string[];
+  }): Promise<{ messageId: string; sentAt: string }>;
+}
+
+/** cap:notify/v1 — Unified multi-channel notification router */
+export interface NotificationCapabilityV1 {
+  notify(input: {
+    workspaceId: string;
+    userIds: string[];
+    title: string;
+    body: string;
+    category: 'chat' | 'docs' | 'task' | 'approval' | 'calendar' | 'mail' | 'rtc' | 'system';
+    resourceUri?: string;
+    route?: string;
+    priority?: 'low' | 'normal' | 'high';
+  }): Promise<{ delivered: number }>;
+}
+
 /** Audit log entry with tamper-evident hash chain */
 export interface AuditLogEntry {
   id: string;

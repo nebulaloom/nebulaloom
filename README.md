@@ -91,6 +91,7 @@ Download prebuilt unified clients from **[GitHub Releases](https://github.com/ne
 - [RFC-001: Microkernel Protocol & Never-Obsolete Evolution](./docs/rfc/001-microkernel-and-protocol.md)
 - [RFC-002: Seven-Layer Defense-in-Depth Security Baseline](./docs/rfc/002-security-baseline.md)
 - [RFC-003: Central Developer Hub, Private Registries & Commercial Licensing](./docs/rfc/003-hub-and-commercial-license.md)
+- [RFC-004: Plugin Collaboration Protocol v2 (Resource URI, Links, Domain Events, Scheduler & Multi-Provider SPI)](./docs/rfc/004-plugin-collaboration-protocol-v2.md)
 
 ---
 

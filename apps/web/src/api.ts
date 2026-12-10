@@ -103,6 +103,16 @@ export interface BootstrapData {
   demoBanner?: string | null;
   navItems: NavItem[];
   slots: Record<string, SlotContribution[]>;
+  intents?: Array<{
+    id: string;
+    label: string;
+    description?: string;
+    icon?: string;
+    acceptsTypes: string[];
+    action: string;
+    requiredPermission?: string;
+    pluginId: string;
+  }>;
   declaredPermissions: PermissionDecl[];
   plugins: InstalledPlugin[];
   capabilities: string[];

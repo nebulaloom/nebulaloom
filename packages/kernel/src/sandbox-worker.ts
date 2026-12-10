@@ -162,6 +162,62 @@ export async function dryRunSandboxedPlugin(
       publish: () => {},
       subscribe: () => () => {},
     },
+    domainEvents: {
+      emit: async <TData = Record<string, unknown>>(input: {
+        type: string;
+        data: TData;
+        resourceUri?: string;
+        principal?: Principal;
+        workspaceId?: string;
+        version?: string;
+      }) => ({
+        eventId: 'dry_run_ev',
+        type: input.type,
+        version: input.version ?? '1',
+        workspaceId: input.workspaceId ?? 'ws_default',
+        sourcePluginId: plugin.manifest.id,
+        resourceUri: input.resourceUri,
+        timestamp: new Date().toISOString(),
+        data: input.data,
+      }),
+      on: () => () => {},
+      listRecent: async () => [],
+    },
+    links: {
+      link: async (input) => ({
+        id: 'dry_run_lnk',
+        workspaceId: input.principal.workspaceId,
+        fromUri: input.fromUri,
+        toUri: input.toUri,
+        relation: input.relation ?? 'related',
+        label: input.label,
+        createdBy: input.principal.id,
+        createdByPlugin: plugin.manifest.id,
+        createdAt: new Date().toISOString(),
+      }),
+      unlink: async () => ({ removed: 0 }),
+      listFor: async () => [],
+    },
+    scheduler: {
+      schedule: async (opts) => ({
+        id: 'dry_run_job',
+        workspaceId: opts.workspaceId ?? 'ws_default',
+        pluginId: plugin.manifest.id,
+        jobKey: opts.jobKey,
+        scheduleKind: opts.cron ? 'cron' : opts.intervalMs ? 'interval' : 'once',
+        cronExpr: opts.cron ?? null,
+        intervalMs: opts.intervalMs ?? null,
+        nextRunAt: new Date().toISOString(),
+        payload: opts.payload ?? {},
+        status: 'active',
+        runCount: 0,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      registerHandler: () => () => {},
+      cancel: async () => false,
+      listJobs: async () => [],
+    },
     hooks: {
       on: () => () => {},
       emit: async <T = Record<string, unknown>>(_hookName: string, payload: T) => payload,
@@ -169,6 +225,8 @@ export async function dryRunSandboxedPlugin(
     entities: {
       setExtension: async () => {},
       getExtensions: async () => ({}),
+      registerPreviewResolver: () => () => {},
+      resolvePreview: async () => null,
     },
     actions: {
       register: (actionName, handler) => {
@@ -209,7 +267,13 @@ export async function dryRunSandboxedPlugin(
       require: <T>(cap: string): T => {
         throw new Error(`Capability "${cap}" is unavailable during dry-run verification`);
       },
+      getAll: () => [],
+      getByProvider: () => null,
+      call: async <TResult = unknown>(cap: string, method: string): Promise<TResult> => {
+        throw new Error(`Capability "${cap}.${method}" is unavailable during dry-run verification`);
+      },
       list: () => [],
+      listProviders: () => [],
     },
     security: {
       checkPermission: () => ({ allowed: true, reason: 'dry-run' }),

@@ -89,6 +89,7 @@ docker compose --profile ha up -d --build
 - [RFC-001: 微内核协议与永不过时演进规范](./docs/rfc/001-microkernel-and-protocol.md)
 - [RFC-002: 七层纵深安全架构规范](./docs/rfc/002-security-baseline.md)
 - [RFC-003: 中心开发者平台、私有源联邦与商业授权规范](./docs/rfc/003-hub-and-commercial-license.md)
+- [RFC-004: 插件协同底层协议 v2（Resource URI、双向关联图、领域事件、持久化调度与多实现能力路由）](./docs/rfc/004-plugin-collaboration-protocol-v2.md)
 
 ---
 

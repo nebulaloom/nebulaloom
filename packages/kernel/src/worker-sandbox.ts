@@ -36,6 +36,7 @@ const nodeCrypto = require('node:crypto');
 const pendingHostCalls = new Map();
 const registeredActions = new Map();
 const registeredTools = new Map();
+const registeredJobHandlers = new Map();
 let pluginDef = null;
 
 function callHost(method, ...params) {
@@ -65,8 +66,42 @@ function buildWorkerPluginContext(manifest) {
       fetch: (url, init) => callHost('network.fetch', url, init || {}),
     },
     events: {
-      publish: (topic, payload, targetUserIds) => callHost('events.publish', topic, payload, targetUserIds),
+      publish: (topic, payload, targetUserIds, workspaceId) =>
+        callHost('events.publish', topic, payload, targetUserIds, workspaceId),
       subscribe: () => () => {},
+    },
+    domainEvents: {
+      emit: (input) => callHost('domainEvents.emit', input),
+      on: () => () => {},
+      listRecent: (options) => callHost('domainEvents.listRecent', options || {}),
+    },
+    links: {
+      link: (input) => callHost('links.link', input),
+      unlink: (input) => callHost('links.unlink', input),
+      listFor: (uri, principal, options) => callHost('links.listFor', uri, principal, options || {}),
+    },
+    scheduler: {
+      schedule: (options) => {
+        const { handler, ...rest } = options || {};
+        if (typeof handler === 'function' && rest.jobKey) {
+          registeredJobHandlers.set(rest.jobKey, handler);
+        }
+        return callHost('scheduler.schedule', rest);
+      },
+      registerHandler: (jobKey, handler) => {
+        if (typeof handler === 'function') registeredJobHandlers.set(jobKey, handler);
+        return () => { registeredJobHandlers.delete(jobKey); };
+      },
+      cancel: (jobKey, workspaceId) => callHost('scheduler.cancel', jobKey, workspaceId),
+      listJobs: (workspaceId) => callHost('scheduler.listJobs', workspaceId),
+    },
+    entities: {
+      setExtension: (entityType, entityId, namespace, data, principal) =>
+        callHost('entities.setExtension', entityType, entityId, namespace, data, principal),
+      getExtensions: (entityType, entityId) =>
+        callHost('entities.getExtensions', entityType, entityId),
+      registerPreviewResolver: () => () => {},
+      resolvePreview: (uri, principal) => callHost('entities.resolvePreview', uri, principal),
     },
     actions: {
       register: (name, handler) => {
@@ -88,8 +123,13 @@ function buildWorkerPluginContext(manifest) {
     capabilities: {
       register: () => {},
       get: () => null,
-      require: () => { throw new Error('Cross-thread capability proxy uses ctx.actions.invoke'); },
-      list: () => [],
+      require: () => { throw new Error('Cross-thread capability calls use ctx.capabilities.call(cap, method, args, principal)'); },
+      getAll: () => [],
+      getByProvider: () => null,
+      call: (capability, method, args, principal, options) =>
+        callHost('capabilities.call', capability, method, args || [], principal, options || {}),
+      list: () => callHost('capabilities.list'),
+      listProviders: (capability) => callHost('capabilities.listProviders', capability),
     },
     hooks: {
       on: () => () => {},
@@ -156,7 +196,13 @@ parentPort.on('message', async (msg) => {
         result = {
           actions: [...registeredActions.keys()],
           tools: [...registeredTools.keys()],
+          jobHandlers: [...registeredJobHandlers.keys()],
         };
+      } else if (msg.method === 'invokeJob') {
+        const [job] = msg.params;
+        const handler = registeredJobHandlers.get(job && job.jobKey);
+        if (!handler) throw new Error('Worker job handler not found: ' + (job && job.jobKey));
+        result = await handler(job);
       } else if (msg.method === 'invokeAction') {
         const [actionName, payload, principal, sourcePluginId] = msg.params;
         const handler = registeredActions.get(actionName);
@@ -281,8 +327,86 @@ export function createWorkerSandboxedPlugin(
           break;
         }
         case 'events.publish':
-          hostCtx.events.publish(String(p[0]), p[1], p[2] as string[] | undefined);
+          hostCtx.events.publish(
+            String(p[0]),
+            p[1],
+            p[2] as string[] | undefined,
+            p[3] as string | undefined
+          );
           result = true;
+          break;
+        case 'domainEvents.emit':
+          result = await hostCtx.domainEvents.emit(
+            p[0] as Parameters<PluginContext['domainEvents']['emit']>[0]
+          );
+          break;
+        case 'domainEvents.listRecent':
+          result = await hostCtx.domainEvents.listRecent(
+            p[0] as Parameters<PluginContext['domainEvents']['listRecent']>[0]
+          );
+          break;
+        case 'links.link':
+          result = await hostCtx.links.link(p[0] as Parameters<PluginContext['links']['link']>[0]);
+          break;
+        case 'links.unlink':
+          result = await hostCtx.links.unlink(p[0] as Parameters<PluginContext['links']['unlink']>[0]);
+          break;
+        case 'links.listFor':
+          result = await hostCtx.links.listFor(
+            String(p[0]),
+            p[1] as Principal,
+            p[2] as Parameters<PluginContext['links']['listFor']>[2]
+          );
+          break;
+        case 'scheduler.schedule': {
+          const opts = (p[0] as Record<string, unknown>) ?? {};
+          const jobKey = String(opts.jobKey ?? '');
+          result = await hostCtx.scheduler.schedule({
+            ...(opts as unknown as Parameters<PluginContext['scheduler']['schedule']>[0]),
+            handler: jobKey
+              ? async (job) => {
+                  await callWorker('invokeJob', job);
+                }
+              : undefined,
+          });
+          break;
+        }
+        case 'scheduler.cancel':
+          result = await hostCtx.scheduler.cancel(String(p[0]), p[1] as string | undefined);
+          break;
+        case 'scheduler.listJobs':
+          result = await hostCtx.scheduler.listJobs(p[0] as string | undefined);
+          break;
+        case 'entities.setExtension':
+          await hostCtx.entities.setExtension(
+            String(p[0]),
+            String(p[1]),
+            String(p[2]),
+            (p[3] as Record<string, unknown>) ?? {},
+            p[4] as Principal
+          );
+          result = true;
+          break;
+        case 'entities.getExtensions':
+          result = await hostCtx.entities.getExtensions(String(p[0]), String(p[1]));
+          break;
+        case 'entities.resolvePreview':
+          result = await hostCtx.entities.resolvePreview(String(p[0]), p[1] as Principal);
+          break;
+        case 'capabilities.call':
+          result = await hostCtx.capabilities.call(
+            String(p[0]),
+            String(p[1]),
+            (p[2] as unknown[]) ?? [],
+            p[3] as Principal,
+            p[4] as { providerId?: string } | undefined
+          );
+          break;
+        case 'capabilities.list':
+          result = hostCtx.capabilities.list();
+          break;
+        case 'capabilities.listProviders':
+          result = hostCtx.capabilities.listProviders(p[0] as string | undefined);
           break;
         case 'actions.invoke':
           result = await hostCtx.actions.invoke(
@@ -363,7 +487,11 @@ export function createWorkerSandboxedPlugin(
         void killWorker(`Worker crashed: ${err.message}`);
       });
 
-      const setupRes = await callWorker<{ actions: string[]; tools: string[] }>('setup');
+      const setupRes = await callWorker<{
+        actions: string[];
+        tools: string[];
+        jobHandlers?: string[];
+      }>('setup');
 
       for (const actionName of setupRes.actions) {
         ctx.actions.register(actionName, async (payload, actCtx) =>
@@ -375,6 +503,12 @@ export function createWorkerSandboxedPlugin(
         ctx.tools.register(toolName, async (args, toolCtx) =>
           callWorker('invokeTool', toolName, args, toolCtx.principal)
         );
+      }
+
+      for (const jobKey of setupRes.jobHandlers ?? []) {
+        ctx.scheduler.registerHandler(jobKey, async (job) => {
+          await callWorker('invokeJob', job);
+        });
       }
     },
 

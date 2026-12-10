@@ -9,4 +9,5 @@ export * from './sandbox-worker.js';
 export * from './worker-sandbox.js';
 export * from './search.js';
 export * from './storage.js';
+export * from './scheduler.js';
 export * from './kernel.js';

@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  A2UiPageDocument,
-  A2UiPageItemAction,
-  CardAction,
-  CardTone,
-  InteractiveCard,
-  MessagingCapabilityV1,
-  Principal,
+import {
+  buildResourceUri,
+  type A2UiPageDocument,
+  type A2UiPageItemAction,
+  type CardAction,
+  type CardTone,
+  type InteractiveCard,
+  type MessagingCapabilityV1,
+  type Principal,
+  type TasksCapabilityV1,
 } from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 
@@ -200,6 +202,17 @@ export const tasksPlugin = definePlugin({
           requiredPermission: 'tasks.write',
         },
       ],
+      intents: [
+        {
+          id: 'create_task_from_resource',
+          label: '转为团队待办',
+          description: '将聊天消息、文档段落或邮件转为可跟踪的团队待办任务并自动建立关联',
+          icon: 'check-square',
+          acceptsTypes: ['im.message', 'docs.document', 'mail.message', 'rtc.meeting', 'text/plain'],
+          action: 'create_task',
+          requiredPermission: 'tasks.write',
+        },
+      ],
     },
     hooks: {
       expose: ['tasks.beforeCreate', 'tasks.afterStatusChange'],
@@ -387,6 +400,47 @@ export const tasksPlugin = definePlugin({
       });
 
       ctx.events.publish('tasks.updated', { action: 'create', taskId: id });
+      const taskUri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.tasks',
+        entityType: 'task',
+        entityId: id,
+      });
+      if (typeof payload.sourceUri === 'string' && payload.sourceUri.startsWith('nl://')) {
+        await ctx.links
+          .link({
+            fromUri: taskUri,
+            toUri: payload.sourceUri,
+            relation: 'generated_from',
+            label: hookOut.title,
+            principal,
+          })
+          .catch(() => {});
+      } else if (channelId) {
+        const chUri = buildResourceUri({
+          workspaceId: principal.workspaceId,
+          pluginId: 'official.im',
+          entityType: 'channel',
+          entityId: channelId,
+        });
+        await ctx.links
+          .link({
+            fromUri: taskUri,
+            toUri: chUri,
+            relation: 'generated_from',
+            label: hookOut.title,
+            principal,
+          })
+          .catch(() => {});
+      }
+      void ctx.domainEvents
+        .emit({
+          type: 'tasks.task.created',
+          resourceUri: taskUri,
+          principal,
+          data: { taskId: id, title: hookOut.title, priority, assigneeId: assignee.id, channelId },
+        })
+        .catch(() => {});
       return { task: formatTask(row!) };
     };
 
@@ -433,13 +487,120 @@ export const tasksPlugin = definePlugin({
       });
 
       ctx.events.publish('tasks.updated', { action: 'status', taskId, status });
+      void ctx.domainEvents
+        .emit({
+          type: 'tasks.task.status_changed',
+          resourceUri: buildResourceUri({
+            workspaceId: principal.workspaceId,
+            pluginId: 'official.tasks',
+            entityType: 'task',
+            entityId: taskId,
+          }),
+          principal,
+          data: { taskId, from: existing.status, to: status },
+        })
+        .catch(() => {});
       return { task: formatTask(updated!) };
     };
 
-    // Provide cap:tasks/v1 for other plugins
-    ctx.capabilities.register('cap:tasks/v1', {
-      createTask: createTaskCore,
+    // Provide standard cap:tasks/v1 capability for other plugins
+    const tasksCapability: TasksCapabilityV1 & {
+      updateStatus: typeof updateStatusCore;
+    } = {
       updateStatus: updateStatusCore,
+      createTask: async (input) => {
+        const syntheticPrincipal: Principal = {
+          id: input.creatorId,
+          workspaceId: input.workspaceId,
+          type: 'user',
+          username: input.creatorId,
+          displayName: input.creatorName || input.creatorId,
+          roles: ['member'],
+          permissions: ['tasks.read', 'tasks.write', 'im.message.send'],
+        };
+        const res = await createTaskCore(
+          {
+            title: input.title,
+            description: input.description,
+            assigneeId: input.assigneeId,
+            priority: input.priority,
+            dueDate: input.dueDate,
+            channelId: input.channelId,
+            sourceUri: input.sourceUri,
+          },
+          syntheticPrincipal
+        );
+        return {
+          id: res.task.id,
+          title: res.task.title,
+          status: res.task.status,
+          uri: buildResourceUri({
+            workspaceId: input.workspaceId,
+            pluginId: 'official.tasks',
+            entityType: 'task',
+            entityId: res.task.id,
+          }),
+          route: '/custom/official.tasks',
+        };
+      },
+      listTasks: async ({ workspaceId, status, assigneeId, limit }) => {
+        const rows = await ctx.db.query<TaskRow>(
+          'SELECT * FROM tasks WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 200',
+          [workspaceId]
+        );
+        return rows
+          .filter((r) => (!status || r.status === status) && (!assigneeId || r.assignee_id === assigneeId))
+          .slice(0, Math.min(100, limit ?? 50))
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+            status: r.status,
+            priority: r.priority,
+            assigneeId: r.assignee_id,
+            dueDate: r.due_date,
+            uri: buildResourceUri({
+              workspaceId,
+              pluginId: 'official.tasks',
+              entityType: 'task',
+              entityId: r.id,
+            }),
+          }));
+      },
+      updateTaskStatus: async ({ workspaceId, taskId, status, actorId }) => {
+        const syntheticPrincipal: Principal = {
+          id: actorId,
+          workspaceId,
+          type: 'user',
+          username: actorId,
+          displayName: actorId,
+          roles: ['member'],
+          permissions: ['tasks.read', 'tasks.write', 'im.message.send'],
+        };
+        const res = await updateStatusCore(taskId, status, syntheticPrincipal);
+        return { id: res.task.id, status: res.task.status };
+      },
+    };
+    ctx.capabilities.register('cap:tasks/v1', tasksCapability, {
+      priority: 100,
+      providerKey: 'official.tasks',
+    });
+
+    ctx.entities.registerPreviewResolver('task', async (taskId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'tasks.read').allowed) return null;
+      const [r] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, workspaceId]
+      );
+      if (!r) return null;
+      return {
+        title: r.title,
+        subtitle: `负责人：${r.assignee_name || '未指派'}${r.due_date ? ` · 截止 ${r.due_date}` : ''}`,
+        badge: `${PRIORITY_META[r.priority]?.label ?? r.priority} · ${STATUS_META[r.status]?.label ?? r.status}`,
+        icon: '✅',
+        route: '/custom/official.tasks',
+        updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+        metadata: { status: r.status, priority: r.priority, assigneeId: r.assignee_id },
+      };
     });
 
     // Register Cmd+K Global Search live provider

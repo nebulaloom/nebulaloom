@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { InteractiveCard, MessagingCapabilityV1 } from '@nebulaloom/protocol';
+import {
+  buildResourceUri,
+  type InteractiveCard,
+  type MessagingCapabilityV1,
+} from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 
 interface ApprovalRow extends Record<string, unknown> {
@@ -309,7 +313,49 @@ export const oaApprovalPlugin = definePlugin({
       });
 
       ctx.events.publish('oa.approval.created', serializeRow(created));
+      const approvalUri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.oa-approval',
+        entityType: 'approval',
+        entityId: id,
+      });
+      if (typeof payload.sourceUri === 'string' && payload.sourceUri.startsWith('nl://')) {
+        await ctx.links
+          .link({
+            fromUri: approvalUri,
+            toUri: payload.sourceUri,
+            relation: 'triggered_by',
+            label: title,
+            principal,
+          })
+          .catch(() => {});
+      }
+      void ctx.domainEvents
+        .emit({
+          type: 'oa.approval.created',
+          resourceUri: approvalUri,
+          principal,
+          data: { approvalId: id, type, title, amount },
+        })
+        .catch(() => {});
       return { approval: serializeRow(created), cardSentToChannel };
+    });
+
+    ctx.entities.registerPreviewResolver('approval', async (approvalId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'oa.approval.read').allowed) return null;
+      const rows = await ctx.db.query<ApprovalRow>(
+        'SELECT * FROM approvals WHERE id = $1 AND workspace_id = $2',
+        [approvalId, workspaceId]
+      );
+      const ap = rows[0];
+      if (!ap) return null;
+      return {
+        title: `审批：${ap.title}`,
+        subtitle: `申请人：${ap.applicant_name} · ¥${ap.amount}`,
+        badge: ap.status === 'approved' ? '已通过' : ap.status === 'rejected' ? '已驳回' : '待审批',
+        icon: '📋',
+        route: '/oa',
+      };
     });
 
     ctx.actions.register('decide_approval', async (payload, { principal }) => {

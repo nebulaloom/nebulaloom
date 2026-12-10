@@ -1,29 +1,44 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import type {
   AiToolDeclaration,
+  CapabilityProviderDescriptor,
   DirectoryProviderContract,
+  DomainEventEnvelope,
   EntityExtensionDeclaration,
+  EntityLink,
+  EntityPreview,
   IdentityProviderContract,
   InstalledPluginRecord,
   InstanceIdentityPublic,
+  IntentContribution,
   NavItem,
   PermissionDeclaration,
   PermissionDiff,
   PluginManifest,
   Principal,
   RealtimeEvent,
+  ScheduledJobRecord,
   SlotContribution,
   WorkspaceSummary,
 } from '@nebulaloom/protocol';
-import { PluginManifestSchema } from '@nebulaloom/protocol';
+import {
+  domainEventMatches,
+  parseResourceUri,
+  PluginManifestSchema,
+} from '@nebulaloom/protocol';
 import type {
+  DomainEventHandler,
+  EntityPreviewResolver,
   NebulaLoomPlugin,
   PluginActionHandler,
   PluginContext,
   PluginDatabase,
   PluginHookHandler,
   PluginToolHandler,
+  ScheduleJobOptions,
+  ScheduledJobHandler,
 } from '@nebulaloom/sdk';
 import {
   assertSafeNetworkBinding,
@@ -41,6 +56,7 @@ import {
 } from '@nebulaloom/security';
 import { KernelDatabase } from './db.js';
 import type { SqlBackend } from './db-backend.js';
+import { PluginScheduler } from './scheduler.js';
 import {
   DEFAULT_WORKSPACE_ID,
   LOCAL_OWNER_PRINCIPAL,
@@ -120,6 +136,7 @@ export interface UiBootstrapPayload {
   demoBanner: string | null;
   navItems: Array<NavItem & { pluginId: string }>;
   slots: Record<string, Array<SlotContribution & { pluginId: string }>>;
+  intents: Array<IntentContribution & { pluginId: string }>;
   declaredPermissions: Array<PermissionDeclaration & { pluginId: string }>;
   plugins: InstalledPluginRecord[];
 }
@@ -136,6 +153,7 @@ export class NebulaLoomKernel {
   readonly audit: AuditLogger;
   readonly search: GlobalSearchService;
   readonly storage: BlobStorageService;
+  readonly scheduler: PluginScheduler;
   readonly safeMode: boolean;
   readonly useWorkerThreadsForUntrusted: boolean;
   readonly instanceFingerprint: string;
@@ -149,7 +167,17 @@ export class NebulaLoomKernel {
   private readonly defaultDirectory = new LocalSingleUserDirectoryProvider();
 
   private readonly plugins = new Map<string, InternalPluginEntry>();
-  private readonly capabilities = new Map<string, { pluginId: string; implementation: unknown }>();
+  private readonly capabilities = new Map<
+    string,
+    Array<{ pluginId: string; providerKey: string; priority: number; seq: number; implementation: unknown }>
+  >();
+  private capabilityRegSeq = 0;
+  private readonly entityPreviewResolvers = new Map<string, EntityPreviewResolver>();
+  private readonly domainEventSubscribers = new Set<{
+    pluginId: string;
+    pattern: string;
+    handler: DomainEventHandler;
+  }>();
   private readonly hooks = new Map<string, Array<{ pluginId: string; handler: PluginHookHandler }>>();
   private readonly actions = new Map<string, { pluginId: string; handler: PluginActionHandler }>();
   private readonly tools = new Map<string, RegisteredAiTool>();
@@ -200,6 +228,10 @@ export class NebulaLoomKernel {
       maxFileBytes: options.maxBlobBytes,
       driver: resolvedStorageDriver,
     });
+    this.scheduler = new PluginScheduler(
+      this.db,
+      <T>(wsId: string, fn: () => Promise<T>) => this.activeWorkspaceAls.run(wsId, fn)
+    );
     this.safeMode = options.safeMode ?? false;
     this.useWorkerThreadsForUntrusted = options.useWorkerThreadsForUntrusted ?? false;
     this.instanceFingerprint =
@@ -237,18 +269,18 @@ export class NebulaLoomKernel {
     this.audit.hydrate(existingLogs);
     this.audit.setPersister((entry) => this.db.appendAuditLog(entry));
 
-    // Register built-in zero-config core capabilities
-    this.capabilities.set('cap:identity/v1', {
-      pluginId: 'core',
-      implementation: this.defaultIdentity,
+    // Register built-in zero-config core capabilities (priority -100 so plugins cleanly override defaults)
+    this.registerCapabilityEntry('cap:identity/v1', 'core', this.defaultIdentity, {
+      priority: -100,
+      providerKey: 'core-local-identity',
     });
-    this.capabilities.set('cap:directory/v1', {
-      pluginId: 'core',
-      implementation: this.defaultDirectory,
+    this.registerCapabilityEntry('cap:directory/v1', 'core', this.defaultDirectory, {
+      priority: -100,
+      providerKey: 'core-local-directory',
     });
-    this.capabilities.set('cap:storage/v1', {
-      pluginId: 'core',
-      implementation: this.storage,
+    this.registerCapabilityEntry('cap:storage/v1', 'core', this.storage, {
+      priority: -100,
+      providerKey: 'core-storage',
     });
 
     // Built-in live cross-plugin search aggregator (strictly ACL-filtered by GlobalSearchService!)
@@ -360,9 +392,11 @@ export class NebulaLoomKernel {
         instanceFingerprint: this.instanceFingerprint,
       },
     });
+    this.scheduler.start();
   }
 
   async close(): Promise<void> {
+    this.scheduler.stop();
     // Gracefully tear down live plugins WITHOUT overwriting persisted enabled states
     for (const entry of this.plugins.values()) {
       if (entry.record.status === 'enabled') {
@@ -515,13 +549,11 @@ export class NebulaLoomKernel {
   // ==================== Identity & Network Security ====================
 
   getIdentityProvider(): IdentityProviderContract {
-    const cap = this.capabilities.get('cap:identity/v1');
-    return (cap?.implementation as IdentityProviderContract | undefined) ?? this.defaultIdentity;
+    return this.getCapability<IdentityProviderContract>('cap:identity/v1') ?? this.defaultIdentity;
   }
 
   getDirectoryProvider(): DirectoryProviderContract {
-    const cap = this.capabilities.get('cap:directory/v1');
-    return (cap?.implementation as DirectoryProviderContract | undefined) ?? this.defaultDirectory;
+    return this.getCapability<DirectoryProviderContract>('cap:directory/v1') ?? this.defaultDirectory;
   }
 
   async resolvePrincipal(
@@ -1183,13 +1215,341 @@ export class NebulaLoomKernel {
     });
   }
 
+  private registerCapabilityEntry<T>(
+    capability: string,
+    pluginId: string,
+    implementation: T,
+    options?: { priority?: number; providerKey?: string }
+  ): () => void {
+    const list = this.capabilities.get(capability) ?? [];
+    const providerKey = options?.providerKey?.trim() || pluginId;
+    const priority = Number.isFinite(options?.priority) ? Number(options?.priority) : 0;
+    const seq = ++this.capabilityRegSeq;
+    const filtered = list.filter((e) => !(e.pluginId === pluginId && e.providerKey === providerKey));
+    const entry = { pluginId, providerKey, priority, seq, implementation };
+    filtered.push(entry);
+    // Highest priority first; LIFO (highest seq) breaks ties so newer registrations override defaults
+    filtered.sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : b.seq - a.seq));
+    this.capabilities.set(capability, filtered);
+    return () => {
+      const cur = this.capabilities.get(capability);
+      if (!cur) return;
+      const remaining = cur.filter((item) => item !== entry);
+      if (remaining.length === 0) this.capabilities.delete(capability);
+      else this.capabilities.set(capability, remaining);
+    };
+  }
+
   getCapability<T>(capability: string): T | null {
-    const cap = this.capabilities.get(capability);
-    return (cap?.implementation as T | undefined) ?? null;
+    const list = this.capabilities.get(capability);
+    return (list?.[0]?.implementation as T | undefined) ?? null;
+  }
+
+  getCapabilities<T>(capability: string): Array<{
+    pluginId: string;
+    providerKey: string;
+    priority: number;
+    implementation: T;
+  }> {
+    const list = this.capabilities.get(capability) ?? [];
+    return list.map((e) => ({
+      pluginId: e.pluginId,
+      providerKey: e.providerKey,
+      priority: e.priority,
+      implementation: e.implementation as T,
+    }));
+  }
+
+  getCapabilityByProvider<T>(capability: string, pluginIdOrKey: string): T | null {
+    const list = this.capabilities.get(capability) ?? [];
+    const found = list.find(
+      (e) => e.pluginId === pluginIdOrKey || e.providerKey === pluginIdOrKey
+    );
+    return (found?.implementation as T | undefined) ?? null;
   }
 
   listCapabilities(): string[] {
     return [...this.capabilities.keys()];
+  }
+
+  listCapabilityProviders(capability?: string): CapabilityProviderDescriptor[] {
+    const out: CapabilityProviderDescriptor[] = [];
+    for (const [cap, list] of this.capabilities.entries()) {
+      if (capability && cap !== capability) continue;
+      for (const e of list) {
+        out.push({
+          capability: cap,
+          pluginId: e.pluginId,
+          providerKey: e.providerKey,
+          priority: e.priority,
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Cross-plugin & Worker-sandbox RPC bridge for invoking a capability method safely
+   * with User ∩ Plugin permission intersection checks.
+   */
+  async invokeCapabilityRpc<TResult = unknown>(params: {
+    capability: string;
+    method: string;
+    args: unknown[];
+    principal: Principal;
+    callerPluginId?: string;
+    providerId?: string;
+  }): Promise<TResult> {
+    const { capability, method, args, principal, callerPluginId, providerId } = params;
+    if (!method || method.startsWith('_') || ['constructor', 'prototype', '__proto__'].includes(method)) {
+      throw new Error(`Forbidden capability RPC method "${method}"`);
+    }
+    const impl = providerId
+      ? this.getCapabilityByProvider<Record<string, unknown>>(capability, providerId)
+      : this.getCapability<Record<string, unknown>>(capability);
+    if (!impl || typeof impl[method] !== 'function') {
+      throw new Error(`Capability "${capability}.${method}" is not available`);
+    }
+
+    // Enforce permission intersection for untrusted/sandboxed callers
+    const callerEntry = callerPluginId ? this.plugins.get(callerPluginId) : undefined;
+    if (callerEntry && callerEntry.record.manifest.runtime !== 'in-process-trusted') {
+      const isReadMethod = /^(list|get|search|is|check|resolve)/i.test(method);
+      const capPermMap: Record<string, { read: string; write: string }> = {
+        'cap:messaging/v1': { read: 'im.chat.read', write: 'im.message.send' },
+        'cap:docs/v1': { read: 'docs.read', write: 'docs.write' },
+        'cap:tasks/v1': { read: 'tasks.read', write: 'tasks.write' },
+        'cap:rtc/v1': { read: 'rtc.meeting.start', write: 'rtc.meeting.start' },
+        'cap:directory/v1': { read: 'org.directory.read', write: 'org.directory.read' },
+      };
+      const mapped = capPermMap[capability];
+      if (mapped) {
+        const requiredPermission = isReadMethod ? mapped.read : mapped.write;
+        const declaredKeys = callerEntry.record.manifest.permissions.declare.map((d) => d.key);
+        this.policy.assertAllowed({
+          principal,
+          requiredPermission,
+          pluginGrantedPermissions: [...callerEntry.record.grantedPermissions, ...declaredKeys],
+          pluginId: callerPluginId,
+        });
+      }
+    }
+
+    return this.activeWorkspaceAls.run(principal.workspaceId || DEFAULT_WORKSPACE_ID, async () => {
+      const fn = impl[method] as (...a: unknown[]) => Promise<TResult> | TResult;
+      return await fn.apply(impl, args);
+    });
+  }
+
+  // ==================== Protocol v2: Links, Previews, Domain Events & Intents ====================
+
+  async createEntityLink(input: {
+    fromUri: string;
+    toUri: string;
+    relation?: string;
+    label?: string;
+    metadata?: Record<string, unknown>;
+    principal: Principal;
+    createdByPlugin?: string;
+  }): Promise<EntityLink> {
+    const fromParsed = parseResourceUri(input.fromUri);
+    const toParsed = parseResourceUri(input.toUri);
+    if (!fromParsed || !toParsed) {
+      throw new Error('Invalid Resource URI: expected nl://<workspaceId>/<pluginId>/<entityType>/<entityId>');
+    }
+    const wsId = input.principal.workspaceId || DEFAULT_WORKSPACE_ID;
+    if (fromParsed.workspaceId !== wsId || toParsed.workspaceId !== wsId) {
+      const err = new Error('Cross-workspace entity linking is forbidden within a single-workspace call');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const relation = (input.relation ?? 'related').trim().toLowerCase().slice(0, 64) || 'related';
+    const link = await this.db.upsertEntityLink({
+      id: `lnk_${randomUUID().slice(0, 12)}`,
+      workspaceId: wsId,
+      fromUri: fromParsed.uri,
+      toUri: toParsed.uri,
+      relation,
+      label: input.label?.trim().slice(0, 120) || undefined,
+      createdBy: input.principal.id,
+      createdByPlugin: input.createdByPlugin ?? 'core',
+      metadata: input.metadata,
+    });
+    await this.audit.record({
+      workspaceId: wsId,
+      actorId: input.principal.id,
+      actorType: input.principal.type,
+      pluginId: input.createdByPlugin ?? 'core',
+      action: 'entity.link.create',
+      resource: `${fromParsed.uri} -> ${toParsed.uri}`,
+      decision: 'allow',
+      metadata: { relation, linkId: link.id },
+    });
+    return link;
+  }
+
+  async removeEntityLink(input: {
+    id?: string;
+    fromUri?: string;
+    toUri?: string;
+    relation?: string;
+    principal: Principal;
+  }): Promise<{ removed: number }> {
+    const wsId = input.principal.workspaceId || DEFAULT_WORKSPACE_ID;
+    const removed = await this.db.deleteEntityLink({
+      workspaceId: wsId,
+      id: input.id,
+      fromUri: input.fromUri,
+      toUri: input.toUri,
+      relation: input.relation,
+    });
+    return { removed };
+  }
+
+  async resolveEntityPreview(uri: string, principal: Principal): Promise<EntityPreview | null> {
+    const parsed = parseResourceUri(uri);
+    if (!parsed) return null;
+    const wsId = principal.workspaceId || DEFAULT_WORKSPACE_ID;
+    if (parsed.workspaceId !== wsId) {
+      return null;
+    }
+    const resolver = this.entityPreviewResolvers.get(`${parsed.pluginId}:${parsed.entityType}`);
+    if (!resolver) {
+      return {
+        uri: parsed.uri,
+        workspaceId: parsed.workspaceId,
+        pluginId: parsed.pluginId,
+        entityType: parsed.entityType,
+        entityId: parsed.entityId,
+        title: `${parsed.entityType} #${parsed.entityId}`,
+      };
+    }
+    try {
+      const partial = await this.activeWorkspaceAls.run(wsId, async () =>
+        await resolver(parsed.entityId, { workspaceId: wsId, principal, uri: parsed.uri })
+      );
+      if (!partial) return null;
+      return {
+        uri: parsed.uri,
+        workspaceId: parsed.workspaceId,
+        pluginId: parsed.pluginId,
+        entityType: parsed.entityType,
+        entityId: parsed.entityId,
+        ...partial,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async listEntityLinks(
+    uri: string,
+    principal: Principal,
+    options?: { direction?: 'both' | 'out' | 'in'; relation?: string; includePreviews?: boolean }
+  ): Promise<EntityLink[]> {
+    const parsed = parseResourceUri(uri);
+    if (!parsed) throw new Error('Invalid Resource URI');
+    const wsId = principal.workspaceId || DEFAULT_WORKSPACE_ID;
+    if (parsed.workspaceId !== wsId) {
+      const err = new Error('Cannot list links for a resource outside your active workspace');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const links = await this.db.listEntityLinks(wsId, parsed.uri, options);
+    if (!options?.includePreviews) return links;
+    return Promise.all(
+      links.map(async (lnk) => ({
+        ...lnk,
+        fromPreview: await this.resolveEntityPreview(lnk.fromUri, principal),
+        toPreview: await this.resolveEntityPreview(lnk.toUri, principal),
+      }))
+    );
+  }
+
+  async emitDomainEvent<TData = Record<string, unknown>>(input: {
+    sourcePluginId: string;
+    type: string;
+    data: TData;
+    resourceUri?: string;
+    principal?: Principal;
+    workspaceId?: string;
+    version?: string;
+  }): Promise<DomainEventEnvelope<TData>> {
+    const wsId =
+      input.workspaceId ??
+      input.principal?.workspaceId ??
+      this.activeWorkspaceAls.getStore() ??
+      DEFAULT_WORKSPACE_ID;
+    const envelope: DomainEventEnvelope<TData> = {
+      eventId: `dev_${randomUUID().slice(0, 14)}`,
+      type: input.type.trim(),
+      version: input.version ?? '1',
+      workspaceId: wsId,
+      sourcePluginId: input.sourcePluginId,
+      actorId: input.principal?.id,
+      resourceUri: input.resourceUri,
+      timestamp: new Date().toISOString(),
+      data: input.data,
+    };
+    await this.db.appendDomainEvent(envelope as DomainEventEnvelope);
+
+    for (const sub of [...this.domainEventSubscribers]) {
+      if (!domainEventMatches(sub.pattern, envelope.type)) continue;
+      try {
+        await this.activeWorkspaceAls.run(wsId, async () => {
+          await sub.handler(envelope as DomainEventEnvelope);
+        });
+      } catch (err) {
+        console.warn(
+          `[domainEvents] Subscriber "${sub.pluginId}" failed handling "${envelope.type}":`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    this.broadcastRealtime({
+      topic: `domain:${envelope.type}`,
+      pluginId: input.sourcePluginId,
+      workspaceId: wsId,
+      payload: envelope,
+      timestamp: envelope.timestamp,
+      ephemeral: true,
+    });
+
+    return envelope;
+  }
+
+  async listDomainEvents(options: {
+    workspaceId: string;
+    typePrefix?: string;
+    resourceUri?: string;
+    limit?: number;
+  }): Promise<DomainEventEnvelope[]> {
+    return this.db.listDomainEvents(options);
+  }
+
+  listIntents(
+    principal: Principal | null,
+    acceptsType?: string
+  ): Array<IntentContribution & { pluginId: string }> {
+    const out: Array<IntentContribution & { pluginId: string }> = [];
+    for (const entry of this.plugins.values()) {
+      if (entry.record.status !== 'enabled') continue;
+      const intents = entry.record.manifest.ui.intents ?? [];
+      for (const intent of intents) {
+        if (acceptsType && !intent.acceptsTypes.includes(acceptsType) && !intent.acceptsTypes.includes('*')) {
+          continue;
+        }
+        if (
+          !intent.requiredPermission ||
+          (principal &&
+            this.policy.evaluate({ principal, requiredPermission: intent.requiredPermission }).allowed)
+        ) {
+          out.push({ ...intent, pluginId: entry.record.manifest.id });
+        }
+      }
+    }
+    return out;
   }
 
   listRegisteredTools(): RegisteredAiTool[] {
@@ -1421,6 +1781,7 @@ export class NebulaLoomKernel {
       demoBanner: demoConfig.demoBanner ?? null,
       navItems,
       slots: slotsRecord,
+      intents: this.listIntents(principal),
       declaredPermissions: this.listDeclaredPermissions(),
       plugins: this.listPlugins(),
     };
@@ -1540,19 +1901,13 @@ export class NebulaLoomKernel {
       },
 
       capabilities: {
-        register: <T>(capability: string, implementation: T) => {
-          const prev = this.capabilities.get(capability);
-          this.capabilities.set(capability, { pluginId, implementation });
-          entry.disposers.push(() => {
-            const cur = this.capabilities.get(capability);
-            if (cur?.pluginId === pluginId) {
-              if (prev) {
-                this.capabilities.set(capability, prev);
-              } else {
-                this.capabilities.delete(capability);
-              }
-            }
-          });
+        register: <T>(
+          capability: string,
+          implementation: T,
+          options?: { priority?: number; providerKey?: string }
+        ) => {
+          const dispose = this.registerCapabilityEntry(capability, pluginId, implementation, options);
+          entry.disposers.push(dispose);
         },
         get: <T>(capability: string) => this.getCapability<T>(capability),
         require: <T>(capability: string) => {
@@ -1562,7 +1917,26 @@ export class NebulaLoomKernel {
           }
           return impl;
         },
+        getAll: <T>(capability: string) => this.getCapabilities<T>(capability),
+        getByProvider: <T>(capability: string, pluginIdOrKey: string) =>
+          this.getCapabilityByProvider<T>(capability, pluginIdOrKey),
+        call: <TResult = unknown>(
+          capability: string,
+          method: string,
+          args: unknown[],
+          principal: Principal,
+          options?: { providerId?: string }
+        ) =>
+          this.invokeCapabilityRpc<TResult>({
+            capability,
+            method,
+            args,
+            principal,
+            callerPluginId: pluginId,
+            providerId: options?.providerId,
+          }),
         list: () => this.listCapabilities(),
+        listProviders: (capability?: string) => this.listCapabilityProviders(capability),
       },
 
       hooks: {
@@ -1622,6 +1996,82 @@ export class NebulaLoomKernel {
         },
       },
 
+      domainEvents: {
+        emit: <TData = Record<string, unknown>>(input: {
+          type: string;
+          data: TData;
+          resourceUri?: string;
+          principal?: Principal;
+          workspaceId?: string;
+          version?: string;
+        }) =>
+          this.emitDomainEvent<TData>({
+            sourcePluginId: pluginId,
+            ...input,
+          }),
+        on: <TData = Record<string, unknown>>(
+          pattern: string,
+          handler: DomainEventHandler<TData>
+        ) => {
+          const sub = {
+            pluginId,
+            pattern,
+            handler: handler as DomainEventHandler,
+          };
+          this.domainEventSubscribers.add(sub);
+          const off = () => {
+            this.domainEventSubscribers.delete(sub);
+          };
+          entry.disposers.push(off);
+          return off;
+        },
+        listRecent: (options) =>
+          this.listDomainEvents({
+            workspaceId: options?.workspaceId ?? this.activeWorkspaceAls.getStore() ?? DEFAULT_WORKSPACE_ID,
+            typePrefix: options?.typePrefix,
+            resourceUri: options?.resourceUri,
+            limit: options?.limit,
+          }),
+      },
+
+      links: {
+        link: (input) =>
+          this.createEntityLink({
+            ...input,
+            createdByPlugin: pluginId,
+          }),
+        unlink: (input) => this.removeEntityLink(input),
+        listFor: (uri, principal, options) => this.listEntityLinks(uri, principal, options),
+      },
+
+      scheduler: {
+        schedule: (options: ScheduleJobOptions) => {
+          const wsId =
+            options.workspaceId ?? this.activeWorkspaceAls.getStore() ?? DEFAULT_WORKSPACE_ID;
+          if (options.handler) {
+            const off = this.scheduler.registerHandler(pluginId, options.jobKey, options.handler);
+            entry.disposers.push(off);
+          }
+          return this.scheduler.schedule(pluginId, wsId, options);
+        },
+        registerHandler: (jobKey: string, handler: ScheduledJobHandler) => {
+          const off = this.scheduler.registerHandler(pluginId, jobKey, handler);
+          entry.disposers.push(off);
+          return off;
+        },
+        cancel: (jobKey: string, workspaceId?: string) =>
+          this.scheduler.cancel(
+            pluginId,
+            workspaceId ?? this.activeWorkspaceAls.getStore() ?? DEFAULT_WORKSPACE_ID,
+            jobKey
+          ),
+        listJobs: (workspaceId?: string) =>
+          this.scheduler.listJobs(
+            workspaceId ?? this.activeWorkspaceAls.getStore() ?? DEFAULT_WORKSPACE_ID,
+            pluginId
+          ),
+      },
+
       entities: {
         setExtension: async (entityType, entityId, namespace, data, principal) => {
           await this.db.setEntityExtension(entityType, entityId, namespace, pluginId, data);
@@ -1636,6 +2086,19 @@ export class NebulaLoomKernel {
           });
         },
         getExtensions: (entityType, entityId) => this.db.getEntityExtensions(entityType, entityId),
+        registerPreviewResolver: (entityType: string, resolver: EntityPreviewResolver) => {
+          const key = `${pluginId}:${entityType}`;
+          this.entityPreviewResolvers.set(key, resolver);
+          const off = () => {
+            if (this.entityPreviewResolvers.get(key) === resolver) {
+              this.entityPreviewResolvers.delete(key);
+            }
+          };
+          entry.disposers.push(off);
+          return off;
+        },
+        resolvePreview: (uri: string, principal: Principal) =>
+          this.resolveEntityPreview(uri, principal),
       },
 
       actions: {

@@ -1,4 +1,10 @@
-import type { AuditLogEntry } from '@nebulaloom/protocol';
+import type {
+  AuditLogEntry,
+  DomainEventEnvelope,
+  EntityLink,
+  ScheduledJobKind,
+  ScheduledJobRecord,
+} from '@nebulaloom/protocol';
 import type { PluginDatabase } from '@nebulaloom/sdk';
 import type { EncryptedBlob, SecretVaultStore } from '@nebulaloom/security';
 import { PGliteSqlBackend, type SqlBackend } from './db-backend.js';
@@ -14,6 +20,9 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_realtime_events\b/i,
   /\bcore_push_devices\b/i,
   /\bcore_instance_identity\b/i,
+  /\bcore_entity_links\b/i,
+  /\bcore_domain_events\b/i,
+  /\bcore_scheduled_jobs\b/i,
   /\bpublic\s*\./i,
   /\bpg_catalog\s*\./i,
   /\binformation_schema\s*\./i,
@@ -199,6 +208,61 @@ export class KernelDatabase {
         denylist_domains_json TEXT NOT NULL DEFAULT '[]',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS core_entity_links (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        from_uri TEXT NOT NULL,
+        to_uri TEXT NOT NULL,
+        relation TEXT NOT NULL DEFAULT 'related',
+        label TEXT,
+        created_by TEXT NOT NULL,
+        created_by_plugin TEXT NOT NULL,
+        metadata_json TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (workspace_id, from_uri, to_uri, relation)
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_entity_links_ws_from
+        ON core_entity_links (workspace_id, from_uri);
+      CREATE INDEX IF NOT EXISTS idx_core_entity_links_ws_to
+        ON core_entity_links (workspace_id, to_uri);
+
+      CREATE TABLE IF NOT EXISTS core_domain_events (
+        event_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        source_plugin_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        version TEXT NOT NULL DEFAULT '1',
+        actor_id TEXT,
+        resource_uri TEXT,
+        data_json TEXT NOT NULL DEFAULT '{}',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_domain_events_ws_time
+        ON core_domain_events (workspace_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_core_domain_events_ws_type
+        ON core_domain_events (workspace_id, type);
+
+      CREATE TABLE IF NOT EXISTS core_scheduled_jobs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        plugin_id TEXT NOT NULL,
+        job_key TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL,
+        cron_expr TEXT,
+        interval_ms BIGINT,
+        next_run_at TIMESTAMPTZ,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'active',
+        last_run_at TIMESTAMPTZ,
+        last_error TEXT,
+        run_count INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (workspace_id, plugin_id, job_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_scheduled_jobs_due
+        ON core_scheduled_jobs (status, next_run_at ASC);
     `);
   }
 
@@ -505,6 +569,336 @@ export class KernelDatabase {
         JSON.stringify(input.allowlistDomains),
         JSON.stringify(input.denylistDomains),
       ]
+    );
+  }
+
+  // ==================== Protocol v2: Entity Links, Domain Events & Scheduled Jobs ====================
+
+  async upsertEntityLink(input: {
+    id: string;
+    workspaceId: string;
+    fromUri: string;
+    toUri: string;
+    relation: string;
+    label?: string;
+    createdBy: string;
+    createdByPlugin: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<EntityLink> {
+    await this.coreQuery(
+      `INSERT INTO core_entity_links
+       (id, workspace_id, from_uri, to_uri, relation, label, created_by, created_by_plugin, metadata_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+       ON CONFLICT (workspace_id, from_uri, to_uri, relation) DO UPDATE SET
+         label = COALESCE(EXCLUDED.label, core_entity_links.label),
+         metadata_json = COALESCE(EXCLUDED.metadata_json, core_entity_links.metadata_json)`,
+      [
+        input.id,
+        input.workspaceId,
+        input.fromUri,
+        input.toUri,
+        input.relation,
+        input.label ?? null,
+        input.createdBy,
+        input.createdByPlugin,
+        input.metadata ? JSON.stringify(input.metadata) : null,
+      ]
+    );
+    const rows = await this.coreQuery<{
+      id: string;
+      workspace_id: string;
+      from_uri: string;
+      to_uri: string;
+      relation: string;
+      label: string | null;
+      created_by: string;
+      created_by_plugin: string;
+      metadata_json: string | null;
+      created_at: string | Date;
+    }>(
+      `SELECT * FROM core_entity_links WHERE workspace_id = $1 AND from_uri = $2 AND to_uri = $3 AND relation = $4 LIMIT 1`,
+      [input.workspaceId, input.fromUri, input.toUri, input.relation]
+    );
+    const r = rows[0]!;
+    return {
+      id: r.id,
+      workspaceId: r.workspace_id,
+      fromUri: r.from_uri,
+      toUri: r.to_uri,
+      relation: r.relation,
+      label: r.label ?? undefined,
+      createdBy: r.created_by,
+      createdByPlugin: r.created_by_plugin,
+      metadata: r.metadata_json ? (JSON.parse(r.metadata_json) as Record<string, unknown>) : undefined,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    };
+  }
+
+  async deleteEntityLink(input: {
+    workspaceId: string;
+    id?: string;
+    fromUri?: string;
+    toUri?: string;
+    relation?: string;
+  }): Promise<number> {
+    if (input.id) {
+      const deleted = await this.coreQuery<{ id: string }>(
+        `DELETE FROM core_entity_links WHERE workspace_id = $1 AND id = $2 RETURNING id`,
+        [input.workspaceId, input.id]
+      );
+      return deleted.length;
+    }
+    if (input.fromUri && input.toUri) {
+      if (input.relation) {
+        const deleted = await this.coreQuery<{ id: string }>(
+          `DELETE FROM core_entity_links WHERE workspace_id = $1 AND from_uri = $2 AND to_uri = $3 AND relation = $4 RETURNING id`,
+          [input.workspaceId, input.fromUri, input.toUri, input.relation]
+        );
+        return deleted.length;
+      }
+      const deleted = await this.coreQuery<{ id: string }>(
+        `DELETE FROM core_entity_links WHERE workspace_id = $1 AND from_uri = $2 AND to_uri = $3 RETURNING id`,
+        [input.workspaceId, input.fromUri, input.toUri]
+      );
+      return deleted.length;
+    }
+    return 0;
+  }
+
+  async listEntityLinks(
+    workspaceId: string,
+    uri: string,
+    options?: { direction?: 'both' | 'out' | 'in'; relation?: string }
+  ): Promise<EntityLink[]> {
+    const dir = options?.direction ?? 'both';
+    const params: unknown[] = [workspaceId, uri];
+    let where =
+      dir === 'out'
+        ? `workspace_id = $1 AND from_uri = $2`
+        : dir === 'in'
+          ? `workspace_id = $1 AND to_uri = $2`
+          : `workspace_id = $1 AND (from_uri = $2 OR to_uri = $2)`;
+    if (options?.relation) {
+      params.push(options.relation);
+      where += ` AND relation = $${params.length}`;
+    }
+    const rows = await this.coreQuery<{
+      id: string;
+      workspace_id: string;
+      from_uri: string;
+      to_uri: string;
+      relation: string;
+      label: string | null;
+      created_by: string;
+      created_by_plugin: string;
+      metadata_json: string | null;
+      created_at: string | Date;
+    }>(`SELECT * FROM core_entity_links WHERE ${where} ORDER BY created_at DESC LIMIT 200`, params);
+    return rows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      fromUri: r.from_uri,
+      toUri: r.to_uri,
+      relation: r.relation,
+      label: r.label ?? undefined,
+      createdBy: r.created_by,
+      createdByPlugin: r.created_by_plugin,
+      metadata: r.metadata_json ? (JSON.parse(r.metadata_json) as Record<string, unknown>) : undefined,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    }));
+  }
+
+  async appendDomainEvent(ev: DomainEventEnvelope): Promise<void> {
+    await this.coreQuery(
+      `INSERT INTO core_domain_events
+       (event_id, workspace_id, source_plugin_id, type, version, actor_id, resource_uri, data_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        ev.eventId,
+        ev.workspaceId,
+        ev.sourcePluginId,
+        ev.type,
+        ev.version,
+        ev.actorId ?? null,
+        ev.resourceUri ?? null,
+        JSON.stringify(ev.data ?? {}),
+        ev.timestamp,
+      ]
+    );
+  }
+
+  async listDomainEvents(options: {
+    workspaceId: string;
+    typePrefix?: string;
+    resourceUri?: string;
+    limit?: number;
+  }): Promise<DomainEventEnvelope[]> {
+    const params: unknown[] = [options.workspaceId];
+    const conds: string[] = ['workspace_id = $1'];
+    if (options.typePrefix) {
+      params.push(`${options.typePrefix}%`);
+      conds.push(`type LIKE $${params.length}`);
+    }
+    if (options.resourceUri) {
+      params.push(options.resourceUri);
+      conds.push(`resource_uri = $${params.length}`);
+    }
+    const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+    params.push(limit);
+    const rows = await this.coreQuery<{
+      event_id: string;
+      workspace_id: string;
+      source_plugin_id: string;
+      type: string;
+      version: string;
+      actor_id: string | null;
+      resource_uri: string | null;
+      data_json: string;
+      created_at: string | Date;
+    }>(
+      `SELECT * FROM core_domain_events WHERE ${conds.join(' AND ')} ORDER BY created_at DESC LIMIT $${params.length}`,
+      params
+    );
+    return rows.map((r) => ({
+      eventId: r.event_id,
+      workspaceId: r.workspace_id,
+      sourcePluginId: r.source_plugin_id,
+      type: r.type,
+      version: r.version,
+      actorId: r.actor_id ?? undefined,
+      resourceUri: r.resource_uri ?? undefined,
+      timestamp: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+      data: JSON.parse(r.data_json || '{}') as Record<string, unknown>,
+    }));
+  }
+
+  private mapScheduledJob(r: {
+    id: string;
+    workspace_id: string;
+    plugin_id: string;
+    job_key: string;
+    schedule_kind: string;
+    cron_expr: string | null;
+    interval_ms: string | number | null;
+    next_run_at: string | Date | null;
+    payload_json: string;
+    status: string;
+    last_run_at: string | Date | null;
+    last_error: string | null;
+    run_count: number;
+    created_at: string | Date;
+    updated_at: string | Date;
+  }): ScheduledJobRecord {
+    const iso = (v: string | Date | null) => (!v ? null : typeof v === 'string' ? v : v.toISOString());
+    return {
+      id: r.id,
+      workspaceId: r.workspace_id,
+      pluginId: r.plugin_id,
+      jobKey: r.job_key,
+      scheduleKind: r.schedule_kind as ScheduledJobKind,
+      cronExpr: r.cron_expr,
+      intervalMs: r.interval_ms !== null && r.interval_ms !== undefined ? Number(r.interval_ms) : null,
+      nextRunAt: iso(r.next_run_at),
+      payload: JSON.parse(r.payload_json || '{}') as Record<string, unknown>,
+      status: r.status as ScheduledJobRecord['status'],
+      lastRunAt: iso(r.last_run_at),
+      lastError: r.last_error,
+      runCount: Number(r.run_count ?? 0),
+      createdAt: iso(r.created_at)!,
+      updatedAt: iso(r.updated_at)!,
+    };
+  }
+
+  async upsertScheduledJob(input: {
+    id: string;
+    workspaceId: string;
+    pluginId: string;
+    jobKey: string;
+    scheduleKind: ScheduledJobKind;
+    cronExpr: string | null;
+    intervalMs: number | null;
+    nextRunAt: string;
+    payload: Record<string, unknown>;
+  }): Promise<ScheduledJobRecord> {
+    await this.coreQuery(
+      `INSERT INTO core_scheduled_jobs
+       (id, workspace_id, plugin_id, job_key, schedule_kind, cron_expr, interval_ms, next_run_at, payload_json, status, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', NOW())
+       ON CONFLICT (workspace_id, plugin_id, job_key) DO UPDATE SET
+         schedule_kind = EXCLUDED.schedule_kind,
+         cron_expr = EXCLUDED.cron_expr,
+         interval_ms = EXCLUDED.interval_ms,
+         next_run_at = EXCLUDED.next_run_at,
+         payload_json = EXCLUDED.payload_json,
+         status = 'active',
+         last_error = NULL,
+         updated_at = NOW()`,
+      [
+        input.id,
+        input.workspaceId,
+        input.pluginId,
+        input.jobKey,
+        input.scheduleKind,
+        input.cronExpr,
+        input.intervalMs,
+        input.nextRunAt,
+        JSON.stringify(input.payload),
+      ]
+    );
+    const rows = await this.coreQuery<Parameters<KernelDatabase['mapScheduledJob']>[0]>(
+      `SELECT * FROM core_scheduled_jobs WHERE workspace_id = $1 AND plugin_id = $2 AND job_key = $3 LIMIT 1`,
+      [input.workspaceId, input.pluginId, input.jobKey]
+    );
+    return this.mapScheduledJob(rows[0]!);
+  }
+
+  async deleteScheduledJob(workspaceId: string, pluginId: string, jobKey: string): Promise<boolean> {
+    const rows = await this.coreQuery<{ id: string }>(
+      `DELETE FROM core_scheduled_jobs WHERE workspace_id = $1 AND plugin_id = $2 AND job_key = $3 RETURNING id`,
+      [workspaceId, pluginId, jobKey]
+    );
+    return rows.length > 0;
+  }
+
+  async listScheduledJobs(workspaceId: string, pluginId?: string): Promise<ScheduledJobRecord[]> {
+    const params: unknown[] = [workspaceId];
+    let sql = `SELECT * FROM core_scheduled_jobs WHERE workspace_id = $1`;
+    if (pluginId) {
+      params.push(pluginId);
+      sql += ` AND plugin_id = $2`;
+    }
+    sql += ` ORDER BY updated_at DESC LIMIT 200`;
+    const rows = await this.coreQuery<Parameters<KernelDatabase['mapScheduledJob']>[0]>(sql, params);
+    return rows.map((r) => this.mapScheduledJob(r));
+  }
+
+  async listDueScheduledJobs(nowIso: string): Promise<ScheduledJobRecord[]> {
+    const rows = await this.coreQuery<Parameters<KernelDatabase['mapScheduledJob']>[0]>(
+      `SELECT * FROM core_scheduled_jobs
+       WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= $1
+       ORDER BY next_run_at ASC LIMIT 50`,
+      [nowIso]
+    );
+    return rows.map((r) => this.mapScheduledJob(r));
+  }
+
+  async recordScheduledJobRun(input: {
+    id: string;
+    status: ScheduledJobRecord['status'];
+    nextRunAt: string | null;
+    lastRunAt: string;
+    lastError: string | null;
+  }): Promise<void> {
+    await this.coreQuery(
+      `UPDATE core_scheduled_jobs
+       SET status = $1,
+           next_run_at = $2,
+           last_run_at = $3,
+           last_error = $4,
+           run_count = run_count + 1,
+           updated_at = NOW()
+       WHERE id = $5`,
+      [input.status, input.nextRunAt, input.lastRunAt, input.lastError, input.id]
     );
   }
 

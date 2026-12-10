@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { InteractiveCard, MessagingCapabilityV1 } from '@nebulaloom/protocol';
+import {
+  buildResourceUri,
+  type InteractiveCard,
+  type MessagingCapabilityV1,
+  type RtcCapabilityV1,
+} from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 
 /**
@@ -2101,6 +2106,30 @@ export const rtcTytalkPlugin = definePlugin({
         },
       });
 
+      if (docId) {
+        const meetingUri = buildResourceUri({
+          workspaceId: principal.workspaceId,
+          pluginId: 'official.rtc-tytalk',
+          entityType: 'meeting',
+          entityId: meeting.id,
+        });
+        const docUri = buildResourceUri({
+          workspaceId: principal.workspaceId,
+          pluginId: 'official.docs',
+          entityType: 'document',
+          entityId: docId,
+        });
+        await ctx.links
+          .link({
+            fromUri: meetingUri,
+            toUri: docUri,
+            relation: 'references',
+            label: title,
+            principal,
+          })
+          .catch(() => {});
+      }
+
       return { file, activeStage };
     });
 
@@ -2310,15 +2339,22 @@ export const rtcTytalkPlugin = definePlugin({
       return { stopped: true, stage: null };
     });
 
-    // Register standard cap:rtc/v1 capability
-    ctx.capabilities.register('cap:rtc/v1', {
-      provider: 'tytalk',
-      startMeeting: async (input: {
+    // Register standard cap:rtc/v1 capability (supports multi-provider coexistence with WebRTC P2P / LiveKit)
+    const rtcCapability: RtcCapabilityV1 & {
+      provider: string;
+      startMeeting: (input: {
         channelId?: string;
         hostId: string;
         hostName: string;
         workspaceId?: string;
-      }) => {
+      }) => Promise<unknown>;
+    } = {
+      provider: 'tytalk',
+      providerId: 'official.rtc-tytalk',
+      providerName: 'TyTalk Cloud RTC',
+      supportsP2P: false,
+      supportsScreenShare: true,
+      startMeeting: async (input) => {
         const fakePrincipal = {
           id: input.hostId,
           workspaceId: input.workspaceId || 'ws_default',
@@ -2330,6 +2366,90 @@ export const rtcTytalkPlugin = definePlugin({
         };
         return startMeetingFn({ channelId: input.channelId }, fakePrincipal);
       },
+      createRoom: async (input) => {
+        const fakePrincipal = {
+          id: input.creatorId,
+          workspaceId: input.workspaceId,
+          type: 'user' as const,
+          username: input.creatorId,
+          displayName: input.creatorName,
+          roles: ['member'],
+          permissions: ['rtc.meeting.start', 'im.message.send'],
+        };
+        const res = await startMeetingFn(
+          {
+            roomName: input.title,
+            channelId: input.channelId,
+            callType: input.mode ?? 'audio',
+          },
+          fakePrincipal
+        );
+        return {
+          meetingId: res.meeting.id,
+          roomId: res.meeting.roomId,
+          providerId: 'official.rtc-tytalk',
+          title: res.meeting.roomName,
+          status: res.meeting.status,
+        };
+      },
+      getRoomStatus: async ({ workspaceId, meetingId }) => {
+        const rows = await ctx.db.query<TytalkMeetingRow>(
+          'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2',
+          [meetingId, workspaceId]
+        );
+        const m = rows[0];
+        if (!m) return null;
+        return {
+          meetingId: m.id,
+          roomId: m.tytalk_room_id,
+          providerId: 'official.rtc-tytalk',
+          title: m.room_name,
+          status: m.status,
+          participantCount: 0,
+        };
+      },
+      endRoom: async ({ workspaceId, meetingId }) => {
+        await ctx.db.query(
+          `UPDATE meetings SET status = 'ended' WHERE id = $1 AND workspace_id = $2`,
+          [meetingId, workspaceId]
+        );
+        return { ok: true, status: 'ended' };
+      },
+      listActiveRooms: async (workspaceId) => {
+        const rows = await ctx.db.query<TytalkMeetingRow>(
+          `SELECT * FROM meetings WHERE workspace_id = $1 AND status = 'active' ORDER BY created_at DESC`,
+          [workspaceId]
+        );
+        return rows.map((m) => ({
+          meetingId: m.id,
+          roomId: m.tytalk_room_id,
+          providerId: 'official.rtc-tytalk',
+          title: m.room_name,
+          channelId: m.channel_id ?? undefined,
+          participantCount: 0,
+        }));
+      },
+    };
+    ctx.capabilities.register('cap:rtc/v1', rtcCapability, {
+      priority: 50,
+      providerKey: 'tytalk',
+    });
+
+    ctx.entities.registerPreviewResolver('meeting', async (meetingId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'rtc.meeting.start').allowed) return null;
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2',
+        [meetingId, workspaceId]
+      );
+      const m = rows[0];
+      if (!m) return null;
+      return {
+        title: m.room_name,
+        subtitle: `发起人：${m.host_name} · 房间 ${m.tytalk_room_id}`,
+        badge: m.status === 'active' ? '进行中' : '已结束',
+        icon: '🎥',
+        route: '/rtc',
+      };
     });
 
     // AI Tool registration

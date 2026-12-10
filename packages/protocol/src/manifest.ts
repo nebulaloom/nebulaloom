@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IntentContributionSchema } from './interop.js';
 
 export const PluginRuntimeTierSchema = z.enum([
   'in-process-trusted',
@@ -126,8 +127,9 @@ export const PluginManifestSchema = z.object({
       navItems: z.array(NavItemSchema).default([]),
       exposeSlots: z.array(z.string()).default([]),
       injectSlots: z.array(SlotContributionSchema).default([]),
+      intents: z.array(IntentContributionSchema).default([]),
     })
-    .default({ navItems: [], exposeSlots: [], injectSlots: [] }),
+    .default({ navItems: [], exposeSlots: [], injectSlots: [], intents: [] }),
   hooks: z
     .object({
       expose: z.array(z.string()).default([]),

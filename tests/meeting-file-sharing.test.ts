@@ -129,6 +129,32 @@ describe('NebulaLoom In-Meeting File Sharing & Stage Presentation', () => {
       capabilities: {
         register: (id: string, impl: unknown) => capabilities.set(id, impl),
         get: <T,>(id: string) => capabilities.get(id) as T | undefined,
+        getAll: <T,>(id: string) => (capabilities.has(id) ? [capabilities.get(id) as T] : []),
+        getByProvider: <T,>(id: string) => capabilities.get(id) as T | undefined,
+        call: async () => undefined,
+        listProviders: () => [],
+      },
+      entities: {
+        setExtension: async () => {},
+        getExtensions: async () => ({}),
+        registerPreviewResolver: () => {},
+        resolvePreview: async () => null,
+      },
+      links: {
+        link: async () => ({ id: 'lnk_mock', workspaceId: 'ws_default', fromUri: '', toUri: '', relation: 'references', createdByPluginId: 'official.rtc-tytalk', createdAt: new Date().toISOString() }),
+        unlink: async () => false,
+        listFor: async () => [],
+      },
+      domainEvents: {
+        emit: async () => ({ id: 'evt_mock', workspaceId: 'ws_default', topic: '', sourcePluginId: 'official.rtc-tytalk', payload: {}, createdAt: new Date().toISOString() }),
+        on: () => () => {},
+        listRecent: async () => [],
+      },
+      scheduler: {
+        schedule: async () => ({ id: 'job_mock', workspaceId: 'ws_default', pluginId: 'official.rtc-tytalk', jobKey: '', payload: {}, nextRunAt: new Date().toISOString(), status: 'active' as const, runCount: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }),
+        registerHandler: () => {},
+        cancel: async () => false,
+        listJobs: async () => [],
       },
       identity: {
         getDirectoryProvider: () => null,

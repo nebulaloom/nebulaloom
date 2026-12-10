@@ -1163,6 +1163,137 @@ export async function createNebulaLoomServer(
     return c.json({ ok: true });
   });
 
+  // ==================== Plugin Collaboration Protocol v2 (/api/interop) ====================
+
+  app.get('/api/interop/capabilities', async (c) => {
+    try {
+      await requirePrincipal(c);
+      const capability = c.req.query('capability')?.trim() || undefined;
+      return c.json({
+        ok: true,
+        capabilities: kernel.listCapabilities(),
+        providers: kernel.listCapabilityProviders(capability),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/interop/intents', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const acceptsType = c.req.query('acceptsType')?.trim() || undefined;
+      return c.json({
+        ok: true,
+        intents: kernel.listIntents(principal, acceptsType),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/interop/preview', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const uri = c.req.query('uri')?.trim() ?? '';
+      if (!uri) return c.json({ error: 'uri query param is required' }, 400);
+      const preview = await kernel.resolveEntityPreview(uri, principal);
+      if (!preview) return c.json({ error: 'Resource not found or inaccessible' }, 404);
+      return c.json({ ok: true, preview });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/interop/links', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const uri = c.req.query('uri')?.trim() ?? '';
+      if (!uri) return c.json({ error: 'uri query param is required' }, 400);
+      const directionRaw = c.req.query('direction');
+      const direction =
+        directionRaw === 'out' || directionRaw === 'in' || directionRaw === 'both'
+          ? directionRaw
+          : 'both';
+      const relation = c.req.query('relation')?.trim() || undefined;
+      const includePreviews = c.req.query('includePreviews') !== 'false';
+      const links = await kernel.listEntityLinks(uri, principal, {
+        direction,
+        relation,
+        includePreviews,
+      });
+      return c.json({ ok: true, links });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/interop/links', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        fromUri?: string;
+        toUri?: string;
+        relation?: string;
+        label?: string;
+        metadata?: Record<string, unknown>;
+      };
+      const link = await kernel.createEntityLink({
+        fromUri: String(body.fromUri ?? ''),
+        toUri: String(body.toUri ?? ''),
+        relation: body.relation ? String(body.relation) : undefined,
+        label: body.label ? String(body.label) : undefined,
+        metadata: body.metadata,
+        principal,
+      });
+      return c.json({ ok: true, link }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.delete('/api/interop/links/:id', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const res = await kernel.removeEntityLink({
+        id: c.req.param('id'),
+        principal,
+      });
+      return c.json({ ok: true, ...res });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/interop/events', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const typePrefix = c.req.query('typePrefix')?.trim() || undefined;
+      const resourceUri = c.req.query('resourceUri')?.trim() || undefined;
+      const limit = Number(c.req.query('limit') ?? 50);
+      const events = await kernel.listDomainEvents({
+        workspaceId: principal.workspaceId,
+        typePrefix,
+        resourceUri,
+        limit: Number.isFinite(limit) ? limit : 50,
+      });
+      return c.json({ ok: true, events });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/interop/jobs', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const pluginId = c.req.query('pluginId')?.trim() || undefined;
+      const jobs = await kernel.scheduler.listJobs(principal.workspaceId, pluginId);
+      return c.json({ ok: true, jobs });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   // ==================== Plugin Lifecycle & Licensing ====================
 
   app.get('/api/plugins', async (c) => {

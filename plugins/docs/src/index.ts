@@ -1,5 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { DirectoryProviderContract, MessagingCapabilityV1, Principal } from '@nebulaloom/protocol';
+import {
+  buildResourceUri,
+  type DirectoryProviderContract,
+  type DocsCapabilityV1,
+  type MessagingCapabilityV1,
+  type Principal,
+} from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 import {
   exportCsvString,
@@ -221,8 +227,19 @@ export const docsPlugin = definePlugin({
           requiredPermission: 'docs.read',
         },
       ],
-      exposeSlots: ['docs.toolbar.actions'],
+      exposeSlots: ['docs.toolbar.actions', 'docs.sidebar.tabs'],
       injectSlots: [],
+      intents: [
+        {
+          id: 'save_to_docs',
+          label: '保存到知识库文档',
+          description: '将选中的聊天消息、会议纪要或文本保存为团队知识库文档',
+          icon: 'book-open',
+          acceptsTypes: ['im.message', 'rtc.meeting', 'mail.message', 'text/plain'],
+          action: 'create_doc',
+          requiredPermission: 'docs.write',
+        },
+      ],
     },
     hooks: {
       expose: ['docs.afterSave'],
@@ -745,6 +762,31 @@ export const docsPlugin = definePlugin({
         metadata: { spaceId, docType, title },
       });
       ctx.events.publish('docs.updated', { action: 'create', docId: id, spaceId, docType });
+      const docUri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.docs',
+        entityType: 'document',
+        entityId: id,
+      });
+      if (typeof payload.sourceUri === 'string' && payload.sourceUri.startsWith('nl://')) {
+        await ctx.links
+          .link({
+            fromUri: docUri,
+            toUri: payload.sourceUri,
+            relation: 'generated_from',
+            label: title,
+            principal,
+          })
+          .catch(() => {});
+      }
+      void ctx.domainEvents
+        .emit({
+          type: 'docs.document.created',
+          resourceUri: docUri,
+          principal,
+          data: { docId: id, spaceId, title, docType },
+        })
+        .catch(() => {});
       return { doc: formatDoc(doc!, 'manage') };
     };
 
@@ -903,9 +945,146 @@ export const docsPlugin = definePlugin({
       };
     };
 
-    ctx.capabilities.register('cap:docs/v1', {
+    const docsCapability: DocsCapabilityV1 & {
+      createDoc: typeof createDocCore;
+      getPublicSharedDoc: typeof getPublicSharedDoc;
+    } = {
       createDoc: createDocCore,
       getPublicSharedDoc,
+      listSpaces: async (workspaceId: string) => {
+        const rows = await ctx.db.query<SpaceRow>(
+          'SELECT * FROM spaces WHERE workspace_id = $1 ORDER BY created_at ASC',
+          [workspaceId]
+        );
+        return rows.map((s) => ({
+          id: s.id,
+          name: s.name,
+          description: s.description ?? undefined,
+        }));
+      },
+      createDocument: async (input) => {
+        const syntheticPrincipal: Principal = {
+          id: input.authorId,
+          workspaceId: input.workspaceId,
+          type: 'user',
+          username: input.authorId,
+          displayName: input.authorName || input.authorId,
+          roles: ['member'],
+          permissions: ['docs.read', 'docs.write'],
+        };
+        const res = await createDocCore(
+          {
+            spaceId: input.spaceId,
+            parentId: input.parentId ?? null,
+            title: input.title,
+            docType: input.docType === 'sheet' || input.docType === 'pdf' ? input.docType : 'richtext',
+            contentMd: input.contentMarkdown ?? '',
+            contentHtml: input.contentHtml ?? '',
+          },
+          syntheticPrincipal
+        );
+        const uri = buildResourceUri({
+          workspaceId: input.workspaceId,
+          pluginId: 'official.docs',
+          entityType: 'document',
+          entityId: res.doc.id,
+        });
+        return {
+          id: res.doc.id,
+          spaceId: res.doc.spaceId,
+          title: res.doc.title,
+          docType: res.doc.docType,
+          uri,
+          route: `/docs?doc=${encodeURIComponent(res.doc.id)}`,
+        };
+      },
+      getDocument: async ({ workspaceId, docId }) => {
+        const [r] = await ctx.db.query<DocRow>(
+          'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+          [docId, workspaceId]
+        );
+        if (!r) return null;
+        return {
+          id: r.id,
+          spaceId: r.space_id,
+          title: r.title,
+          docType: r.doc_type,
+          summaryText: makeSnippet(r.content_md),
+          uri: buildResourceUri({
+            workspaceId,
+            pluginId: 'official.docs',
+            entityType: 'document',
+            entityId: r.id,
+          }),
+          route: `/docs?doc=${encodeURIComponent(r.id)}`,
+          updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+        };
+      },
+      appendContent: async ({ workspaceId, docId, markdown, authorId }) => {
+        const [r] = await ctx.db.query<DocRow>(
+          'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+          [docId, workspaceId]
+        );
+        if (!r) throw new Error(`Document "${docId}" not found`);
+        const nextMd = `${r.content_md || ''}\n\n${markdown}`.trim();
+        const nextVer = Number(r.version ?? 1) + 1;
+        await ctx.db.query(
+          `UPDATE documents SET content_md = $1, version = $2, updated_by = $3, updated_at = NOW() WHERE id = $4`,
+          [nextMd, nextVer, authorId, docId]
+        );
+        return { ok: true, version: nextVer };
+      },
+      searchDocuments: async ({ workspaceId, query, limit }) => {
+        const q = query.trim().toLowerCase();
+        const rows = await ctx.db.query<DocRow>(
+          'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
+          [workspaceId]
+        );
+        return rows
+          .filter((r) => !q || r.title.toLowerCase().includes(q) || r.content_md.toLowerCase().includes(q))
+          .slice(0, Math.min(50, limit ?? 20))
+          .map((r) => ({
+            id: r.id,
+            spaceId: r.space_id,
+            title: r.title,
+            docType: r.doc_type,
+            snippet: makeSnippet(r.content_md),
+            uri: buildResourceUri({
+              workspaceId,
+              pluginId: 'official.docs',
+              entityType: 'document',
+              entityId: r.id,
+            }),
+            route: `/docs?doc=${encodeURIComponent(r.id)}`,
+          }));
+      },
+    };
+
+    ctx.capabilities.register('cap:docs/v1', docsCapability, {
+      priority: 100,
+      providerKey: 'official.docs',
+    });
+
+    ctx.entities.registerPreviewResolver('document', async (docId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'docs.read').allowed) return null;
+      const [r] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, workspaceId]
+      );
+      if (!r) return null;
+      const grant = await getSingleDocGrant(r.id, principal.id);
+      if (resolveDocAccess(r, principal, grant) === 'none') return null;
+      const dt: DocType = r.doc_type === 'sheet' || r.doc_type === 'pdf' ? r.doc_type : 'richtext';
+      const badge = docTypeBadge(dt);
+      return {
+        title: r.title,
+        subtitle: makeSnippet(r.content_md) || r.source_filename || badge.label,
+        badge: `${badge.label} · v${r.version}`,
+        icon: badge.icon,
+        route: `/docs?doc=${encodeURIComponent(r.id)}`,
+        updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+        metadata: { docType: dt, spaceId: r.space_id, version: r.version },
+      };
     });
 
     // Cmd+K Global Search live provider across RichText, Excel Sheets, and PDFs (ACL-enforced by docs.read + per-doc ACL)

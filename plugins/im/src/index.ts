@@ -678,7 +678,54 @@ export const imPlugin = definePlugin({
       },
     };
 
-    ctx.capabilities.register('cap:messaging/v1', messagingCapability);
+    ctx.capabilities.register('cap:messaging/v1', messagingCapability, {
+      priority: 100,
+      providerKey: 'official.im',
+    });
+
+    ctx.entities.registerPreviewResolver('channel', async (channelId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'im.chat.read').allowed) return null;
+      const rows = await ctx.db.query<ChannelRow>(
+        'SELECT * FROM channels WHERE id = $1 AND workspace_id = $2',
+        [channelId, workspaceId]
+      );
+      const ch = rows[0];
+      if (!ch) return null;
+      const members = JSON.parse(ch.members_json || '[]') as string[];
+      if (ch.type === 'direct' && !members.includes(principal.id)) return null;
+      return {
+        title: ch.name,
+        subtitle: ch.type === 'direct' ? '单聊会话' : `团队群聊 · ${members.length} 人`,
+        badge: ch.type === 'direct' ? 'DM' : '群聊',
+        icon: ch.type === 'direct' ? '💬' : '👥',
+        route: `/im?channel=${encodeURIComponent(ch.id)}`,
+      };
+    });
+
+    ctx.entities.registerPreviewResolver('message', async (messageId, { workspaceId, principal }) => {
+      if (!ctx.security.checkPermission(principal, 'im.chat.read').allowed) return null;
+      const rows = await ctx.db.query<
+        MessageRow & { channel_name: string; channel_type: string; members_json: string }
+      >(
+        `SELECT m.*, c.name AS channel_name, c.type AS channel_type, c.members_json
+         FROM messages m
+         JOIN channels c ON c.id = m.channel_id
+         WHERE m.id = $1 AND c.workspace_id = $2`,
+        [messageId, workspaceId]
+      );
+      const m = rows[0];
+      if (!m) return null;
+      const members = JSON.parse(m.members_json || '[]') as string[];
+      if (m.channel_type === 'direct' && !members.includes(principal.id)) return null;
+      return {
+        title: `${m.sender_name} 在 ${m.channel_name}`,
+        subtitle: (m.text_content ?? '').slice(0, 120) || '[媒体/卡片消息]',
+        badge: '聊天消息',
+        icon: '💬',
+        route: `/im?channel=${encodeURIComponent(m.channel_id)}`,
+        updatedAt: typeof m.created_at === 'string' ? m.created_at : m.created_at.toISOString(),
+      };
+    });
 
     // ==================== Actions ====================
 
