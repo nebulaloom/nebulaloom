@@ -3,6 +3,7 @@ import {
   Building2,
   Check,
   Copy,
+  Globe,
   KeyRound,
   Loader2,
   Plus,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   createWorkspaceApi,
+  joinPublicLobbyApi,
   joinWorkspaceByInviteCodeApi,
   regenerateWorkspaceInviteCodeApi,
   switchWorkspaceApi,
@@ -52,13 +54,8 @@ export function WorkspaceSwitcherModal({
     workspaces.find((w) => w.id === bootstrap.principal?.workspaceId) ??
     workspaces[0] ??
     null;
-  const isAdmin = Boolean(
-    bootstrap.principal &&
-      (bootstrap.principal.roles.includes('admin') ||
-        bootstrap.principal.roles.includes('owner') ||
-        bootstrap.principal.permissions.includes('*') ||
-        bootstrap.principal.permissions.includes('core.plugins.manage') ||
-        bootstrap.principal.permissions.includes('org.users.manage'))
+  const isServerAdmin = Boolean(
+    bootstrap.principal?.isServerAdmin || bootstrap.principal?.isLocalSingleUser
   );
   const isMultiUser = bootstrap.authMode === 'multi-user';
 
@@ -139,6 +136,22 @@ export function WorkspaceSwitcherModal({
       onToast(
         l(`邀请码已重置为 ${res.inviteCode}（旧邀请码已失效）`, `Invite code rotated to ${res.inviteCode}`)
       );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleJoinLobby = async () => {
+    setBusyId('lobby');
+    try {
+      const res = await joinPublicLobbyApi();
+      onWorkspaceSwitched(
+        res.workspace.id,
+        l(`已加入并切换至「${res.workspace.name}」`, `Joined "${res.workspace.name}"`)
+      );
+      onClose();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -343,8 +356,35 @@ export function WorkspaceSwitcherModal({
                 </div>
               )}
 
-              {/* System Policy Switch for Workspace Creation (Admin Only) */}
-              {isMultiUser && isAdmin && (
+              {/* 1-Click Join Official Public Demo Lobby */}
+              {isMultiUser && bootstrap.publicLobby && !bootstrap.publicLobby.joined && (
+                <div className="rounded-xl bg-gradient-to-r from-sky-950/60 to-indigo-950/60 border border-sky-500/35 p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-sky-200 flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="truncate">{bootstrap.publicLobby.name}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300/85 mt-0.5 leading-relaxed">
+                      {l(
+                        '想和其他体验者一起测群聊与连麦？一键加入公开体验大厅（不会暴露您的个人体验空间数据）。',
+                        'Join the shared demo lobby to test group chat & calls with other visitors without exposing your private workspace.'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyId)}
+                    onClick={() => void handleJoinLobby()}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white shrink-0 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {busyId === 'lobby' && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {l('一键加入', 'Join Lobby')}
+                  </button>
+                </div>
+              )}
+
+              {/* System Policy Switch for Workspace Creation (Server Super Admin Only) */}
+              {isMultiUser && isServerAdmin && (
                 <label className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/75 border border-slate-800 px-3.5 py-3 cursor-pointer hover:border-slate-700">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
@@ -452,7 +492,7 @@ export function WorkspaceSwitcherModal({
                   required
                   value={inviteCodeInput}
                   onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
-                  placeholder="OL-XXXX-XXXX"
+                  placeholder="NL-XXXX-XXXX"
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono tracking-wider text-white uppercase focus:outline-none focus:border-emerald-500"
                 />
               </div>

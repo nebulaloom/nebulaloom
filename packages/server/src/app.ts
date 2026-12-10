@@ -252,7 +252,9 @@ export async function createNebulaLoomServer(
     const status =
       e.name === 'UnauthorizedError'
         ? 401
-        : e.name === 'PermissionDeniedError' ||
+        : e.name === 'RateLimitError'
+          ? 429
+          : e.name === 'PermissionDeniedError' ||
             e.name === 'EgressBlockedError' ||
             e.name === 'DatabaseIsolationError' ||
             e.name === 'AiDlpBlockedError'
@@ -937,6 +939,36 @@ export async function createNebulaLoomServer(
     }
   });
 
+    const extractClientIp = (c: { req: { header: (k: string) => string | undefined } }): string => {
+      const cf = c.req.header('cf-connecting-ip')?.trim();
+      if (cf) return cf;
+      const xff = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+      if (xff) return xff;
+      return c.req.header('x-real-ip')?.trim() || 'local';
+    };
+
+    const signupRateBuckets = new Map<string, number[]>();
+    const assertPublicSignupRateLimit = (c: { req: { header: (k: string) => string | undefined } }, action: string) => {
+      const maxPerWindow = Number(process.env.NEBULALOOM_SIGNUP_RATE_LIMIT ?? 20);
+      if (!Number.isFinite(maxPerWindow) || maxPerWindow <= 0) return;
+      const windowMs = 10 * 60 * 1000;
+      const now = Date.now();
+      const key = `${action}:${extractClientIp(c)}`;
+      const hits = (signupRateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+      if (hits.length >= maxPerWindow) {
+        const err = new Error('操作过于频繁，请 10 分钟后再试（防刷限流保护）');
+        err.name = 'RateLimitError';
+        throw err;
+      }
+      hits.push(now);
+      signupRateBuckets.set(key, hits);
+      if (signupRateBuckets.size > 4000) {
+        for (const [k, v] of signupRateBuckets.entries()) {
+          if (v.every((ts) => now - ts >= windowMs)) signupRateBuckets.delete(k);
+        }
+      }
+    };
+
   app.post('/api/workspaces/join', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -947,6 +979,22 @@ export async function createNebulaLoomServer(
       }
       const body = (await c.req.json()) as { inviteCode?: string };
       const res = await idp.joinWorkspaceByInviteCode(principal, String(body.inviteCode ?? ''), token);
+      const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [res.workspace];
+      return c.json({ ok: true, workspace: res.workspace, principal: res.principal, workspaces });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/join-lobby', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const token = extractToken(c);
+      const idp = kernel.getIdentityProvider();
+      if (!idp.joinPublicLobby) {
+        return c.json({ error: '当前服务器未开启公开体验大厅' }, 403);
+      }
+      const res = await idp.joinPublicLobby(principal, token);
       const workspaces = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [res.workspace];
       return c.json({ ok: true, workspace: res.workspace, principal: res.principal, workspaces });
     } catch (err) {
@@ -1038,6 +1086,68 @@ export async function createNebulaLoomServer(
         maxAge: 7 * 24 * 3600,
       });
       return c.json({ session });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/auth/register', async (c) => {
+    try {
+      assertPublicSignupRateLimit(c, 'register');
+      const idp = kernel.getIdentityProvider();
+      if (!idp.registerPublicUser) {
+        return c.json({ error: '当前服务器未开放公开自助注册' }, 403);
+      }
+      const body = (await c.req.json()) as {
+        username?: string;
+        displayName?: string;
+        email?: string;
+        password?: string;
+      };
+      const res = await idp.registerPublicUser({
+        username: String(body.username ?? ''),
+        displayName: body.displayName ? String(body.displayName) : undefined,
+        email: body.email ? String(body.email) : undefined,
+        password: String(body.password ?? ''),
+      });
+      setCookie(c, SESSION_COOKIE, res.session.token, {
+        httpOnly: true,
+        sameSite: 'Strict',
+        path: '/',
+        maxAge: 7 * 24 * 3600,
+      });
+      return c.json({ session: res.session, workspace: res.workspace }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/auth/guest', async (c) => {
+    try {
+      assertPublicSignupRateLimit(c, 'guest');
+      const idp = kernel.getIdentityProvider();
+      if (!idp.createGuestDemoSession) {
+        return c.json({ error: '当前服务器未开启一键访客体验模式' }, 403);
+      }
+      let body: { displayName?: string } = {};
+      try {
+        body = (await c.req.json()) as { displayName?: string };
+      } catch {
+        body = {};
+      }
+      const res = await idp.createGuestDemoSession({
+        displayName: body.displayName ? String(body.displayName) : undefined,
+      });
+      setCookie(c, SESSION_COOKIE, res.session.token, {
+        httpOnly: true,
+        sameSite: 'Strict',
+        path: '/',
+        maxAge: 7 * 24 * 3600,
+      });
+      return c.json(
+        { session: res.session, workspace: res.workspace, credentials: res.credentials },
+        201
+      );
     } catch (err) {
       return handleError(c, err);
     }
@@ -1328,7 +1438,8 @@ export async function createNebulaLoomServer(
 
   app.post('/api/harness/models/:id/test', async (c) => {
     try {
-      await requirePrincipal(c);
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.models.manage' });
       const result = await modelGateway.testModel(c.req.param('id'));
       return c.json(result);
     } catch (err) {

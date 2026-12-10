@@ -41,6 +41,7 @@ import {
   getRealtimeStatus,
   invokePluginAction,
   isNativeClient,
+  joinPublicLobbyApi,
   setActiveServerToken,
   subscribeRealtimeStatus,
   type BootstrapData,
@@ -792,6 +793,9 @@ function AuthenticatedWorkspaceApp() {
     return (
       <AuthGate
         requiresSetupAdmin={bootstrap.requiresSetupAdmin}
+        publicSignupEnabled={Boolean(bootstrap.publicSignupEnabled)}
+        guestQuickTryEnabled={Boolean(bootstrap.guestQuickTryEnabled)}
+        demoBanner={bootstrap.demoBanner ?? null}
         onAuthenticated={() => void loadBootstrap()}
         onSwitchServer={() => setServerGateOpen(true)}
       />
@@ -1761,6 +1765,43 @@ function AuthenticatedWorkspaceApp() {
             </button>
           </div>
         </header>
+
+        {/* Public Demo Banner (shown only on public sandbox servers like test.nebulaloom.com) */}
+        {bootstrap.demoBanner && (
+          <div className="px-3 sm:px-4 py-1.5 bg-indigo-950/60 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-100 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">{bootstrap.demoBanner}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {bootstrap.publicLobby && !bootstrap.publicLobby.joined && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void joinPublicLobbyApi()
+                      .then((res) => {
+                        handleWorkspaceSwitched(
+                          res.workspace.id,
+                          l(`已加入并切换至「${res.workspace.name}」`, `Joined "${res.workspace.name}"`)
+                        );
+                      })
+                      .catch((err) => showToast(err instanceof Error ? err.message : String(err), 'error'));
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-sky-600/80 hover:bg-sky-500 text-white font-semibold cursor-pointer"
+                >
+                  {l('一键加入公共体验大厅', 'Join Public Lobby')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(true)}
+                className="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-indigo-200 cursor-pointer"
+              >
+                {l('邀请好友 / 切团队', 'Invite / Switch Team')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active Call / Meeting Stage (Global overlay or floating capsule) */}
         {activeTytalkSession && (

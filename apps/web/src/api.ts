@@ -22,6 +22,8 @@ export interface Principal {
   roles: string[];
   permissions: string[];
   isLocalSingleUser?: boolean;
+  isServerAdmin?: boolean;
+  isGuest?: boolean;
   federatedHandle?: string;
   homeServer?: string;
   isExternal?: boolean;
@@ -95,6 +97,10 @@ export interface BootstrapData {
   activeWorkspace: WorkspaceSummary | null;
   canCreateWorkspace: boolean;
   allowMemberCreateWorkspace: boolean;
+  publicSignupEnabled?: boolean;
+  guestQuickTryEnabled?: boolean;
+  publicLobby?: { id: string; name: string; joined: boolean } | null;
+  demoBanner?: string | null;
   navItems: NavItem[];
   slots: Record<string, SlotContribution[]>;
   declaredPermissions: PermissionDecl[];
@@ -278,6 +284,42 @@ export function joinWorkspaceByInviteCodeApi(inviteCode: string): Promise<{
   return apiRequest('/api/workspaces/join', {
     method: 'POST',
     body: { inviteCode },
+  });
+}
+
+export function joinPublicLobbyApi(): Promise<{
+  ok: boolean;
+  workspace: WorkspaceSummary;
+  principal: Principal;
+  workspaces: WorkspaceSummary[];
+}> {
+  return apiRequest('/api/workspaces/join-lobby', {
+    method: 'POST',
+  });
+}
+
+export function registerPublicAccountApi(input: {
+  username: string;
+  displayName?: string;
+  password: string;
+}): Promise<{
+  session: { token: string; principal: Principal; expiresAt: string };
+  workspace: WorkspaceSummary;
+}> {
+  return apiRequest('/api/auth/register', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function createGuestDemoSessionApi(displayName?: string): Promise<{
+  session: { token: string; principal: Principal; expiresAt: string };
+  workspace: WorkspaceSummary;
+  credentials?: { username: string; password: string };
+}> {
+  return apiRequest('/api/auth/guest', {
+    method: 'POST',
+    body: displayName ? { displayName } : {},
   });
 }
 

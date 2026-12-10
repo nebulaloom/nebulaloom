@@ -210,7 +210,7 @@ describe('Phase 0 & Phase 1: Ed25519 HTTP Signing, Instance Identity & Multi-Wor
       const betaWs = betaCreate.json.workspace as { id: string; name: string; inviteCode: string };
       const betaPrincipal = betaCreate.json.principal as { workspaceId: string; roles: string[] };
       expect(betaWs.id).not.toBe('ws_default');
-      expect(betaWs.inviteCode).toMatch(/^OL-/);
+      expect(betaWs.inviteCode).toMatch(/^(NL|OL)-/);
       expect(betaPrincipal.workspaceId).toBe(betaWs.id);
       expect(betaPrincipal.roles).toContain('admin');
 

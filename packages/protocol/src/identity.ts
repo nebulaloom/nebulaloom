@@ -26,6 +26,41 @@ export interface CreateWorkspaceInput {
   description?: string;
 }
 
+export const SERVER_ADMIN_ONLY_PERMISSIONS = [
+  'core.plugins.manage',
+  'core.audit.read',
+  'core.ai.studio',
+  'core.models.manage',
+  'rtc.tytalk.configure',
+] as const;
+
+const SERVER_ADMIN_ONLY_SET = new Set<string>(SERVER_ADMIN_ONLY_PERMISSIONS);
+
+export function isServerAdminOnlyPermission(permission: string): boolean {
+  return SERVER_ADMIN_ONLY_SET.has(permission);
+}
+
+export interface PublicDemoConfig {
+  publicSignupEnabled: boolean;
+  guestQuickTryEnabled: boolean;
+  publicLobbyWorkspaceId?: string | null;
+  publicLobbyWorkspaceName?: string | null;
+  demoBanner?: string | null;
+}
+
+export interface PublicRegisterInput {
+  username: string;
+  password: string;
+  displayName?: string;
+  email?: string;
+}
+
+export interface PublicSignupSessionResult {
+  session: AuthSession;
+  workspace: WorkspaceSummary;
+  credentials?: { username: string; password: string };
+}
+
 export interface Principal {
   id: string;
   workspaceId: string;
@@ -38,6 +73,10 @@ export interface Principal {
   /** Effective resolved permissions granted to this principal in the active workspace */
   permissions: string[];
   isLocalSingleUser?: boolean;
+  /** True ONLY for instance-wide super admins allowed to manage global plugins, AI models, policies & audit logs */
+  isServerAdmin?: boolean;
+  /** True for ephemeral 1-click guest sandbox accounts */
+  isGuest?: boolean;
   /** Optional canonical federated handle, e.g. "@alice@test.nebulaloom.com" */
   federatedHandle?: string;
   /** Home server domain (empty or local domain for local users, remote domain for external peers) */
@@ -125,6 +164,14 @@ export interface IdentityProviderContract {
     actor: Principal,
     workspaceId: string
   ): Promise<{ workspaceId: string; inviteCode: string }>;
+  // ---- Public Multi-Tenant Demo / Self-Signup capabilities ----
+  getPublicDemoConfig?(): Promise<PublicDemoConfig>;
+  registerPublicUser?(input: PublicRegisterInput): Promise<PublicSignupSessionResult>;
+  createGuestDemoSession?(input?: { displayName?: string }): Promise<PublicSignupSessionResult>;
+  joinPublicLobby?(
+    actor: Principal,
+    sessionToken?: string | null
+  ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
 }
 
 /** cap:directory/v1 — Implemented by built-in local mode or org directory plugins */

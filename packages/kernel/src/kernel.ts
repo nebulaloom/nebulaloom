@@ -114,6 +114,10 @@ export interface UiBootstrapPayload {
   activeWorkspace: WorkspaceSummary | null;
   canCreateWorkspace: boolean;
   allowMemberCreateWorkspace: boolean;
+  publicSignupEnabled: boolean;
+  guestQuickTryEnabled: boolean;
+  publicLobby: { id: string; name: string; joined: boolean } | null;
+  demoBanner: string | null;
   navItems: Array<NavItem & { pluginId: string }>;
   slots: Record<string, Array<SlotContribution & { pluginId: string }>>;
   declaredPermissions: Array<PermissionDeclaration & { pluginId: string }>;
@@ -1377,6 +1381,30 @@ export class NebulaLoomKernel {
         (isAdminActor || creationPolicy.allowMemberCreateWorkspace)
     );
 
+    const demoConfig = identityProvider.getPublicDemoConfig
+      ? await identityProvider.getPublicDemoConfig().catch(() => ({
+          publicSignupEnabled: false,
+          guestQuickTryEnabled: false,
+          publicLobbyWorkspaceId: null,
+          publicLobbyWorkspaceName: null,
+          demoBanner: null,
+        }))
+      : {
+          publicSignupEnabled: false,
+          guestQuickTryEnabled: false,
+          publicLobbyWorkspaceId: null,
+          publicLobbyWorkspaceName: null,
+          demoBanner: null,
+        };
+    const publicLobby =
+      demoConfig.publicLobbyWorkspaceId && demoConfig.publicLobbyWorkspaceName
+        ? {
+            id: demoConfig.publicLobbyWorkspaceId,
+            name: demoConfig.publicLobbyWorkspaceName,
+            joined: workspaces.some((w) => w.id === demoConfig.publicLobbyWorkspaceId),
+          }
+        : null;
+
     return {
       authMode: identityProvider.mode,
       safeMode: this.safeMode,
@@ -1387,6 +1415,10 @@ export class NebulaLoomKernel {
       activeWorkspace,
       canCreateWorkspace,
       allowMemberCreateWorkspace: creationPolicy.allowMemberCreateWorkspace,
+      publicSignupEnabled: demoConfig.publicSignupEnabled,
+      guestQuickTryEnabled: demoConfig.guestQuickTryEnabled,
+      publicLobby,
+      demoBanner: demoConfig.demoBanner ?? null,
       navItems,
       slots: slotsRecord,
       declaredPermissions: this.listDeclaredPermissions(),

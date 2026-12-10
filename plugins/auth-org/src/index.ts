@@ -1,22 +1,35 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  AuthCredentials,
-  AuthSession,
-  CreateWorkspaceInput,
-  Department,
-  DirectoryProviderContract,
-  DirectoryUser,
-  IdentityProviderContract,
-  Principal,
-  RoleDefinition,
-  WorkspaceCreationPolicy,
-  WorkspaceSummary,
+import {
+  isServerAdminOnlyPermission,
+  type AuthCredentials,
+  type AuthSession,
+  type CreateWorkspaceInput,
+  type Department,
+  type DirectoryProviderContract,
+  type DirectoryUser,
+  type IdentityProviderContract,
+  type Principal,
+  type PublicDemoConfig,
+  type PublicRegisterInput,
+  type PublicSignupSessionResult,
+  type RoleDefinition,
+  type WorkspaceCreationPolicy,
+  type WorkspaceSummary,
 } from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 import { generateSecureToken, hashPassword, sha256Hex, verifyPassword } from '@nebulaloom/security';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_WS = 'ws_default';
+const PUBLIC_LOBBY_WS = 'ws_public_lobby';
+
+function envFlagTrue(raw: string | undefined): boolean {
+  return /^(1|true|yes|on)$/i.test((raw ?? '').trim());
+}
+
+function envFlagFalse(raw: string | undefined): boolean {
+  return /^(0|false|no|off)$/i.test((raw ?? '').trim());
+}
 
 interface WorkspaceRow extends Record<string, unknown> {
   id: string;
@@ -45,6 +58,8 @@ interface MembershipJoinedRow extends Record<string, unknown> {
   direct_denies_json?: string | null;
   status: 'active' | 'disabled';
   account_status?: 'active' | 'disabled';
+  is_server_admin?: boolean;
+  is_guest?: boolean;
   last_login_at?: Date | string | null;
   created_at: Date | string;
 }
@@ -54,7 +69,7 @@ type UserRow = MembershipJoinedRow;
 function generateInviteCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const raw = randomUUID().replace(/-/g, '');
-  let out = 'OL-';
+  let out = 'NL-';
   for (let i = 0; i < 8; i++) {
     if (i === 4) out += '-';
     const byte = parseInt(raw.slice(i * 2, i * 2 + 2), 16);
@@ -260,6 +275,8 @@ export const authOrgPlugin = definePlugin({
       ALTER TABLE users ADD COLUMN IF NOT EXISTS direct_grants_json TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS direct_denies_json TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS is_server_admin BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
 
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS leader_user_id TEXT;
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
@@ -433,6 +450,29 @@ export const authOrgPlugin = definePlugin({
       [JSON.stringify({ allowMemberCreateWorkspace: false })]
     );
 
+    // Lossless backfill: ensure existing ws_default admins become server super admins on upgrade
+    const existingServerAdmins = await ctx.db.query<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM users WHERE is_server_admin = TRUE`
+    );
+    if (Number(existingServerAdmins[0]?.c ?? 0) === 0) {
+      const wsDefaultMembers = await ctx.db.query<{ user_id: string; roles_json: string }>(
+        `SELECT user_id, roles_json FROM workspace_memberships WHERE workspace_id = $1 ORDER BY joined_at ASC`,
+        [DEFAULT_WS]
+      );
+      const adminIds = wsDefaultMembers
+        .filter((m) => parseStringArray(m.roles_json).includes('admin'))
+        .map((m) => m.user_id);
+      const promoteIds =
+        adminIds.length > 0
+          ? adminIds
+          : wsDefaultMembers[0]?.user_id
+            ? [wsDefaultMembers[0].user_id]
+            : [];
+      for (const uid of promoteIds) {
+        await ctx.db.query(`UPDATE users SET is_server_admin = TRUE WHERE id = $1`, [uid]);
+      }
+    }
+
     await seedWorkspaceBaseline(DEFAULT_WS);
 
     const syncedRows = await ctx.db.query<{ workspace_id: string; perm_key: string }>(
@@ -565,19 +605,44 @@ export const authOrgPlugin = definePlugin({
       workspaceId: string,
       roleKeys: string[],
       directGrants: string[] = [],
-      directDenies: string[] = []
+      directDenies: string[] = [],
+      isServerAdmin = false
     ): Promise<string[]> => {
       const rolePerms = await resolvePermissionsForRoles(workspaceId, roleKeys);
-      if (rolePerms.includes('*')) {
-        return ['*'];
-      }
       const denySet = new Set(directDenies);
+      if (rolePerms.includes('*')) {
+        if (isServerAdmin) {
+          return ['*'];
+        }
+        // Workspace Admin (non-server-admin): full control inside their own workspace,
+        // strictly excluding instance-global server-admin permissions.
+        const workspaceScopedPerms = new Set<string>();
+        for (const decl of ctx.security.listDeclaredPermissions()) {
+          if (!isServerAdminOnlyPermission(decl.key) && !denySet.has(decl.key)) {
+            workspaceScopedPerms.add(decl.key);
+          }
+        }
+        for (const p of [
+          'org.users.manage',
+          'org.roles.manage',
+          'org.departments.manage',
+          'org.directory.read',
+          'core.ai.use',
+        ]) {
+          if (!denySet.has(p)) workspaceScopedPerms.add(p);
+        }
+        return [...workspaceScopedPerms];
+      }
       const effective = new Set<string>();
       for (const p of rolePerms) {
-        if (!denySet.has(p)) effective.add(p);
+        if (!denySet.has(p) && (isServerAdmin || !isServerAdminOnlyPermission(p))) {
+          effective.add(p);
+        }
       }
       for (const p of directGrants) {
-        if (p !== '*' && !denySet.has(p)) effective.add(p);
+        if (p !== '*' && !denySet.has(p) && (isServerAdmin || !isServerAdminOnlyPermission(p))) {
+          effective.add(p);
+        }
       }
       return [...effective];
     };
@@ -599,11 +664,131 @@ export const authOrgPlugin = definePlugin({
         m.direct_denies_json,
         m.status,
         u.status AS account_status,
+        u.is_server_admin,
+        u.is_guest,
         u.last_login_at,
         COALESCE(m.joined_at, u.created_at) AS created_at
       FROM workspace_memberships m
       JOIN users u ON u.id = m.user_id
     `;
+
+    const readPublicDemoConfig = (): PublicDemoConfig => {
+      const publicSignupEnabled = envFlagTrue(process.env.NEBULALOOM_PUBLIC_SIGNUP);
+      const guestEnv = process.env.NEBULALOOM_GUEST_QUICK_TRY;
+      const guestQuickTryEnabled =
+        guestEnv !== undefined && guestEnv.trim() !== ''
+          ? envFlagTrue(guestEnv)
+          : publicSignupEnabled;
+      const lobbyEnv = process.env.NEBULALOOM_PUBLIC_LOBBY;
+      const publicLobbyEnabled =
+        lobbyEnv !== undefined && lobbyEnv.trim() !== ''
+          ? !envFlagFalse(lobbyEnv) && envFlagTrue(lobbyEnv)
+          : publicSignupEnabled;
+      const lobbyName =
+        (process.env.NEBULALOOM_PUBLIC_LOBBY_NAME ?? '').trim() || 'NebulaLoom 官方体验大厅';
+      const customBanner = (process.env.NEBULALOOM_DEMO_BANNER ?? '').trim();
+      const demoBanner =
+        customBanner ||
+        (publicSignupEnabled || guestQuickTryEnabled
+          ? '官方多团队体验环境 · 当前拥有个人独立隔离空间，可随时一键加入「官方体验大厅」与他人联调（请勿存放生产机密数据）'
+          : null);
+      return {
+        publicSignupEnabled,
+        guestQuickTryEnabled,
+        publicLobbyWorkspaceId: publicLobbyEnabled ? PUBLIC_LOBBY_WS : null,
+        publicLobbyWorkspaceName: publicLobbyEnabled ? lobbyName : null,
+        demoBanner,
+      };
+    };
+
+    const ensurePublicLobbyWorkspace = async (): Promise<WorkspaceRow> => {
+      const cfg = readPublicDemoConfig();
+      const lobbyName = cfg.publicLobbyWorkspaceName || 'NebulaLoom 官方体验大厅';
+      const existing = await ctx.db.query<WorkspaceRow>(
+        'SELECT * FROM workspaces WHERE id = $1',
+        [PUBLIC_LOBBY_WS]
+      );
+      if (existing[0]) {
+        await seedWorkspaceBaseline(PUBLIC_LOBBY_WS, lobbyName);
+        await syncNewPluginDefaultPermissions(PUBLIC_LOBBY_WS);
+        return existing[0];
+      }
+      await ctx.db.query(
+        `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
+         VALUES ($1, 'public-lobby', $2, '面向所有体验者的公开多人群聊、协同文档与会议体验大厅', 'system', $3, 'active')
+         ON CONFLICT (id) DO NOTHING`,
+        [PUBLIC_LOBBY_WS, lobbyName, generateInviteCode()]
+      );
+      await seedWorkspaceBaseline(PUBLIC_LOBBY_WS, lobbyName);
+      await syncNewPluginDefaultPermissions(PUBLIC_LOBBY_WS);
+      const rows = await ctx.db.query<WorkspaceRow>('SELECT * FROM workspaces WHERE id = $1', [
+        PUBLIC_LOBBY_WS,
+      ]);
+      return rows[0]!;
+    };
+
+    const provisionSandboxAccount = async (opts: {
+      username: string;
+      displayName: string;
+      email: string;
+      password: string;
+      isGuest: boolean;
+    }): Promise<PublicSignupSessionResult> => {
+      const id = `usr_${randomUUID().slice(0, 10)}`;
+      const hash = hashPassword(opts.password);
+      const wsId = `ws_${randomUUID().slice(0, 8)}`;
+      const wsName = `${opts.displayName} 的体验空间`.slice(0, 60);
+      const slug = `sandbox-${opts.username.replace(/[^a-z0-9]+/g, '-').slice(0, 18)}-${randomUUID().slice(0, 5)}`;
+      const inviteCode = generateInviteCode();
+
+      await ctx.db.query(
+        `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
+         VALUES ($1, $2, $3, '个人独立隔离体验空间 · 可邀请好友加入联调，与其他体验者数据严格隔离', $4, $5, 'active')`,
+        [wsId, slug, wsName, id, inviteCode]
+      );
+      await seedWorkspaceBaseline(wsId, wsName);
+      await syncNewPluginDefaultPermissions(wsId);
+
+      await ctx.db.query(
+        `INSERT INTO users
+         (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, is_server_admin, is_guest, last_login_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '[]', '[]', 'active', FALSE, $9, NOW())`,
+        [
+          id,
+          wsId,
+          opts.username,
+          opts.displayName,
+          opts.email,
+          hash,
+          rootDeptIdFor(wsId),
+          JSON.stringify(['admin']),
+          opts.isGuest,
+        ]
+      );
+      await ctx.db.query(
+        `INSERT INTO workspace_memberships
+         (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+         VALUES ($1, $2, $3, $4, '[]', '[]', 'active')`,
+        [wsId, id, rootDeptIdFor(wsId), JSON.stringify(['admin'])]
+      );
+
+      const member = (await loadMemberRow(wsId, id))!;
+      const session = await issueSession(member, wsId);
+      const allWs = await listUserWorkspaces(id);
+      const workspace = allWs.find((w) => w.id === wsId)!;
+      await ctx.security.audit({
+        principal: session.principal,
+        action: opts.isGuest ? 'auth.guest_quick_try' : 'auth.public_register',
+        resource: wsId,
+        decision: 'allow',
+        metadata: { username: opts.username, isGuest: opts.isGuest, workspaceId: wsId },
+      });
+      return {
+        session,
+        workspace,
+        ...(opts.isGuest ? { credentials: { username: opts.username, password: opts.password } } : {}),
+      };
+    };
 
     const loadMemberRow = async (
       workspaceId: string,
@@ -685,11 +870,13 @@ export const authOrgPlugin = definePlugin({
       const roles = parseStringArray(row.roles_json);
       const directGrants = parseStringArray(row.direct_grants_json);
       const directDenies = parseStringArray(row.direct_denies_json);
+      const isServerAdmin = Boolean(row.is_server_admin);
       const permissions = await resolveEffectivePermissions(
         row.workspace_id,
         roles,
         directGrants,
-        directDenies
+        directDenies,
+        isServerAdmin
       );
       return {
         id: row.id,
@@ -702,6 +889,8 @@ export const authOrgPlugin = definePlugin({
         roles,
         permissions,
         isLocalSingleUser: false,
+        isServerAdmin,
+        isGuest: Boolean(row.is_guest),
       };
     };
 
@@ -857,12 +1046,24 @@ export const authOrgPlugin = definePlugin({
       ) => {
         const policy = await getWorkspaceCreationPolicy();
         const isAdminActor =
+          actor.isServerAdmin === true ||
           actor.roles.includes('admin') ||
           actor.roles.includes('owner') ||
           actor.permissions.includes('*') ||
           actor.permissions.includes('core.plugins.manage');
         if (!isAdminActor && !policy.allowMemberCreateWorkspace) {
           throw new Error('当前系统仅允许管理员创建新团队，可在组织权限设置中放开给普通成员');
+        }
+        const demoCfg = readPublicDemoConfig();
+        if (!actor.isServerAdmin && (demoCfg.publicSignupEnabled || demoCfg.guestQuickTryEnabled)) {
+          const maxWs = Math.max(1, Number(process.env.NEBULALOOM_MAX_USER_WORKSPACES ?? 3) || 3);
+          const owned = await ctx.db.query<{ c: string }>(
+            `SELECT COUNT(*)::text AS c FROM workspaces WHERE owner_user_id = $1 AND status = 'active'`,
+            [actor.id]
+          );
+          if (Number(owned[0]?.c ?? 0) >= maxWs) {
+            throw new Error(`体验环境每个账号最多创建 ${maxWs} 个独立团队空间`);
+          }
         }
         const name = String(input.name ?? '').trim();
         const description = String(input.description ?? '').trim();
@@ -974,14 +1175,8 @@ export const authOrgPlugin = definePlugin({
       },
       getWorkspaceCreationPolicy,
       setWorkspaceCreationPolicy: async (actor: Principal, policy: WorkspaceCreationPolicy) => {
-        const isAdminActor =
-          actor.roles.includes('admin') ||
-          actor.roles.includes('owner') ||
-          actor.permissions.includes('*') ||
-          actor.permissions.includes('core.plugins.manage') ||
-          actor.permissions.includes('org.users.manage');
-        if (!isAdminActor) {
-          throw new Error('仅管理员可修改「新建团队」系统策略');
+        if (actor.isServerAdmin !== true && !actor.isLocalSingleUser) {
+          throw new Error('仅平台实例超级管理员可修改全局「新建团队」系统策略');
         }
         const next: WorkspaceCreationPolicy = {
           allowMemberCreateWorkspace: Boolean(policy.allowMemberCreateWorkspace),
@@ -1017,6 +1212,119 @@ export const authOrgPlugin = definePlugin({
           decision: 'allow',
         });
         return { workspaceId, inviteCode: nextCode };
+      },
+      getPublicDemoConfig: async () => readPublicDemoConfig(),
+      registerPublicUser: async (input: PublicRegisterInput) => {
+        const cfg = readPublicDemoConfig();
+        if (!cfg.publicSignupEnabled) {
+          const err = new Error('当前服务器未开放公开自助注册，请联系组织管理员创建账号');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const hasAny = await identityProvider.hasUsers!();
+        if (!hasAny) {
+          throw new Error('服务器尚未初始化首个超级管理员，请先完成初始化');
+        }
+        const username = String(input.username ?? '').trim().toLowerCase();
+        const password = String(input.password ?? '');
+        const displayName = String(input.displayName ?? '').trim() || username;
+        const email =
+          input.email && String(input.email).trim()
+            ? String(input.email).trim()
+            : `${username}@demo.nebulaloom.local`;
+        if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+          throw new Error('用户名仅支持 3-32 位小写字母、数字和 ._-');
+        }
+        if (['admin', 'root', 'system', 'owner', 'superadmin'].includes(username)) {
+          throw new Error('该用户名为系统保留名称，请换一个用户名');
+        }
+        if (displayName.length > 40) {
+          throw new Error('显示昵称不能超过 40 字');
+        }
+        if (password.length < 6 || password.length > 128) {
+          throw new Error('密码长度需为 6-128 位');
+        }
+        const conflict = await ctx.db.query<{ id: string }>(
+          'SELECT id FROM users WHERE username = $1',
+          [username]
+        );
+        if (conflict.length > 0) {
+          throw new Error(`用户名 @${username} 已被注册，请更换或直接登录`);
+        }
+        return provisionSandboxAccount({
+          username,
+          displayName,
+          email,
+          password,
+          isGuest: false,
+        });
+      },
+      createGuestDemoSession: async (input?: { displayName?: string }) => {
+        const cfg = readPublicDemoConfig();
+        if (!cfg.guestQuickTryEnabled) {
+          const err = new Error('当前服务器未开启一键访客体验模式');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const hasAny = await identityProvider.hasUsers!();
+        if (!hasAny) {
+          throw new Error('服务器尚未初始化首个超级管理员，请先完成初始化');
+        }
+        const suffix = randomUUID().replace(/-/g, '').slice(0, 6);
+        const username = `guest_${suffix}`;
+        const rawName = String(input?.displayName ?? '').trim();
+        const displayName = rawName && rawName.length <= 32 ? rawName : `体验官-${suffix.slice(0, 4).toUpperCase()}`;
+        const password = `nl_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        return provisionSandboxAccount({
+          username,
+          displayName,
+          email: `${username}@guest.nebulaloom.local`,
+          password,
+          isGuest: true,
+        });
+      },
+      joinPublicLobby: async (actor: Principal, sessionToken?: string | null) => {
+        const cfg = readPublicDemoConfig();
+        if (!cfg.publicLobbyWorkspaceId) {
+          const err = new Error('当前服务器未启用公开体验大厅');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const lobby = await ensurePublicLobbyWorkspace();
+        const existing = await loadMemberRow(lobby.id, actor.id);
+        if (existing && existing.status !== 'active') {
+          throw new Error('您已被移出公开体验大厅');
+        }
+        if (!existing) {
+          await ctx.db.query(
+            `INSERT INTO workspace_memberships
+             (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
+             VALUES ($1, $2, $3, $4, '[]', '[]', 'active')
+             ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+            [lobby.id, actor.id, defaultMemberDeptIdFor(lobby.id), JSON.stringify(['member'])]
+          );
+        }
+        if (sessionToken) {
+          await ctx.db.query(
+            'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
+            [lobby.id, sha256Hex(sessionToken)]
+          );
+        }
+        const member = (await loadMemberRow(lobby.id, actor.id))!;
+        const principal = await userRowToPrincipal(member);
+        const allWs = await listUserWorkspaces(actor.id);
+        const workspace = allWs.find((w) => w.id === lobby.id)!;
+        await ctx.security.audit({
+          principal,
+          action: 'workspace.join_public_lobby',
+          resource: lobby.id,
+          decision: 'allow',
+          metadata: { alreadyMember: Boolean(existing) },
+        });
+        if (!existing) {
+          ctx.events.publish('org.updated', { entity: 'user', action: 'join', id: actor.id }, undefined, lobby.id);
+        }
+        return { workspace, principal };
       },
     };
 
@@ -1105,8 +1413,8 @@ export const authOrgPlugin = definePlugin({
       const hash = hashPassword(password);
 
       await ctx.db.query(
-        `INSERT INTO users (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'dept_hq', $7, 'active')`,
+        `INSERT INTO users (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, status, is_server_admin, is_guest)
+         VALUES ($1, $2, $3, $4, $5, $6, 'dept_hq', $7, 'active', TRUE, FALSE)`,
         [id, DEFAULT_WS, username, displayName, email, hash, JSON.stringify(['admin'])]
       );
       await ctx.db.query(
@@ -1245,6 +1553,10 @@ export const authOrgPlugin = definePlugin({
     /** Invite/add an existing account on this server into the current workspace by exact username */
     ctx.actions.register('add_existing_member', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'org.users.manage');
+      const demoCfg = readPublicDemoConfig();
+      if ((demoCfg.publicSignupEnabled || demoCfg.guestQuickTryEnabled) && principal.isServerAdmin !== true) {
+        throw new Error('公开体验模式下请使用「团队邀请码」邀请其他用户加入，禁止直接按用户名拉取陌生账号');
+      }
       const username = String(payload.username ?? '').trim().toLowerCase().replace(/^@/, '');
       if (!username) throw new Error('请输入要加入本团队的账号用户名');
       const roles =
@@ -1598,6 +1910,18 @@ export const authOrgPlugin = definePlugin({
       }
       const member = await loadMemberRow(principal.workspaceId, userId);
       if (!member) throw new Error('目标成员不存在');
+      if (principal.isServerAdmin !== true) {
+        if (member.is_server_admin) {
+          throw new Error('无权修改平台实例超级管理员的密码');
+        }
+        const otherWs = await ctx.db.query<{ c: string }>(
+          'SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1 AND workspace_id <> $2',
+          [userId, principal.workspaceId]
+        );
+        if (Number(otherWs[0]?.c ?? 0) > 0) {
+          throw new Error('该成员同时属于其他团队，仅平台超管或本人可修改其账号密码');
+        }
+      }
       const nextHash = hashPassword(newPassword);
       await ctx.db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [nextHash, userId]);
       if (revokeSessions) {
@@ -1619,10 +1943,21 @@ export const authOrgPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'org.users.manage');
       const userId = String(payload.userId ?? '').trim();
       if (!userId) throw new Error('缺少目标成员 userId');
-      const deleted = await ctx.db.query<{ token_hash: string }>(
-        'DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash',
-        [userId]
-      );
+      const member = await loadMemberRow(principal.workspaceId, userId);
+      if (!member) throw new Error('目标成员不存在');
+      if (principal.isServerAdmin !== true && member.is_server_admin) {
+        throw new Error('无权强制下线平台实例超级管理员');
+      }
+      const deleted =
+        principal.isServerAdmin === true
+          ? await ctx.db.query<{ token_hash: string }>(
+              'DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash',
+              [userId]
+            )
+          : await ctx.db.query<{ token_hash: string }>(
+              'DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2 RETURNING token_hash',
+              [userId, principal.workspaceId]
+            );
       await ctx.security.audit({
         principal,
         action: 'org.user.sessions.revoke',
@@ -1644,6 +1979,9 @@ export const authOrgPlugin = definePlugin({
       }
       const target = await loadMemberRow(principal.workspaceId, userId);
       if (!target) throw new Error('目标成员不存在');
+      if (principal.isServerAdmin !== true && target.is_server_admin) {
+        throw new Error('无权移出平台实例超级管理员');
+      }
 
       await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
         u.id === userId

@@ -21,6 +21,7 @@ export const LOCAL_OWNER_PRINCIPAL: Principal = {
   roles: ['owner', 'admin', 'member'],
   permissions: ['*'],
   isLocalSingleUser: true,
+  isServerAdmin: true,
 };
 
 /**

@@ -1,4 +1,9 @@
-import type { PermissionDiff, PluginManifest, Principal } from '@nebulaloom/protocol';
+import {
+  isServerAdminOnlyPermission,
+  type PermissionDiff,
+  type PluginManifest,
+  type Principal,
+} from '@nebulaloom/protocol';
 
 export interface PolicyEvaluationInput {
   principal: Principal;
@@ -48,6 +53,13 @@ export class PolicyEngine {
       return {
         allowed: false,
         reason: `User "${principal.username}" lacks required permission "${requiredPermission}"`,
+      };
+    }
+
+    if (principal.isServerAdmin === false && isServerAdminOnlyPermission(requiredPermission)) {
+      return {
+        allowed: false,
+        reason: `Permission "${requiredPermission}" requires instance server administrator privileges`,
       };
     }
 
