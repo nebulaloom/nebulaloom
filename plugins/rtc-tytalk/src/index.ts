@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import {
   buildResourceUri,
   type InteractiveCard,
@@ -46,6 +46,77 @@ export function buildTytalkUid(username: string, userId: string): string {
 interface TytalkConfigRow extends Record<string, unknown> {
   key: string;
   value: string;
+}
+
+export interface TytalkCloudEntitlement {
+  tenant_id: string;
+  ns: string;
+  tenant_name: string;
+  status: string;
+  source_product: string;
+  plan_code: string;
+  plan_name: string;
+  monthly_price_usd: number;
+  max_rooms: number;
+  max_listeners: number;
+  max_participants_per_room: number;
+  monthly_free_minutes: number;
+  monthly_used_minutes: number;
+  monthly_remaining_minutes: number;
+  allow_video: boolean;
+  allow_screen: boolean;
+  allow_recording: boolean;
+  credit_balance_usd: number;
+  quota_exhausted: boolean;
+  claimed: boolean;
+}
+
+export interface NebulaMeetingPolicy {
+  planCode: string;
+  planName: string;
+  unlimited: boolean;
+  timerActive: boolean;
+  groupThreshold: number;
+  maxDurationSec: number;
+  remainingSec?: number;
+  expiresAtMs?: number;
+  monthlyUsedMinutes?: number;
+  monthlyFreeMinutes?: number;
+  upgradeUrl?: string;
+}
+
+interface WorkspaceTytalkConfigRow extends Record<string, unknown> {
+  workspace_id: string;
+  mode: string;
+  base_url: string;
+  tenant_id: string;
+  ns: string;
+  app_id: string;
+  claim_url: string;
+  console_url: string;
+  upgrade_url: string;
+  plan_code: string;
+  plan_name: string;
+  group_limit_enabled: boolean;
+  group_limit_threshold: number;
+  group_limit_minutes: number;
+  entitlement_json: string;
+  provisioned_at: Date | string | null;
+  updated_at: Date | string;
+}
+
+interface TytalkCloudProvisionResponse {
+  created: boolean;
+  tenant_id: string;
+  ns: string;
+  app_id: string;
+  app_secret?: string;
+  base_url: string;
+  console_url: string;
+  claim_url?: string;
+  claim_token?: string;
+  upgrade_url?: string;
+  entitlement?: TytalkCloudEntitlement;
 }
 
 interface TytalkMeetingRow extends Record<string, unknown> {
@@ -126,6 +197,8 @@ export interface TytalkJoinSession {
   initialCamera?: 'on' | 'off';
   /** Authoritative room roster snapshot at join time (includes muted participants!) */
   initialParticipants?: ParticipantMediaState[];
+  /** Business-layer office meeting policy (Free 45m group countdown / Pro unlimited + monthly quota) */
+  meetingPolicy?: NebulaMeetingPolicy;
 }
 
 export interface ParticipantNetworkQuality {
@@ -335,11 +408,11 @@ export const rtcTytalkPlugin = definePlugin({
     name: '音视频会议（TyTalk 实时引擎）',
     version: '1.0.0',
     description:
-      '原生对接 TyTalk 云端/自部署实时音视频引擎（48kHz Opus 语音池、Simulcast 多路视频、1080p 屏幕共享与立体声音乐），实现 cap:rtc/v1 能力接口与群聊顶栏一键拉起。',
+      '原生对接 TyTalk Cloud（tytalk.cc）与自部署实时音视频引擎（48kHz Opus 语音池、Simulcast 多路视频、1080p 屏幕共享与立体声音乐）。开通即自动为当前组织申请免费 TyTalk Cloud 凭证（默认赠送 10,000 分钟/月免费额度），实现 cap:rtc/v1 能力接口与群聊顶栏一键拉起。',
     author: 'NebulaLoom Official',
     category: 'rtc',
     runtime: 'sidecar-bridge',
-    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '开源免费 · 对接 TyTalk' },
+    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '默认免费 10,000 分钟/月 · TyTalk Cloud' },
     provides: [
       {
         capability: 'cap:rtc/v1',
@@ -365,7 +438,7 @@ export const rtcTytalkPlugin = definePlugin({
       request: ['im.message.send'],
     },
     network: {
-      allowedHosts: ['app.tytalk.cn', '*.tytalk.cn'],
+      allowedHosts: ['tytalk.cc', '*.tytalk.cc', 'app.tytalk.cn', '*.tytalk.cn'],
       allowPrivateNetwork: false,
     },
     database: { isolatedSchema: true },
@@ -417,6 +490,26 @@ export const rtcTytalkPlugin = definePlugin({
       CREATE TABLE IF NOT EXISTS config (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_tytalk_configs (
+        workspace_id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL DEFAULT 'auto_cloud',
+        base_url TEXT NOT NULL DEFAULT 'https://api.tytalk.cc',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        ns TEXT NOT NULL DEFAULT '',
+        app_id TEXT NOT NULL DEFAULT '',
+        claim_url TEXT NOT NULL DEFAULT '',
+        console_url TEXT NOT NULL DEFAULT 'https://console.tytalk.cc',
+        upgrade_url TEXT NOT NULL DEFAULT 'https://console.tytalk.cc/#billing',
+        plan_code TEXT NOT NULL DEFAULT 'free',
+        plan_name TEXT NOT NULL DEFAULT 'Free Starter',
+        group_limit_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        group_limit_threshold INTEGER NOT NULL DEFAULT 2,
+        group_limit_minutes INTEGER NOT NULL DEFAULT 45,
+        entitlement_json TEXT NOT NULL DEFAULT '{}',
+        provisioned_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       CREATE TABLE IF NOT EXISTS meetings (
@@ -479,21 +572,37 @@ export const rtcTytalkPlugin = definePlugin({
         ON meeting_shared_files(meeting_id, created_at DESC);
     `);
 
-    const getConfigValues = async () => {
-      const rows = await ctx.db.query<TytalkConfigRow>('SELECT key, value FROM config');
-      const map = new Map(rows.map((r) => [r.key, r.value]));
-      const baseUrl = (
-        map.get('baseUrl') ??
-        process.env.NEBULALOOM_TYTALK_URL ??
-        'https://app.tytalk.cn'
-      ).replace(/\/+$/, '');
-      const appId = (map.get('appId') ?? process.env.NEBULALOOM_TYTALK_APP_ID ?? '').trim();
-      const defaultProfile = map.get('defaultProfile') ?? 'av_meeting';
-      const defaultSlotCount = Number(map.get('defaultSlotCount') ?? 8) || 8;
-      const appSecret =
-        (await ctx.secrets.get('app_secret')) ?? process.env.NEBULALOOM_TYTALK_APP_SECRET ?? '';
-      return { baseUrl, appId, appSecret: appSecret.trim(), defaultProfile, defaultSlotCount };
+    const DEFAULT_CLOUD_API_URL = (
+      process.env.NEBULALOOM_TYTALK_CLOUD_URL ??
+      process.env.NEBULALOOM_TYTALK_URL ??
+      'https://api.tytalk.cc'
+    ).replace(/\/+$/, '');
+    const DEFAULT_CONSOLE_URL = 'https://console.tytalk.cc';
+    const ENTITLEMENT_CACHE_TTL_MS = 60_000;
+
+    type ResolvedTytalkConfig = {
+      mode: 'auto_cloud' | 'custom';
+      baseUrl: string;
+      appId: string;
+      appSecret: string;
+      defaultProfile: string;
+      defaultSlotCount: number;
+      tenantId: string;
+      ns: string;
+      claimUrl: string;
+      consoleUrl: string;
+      upgradeUrl: string;
+      planCode: string;
+      planName: string;
+      groupLimitEnabled: boolean;
+      groupLimitThreshold: number;
+      groupLimitMinutes: number;
+      entitlement: TytalkCloudEntitlement | null;
+      provisionError?: string;
     };
+
+    const provisioningPromises = new Map<string, Promise<ResolvedTytalkConfig>>();
+    const entitlementCache = new Map<string, { ent: TytalkCloudEntitlement; fetchedAt: number }>();
 
     const fetchWithRetry = async (url: string, init?: RequestInit, retries = 3): Promise<Response> => {
       let lastErr: unknown;
@@ -517,6 +626,419 @@ export const rtcTytalkPlugin = definePlugin({
       );
     };
 
+    const getOrCreateSiteInstanceId = async (): Promise<string> => {
+      const existing = await ctx.db.query<TytalkConfigRow>(
+        `SELECT key, value FROM config WHERE key = 'site_instance_id' LIMIT 1`
+      );
+      if (existing[0]?.value) return existing[0].value;
+      const generated = `site_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      await ctx.db.query(
+        `INSERT INTO config (key, value) VALUES ('site_instance_id', $1) ON CONFLICT (key) DO NOTHING`,
+        [generated]
+      );
+      const reread = await ctx.db.query<TytalkConfigRow>(
+        `SELECT key, value FROM config WHERE key = 'site_instance_id' LIMIT 1`
+      );
+      return reread[0]?.value || generated;
+    };
+
+    const getOrCreateWorkspaceProvisionKeypair = async (
+      workspaceId: string
+    ): Promise<{ publicKeyB64: string; privateKeyPem: string }> => {
+      const keyName = `prov_key:${workspaceId}`;
+      const saved = await ctx.secrets.get(keyName);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved) as { publicKeyB64?: string; privateKeyPem?: string };
+          if (parsed.publicKeyB64 && parsed.privateKeyPem) {
+            return { publicKeyB64: parsed.publicKeyB64, privateKeyPem: parsed.privateKeyPem };
+          }
+        } catch {
+          // fall through and regenerate
+        }
+      }
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const spkiDer = publicKey.export({ format: 'der', type: 'spki' });
+      const rawPub = spkiDer.subarray(spkiDer.length - 32);
+      const pair = {
+        publicKeyB64: Buffer.from(rawPub).toString('base64'),
+        privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+      };
+      await ctx.secrets.set(keyName, JSON.stringify(pair));
+      return pair;
+    };
+
+    const getLegacyGlobalConfig = async () => {
+      const rows = await ctx.db.query<TytalkConfigRow>('SELECT key, value FROM config');
+      const map = new Map(rows.map((r) => [r.key, r.value]));
+      const baseUrl = (
+        map.get('baseUrl') ??
+        process.env.NEBULALOOM_TYTALK_URL ??
+        DEFAULT_CLOUD_API_URL
+      ).replace(/\/+$/, '');
+      const appId = (map.get('appId') ?? process.env.NEBULALOOM_TYTALK_APP_ID ?? '').trim();
+      const defaultProfile = map.get('defaultProfile') ?? 'av_meeting';
+      const defaultSlotCount = Number(map.get('defaultSlotCount') ?? 8) || 8;
+      const appSecret =
+        ((await ctx.secrets.get('app_secret')) ?? process.env.NEBULALOOM_TYTALK_APP_SECRET ?? '').trim();
+      return { baseUrl, appId, appSecret, defaultProfile, defaultSlotCount };
+    };
+
+    const parseEntitlementJson = (raw: string | undefined): TytalkCloudEntitlement | null => {
+      if (!raw || raw === '{}') return null;
+      try {
+        const parsed = JSON.parse(raw) as TytalkCloudEntitlement;
+        return parsed && typeof parsed.plan_code === 'string' ? parsed : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const resolveOrgMetadata = async (
+      workspaceId: string,
+      principal?: Parameters<typeof ctx.security.assertPermission>[0]
+    ): Promise<{ orgName: string; siteUrl: string }> => {
+      let orgName = '';
+      if (principal) {
+        try {
+          const idp = ctx.identity.getIdentityProvider();
+          const list = idp.listUserWorkspaces ? await idp.listUserWorkspaces(principal.id) : [];
+          const found = list.find((w) => w.id === workspaceId);
+          if (found?.name) orgName = found.name;
+        } catch {
+          // ignore
+        }
+      }
+      if (!orgName) {
+        orgName = principal?.displayName ? `${principal.displayName} Workspace` : `NebulaLoom ${workspaceId}`;
+      }
+      const envSite = (
+        process.env.NEBULALOOM_PUBLIC_URL ??
+        process.env.PUBLIC_URL ??
+        (principal?.homeServer ? `https://${principal.homeServer}` : '')
+      ).trim();
+      return { orgName, siteUrl: envSite };
+    };
+
+    const provisionWorkspaceOnCloud = async (
+      workspaceId: string,
+      principal?: Parameters<typeof ctx.security.assertPermission>[0],
+      options?: { rotateSecret?: boolean; cloudBaseUrl?: string }
+    ): Promise<ResolvedTytalkConfig> => {
+      const legacy = await getLegacyGlobalConfig();
+      const targetCloudUrl = (options?.cloudBaseUrl || DEFAULT_CLOUD_API_URL).replace(/\/+$/, '');
+      const siteId = await getOrCreateSiteInstanceId();
+      const externalOrgId = `nl:${siteId}:${workspaceId}`;
+      const { publicKeyB64, privateKeyPem } = await getOrCreateWorkspaceProvisionKeypair(workspaceId);
+      const { orgName, siteUrl } = await resolveOrgMetadata(workspaceId, principal);
+      const timestamp = Math.floor(Date.now() / 1000);
+      const canonical = `tytalk-provision-v1|nebulaloom|${externalOrgId}|${timestamp}`;
+      const signature = sign(null, Buffer.from(canonical, 'utf8'), createPrivateKey(privateKeyPem)).toString(
+        'base64'
+      );
+
+      const res = await fetchWithRetry(`${targetCloudUrl}/api/v1/cloud/provision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          product: 'nebulaloom',
+          external_org_id: externalOrgId,
+          org_name: orgName,
+          site_url: siteUrl,
+          public_key_b64: publicKeyB64,
+          timestamp,
+          signature,
+          rotate_secret: Boolean(options?.rotateSecret),
+        }),
+      });
+      const text = await res.text();
+      let parsed: Partial<TytalkCloudProvisionResponse> & { error?: string } = {};
+      try {
+        parsed = text ? (JSON.parse(text) as Partial<TytalkCloudProvisionResponse> & { error?: string }) : {};
+      } catch {
+        parsed = { error: text };
+      }
+      if (!res.ok || !parsed.app_id) {
+        throw new Error(
+          `TyTalk Cloud 自动开通组织凭证失败 (${res.status}): ${parsed.error || text.slice(0, 200)}`
+        );
+      }
+
+      const secretKey = `app_secret:${workspaceId}`;
+      let secret = (parsed.app_secret ?? '').trim();
+      if (secret) {
+        await ctx.secrets.set(secretKey, secret);
+      } else {
+        secret = ((await ctx.secrets.get(secretKey)) ?? '').trim();
+      }
+
+      const ent = parsed.entitlement ?? null;
+      const baseUrl = (parsed.base_url || targetCloudUrl).replace(/\/+$/, '');
+      const consoleUrl = (parsed.console_url || DEFAULT_CONSOLE_URL).replace(/\/+$/, '');
+      const claimUrl = parsed.claim_url || '';
+      const upgradeUrl =
+        parsed.upgrade_url || `${consoleUrl}/#billing${parsed.tenant_id ? `?tenant=${parsed.tenant_id}` : ''}`;
+      const planCode = ent?.plan_code || 'free';
+      const planName = ent?.plan_name || 'Free Starter';
+
+      await ctx.db.query(
+        `INSERT INTO workspace_tytalk_configs
+         (workspace_id, mode, base_url, tenant_id, ns, app_id, claim_url, console_url, upgrade_url, plan_code, plan_name, entitlement_json, provisioned_at, updated_at)
+         VALUES ($1, 'auto_cloud', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
+         ON CONFLICT (workspace_id) DO UPDATE SET
+           mode = 'auto_cloud',
+           base_url = EXCLUDED.base_url,
+           tenant_id = EXCLUDED.tenant_id,
+           ns = EXCLUDED.ns,
+           app_id = EXCLUDED.app_id,
+           claim_url = CASE WHEN EXCLUDED.claim_url <> '' THEN EXCLUDED.claim_url ELSE workspace_tytalk_configs.claim_url END,
+           console_url = EXCLUDED.console_url,
+           upgrade_url = EXCLUDED.upgrade_url,
+           plan_code = EXCLUDED.plan_code,
+           plan_name = EXCLUDED.plan_name,
+           entitlement_json = EXCLUDED.entitlement_json,
+           provisioned_at = COALESCE(workspace_tytalk_configs.provisioned_at, NOW()),
+           updated_at = NOW()`,
+        [
+          workspaceId,
+          baseUrl,
+          parsed.tenant_id || '',
+          parsed.ns || '',
+          parsed.app_id,
+          claimUrl,
+          consoleUrl,
+          upgradeUrl,
+          planCode,
+          planName,
+          JSON.stringify(ent ?? {}),
+        ]
+      );
+      if (ent) {
+        entitlementCache.set(workspaceId, { ent, fetchedAt: Date.now() });
+      }
+      ctx.logger.info('Auto-provisioned TyTalk Cloud credentials for NebulaLoom workspace', {
+        workspaceId,
+        tenantId: parsed.tenant_id,
+        appId: parsed.app_id,
+        planCode,
+        created: parsed.created,
+      });
+
+      const savedRows = await ctx.db.query<WorkspaceTytalkConfigRow>(
+        'SELECT * FROM workspace_tytalk_configs WHERE workspace_id = $1 LIMIT 1',
+        [workspaceId]
+      );
+      const row = savedRows[0];
+      return {
+        mode: 'auto_cloud',
+        baseUrl,
+        appId: parsed.app_id,
+        appSecret: secret,
+        defaultProfile: legacy.defaultProfile,
+        defaultSlotCount: legacy.defaultSlotCount,
+        tenantId: parsed.tenant_id || row?.tenant_id || '',
+        ns: parsed.ns || row?.ns || '',
+        claimUrl: row?.claim_url || claimUrl,
+        consoleUrl,
+        upgradeUrl,
+        planCode,
+        planName,
+        groupLimitEnabled: row ? Boolean(row.group_limit_enabled) : true,
+        groupLimitThreshold: Number(row?.group_limit_threshold ?? 2) || 2,
+        groupLimitMinutes: Number(row?.group_limit_minutes ?? 45) || 45,
+        entitlement: ent,
+      };
+    };
+
+    const getConfigValues = async (
+      workspaceId = 'ws_default',
+      principal?: Parameters<typeof ctx.security.assertPermission>[0],
+      options?: { skipAutoProvision?: boolean }
+    ): Promise<ResolvedTytalkConfig> => {
+      const legacy = await getLegacyGlobalConfig();
+      const wsRows = await ctx.db.query<WorkspaceTytalkConfigRow>(
+        'SELECT * FROM workspace_tytalk_configs WHERE workspace_id = $1 LIMIT 1',
+        [workspaceId]
+      );
+      const ws = wsRows[0];
+      const wsSecret = ((await ctx.secrets.get(`app_secret:${workspaceId}`)) ?? '').trim();
+
+      if (ws && ws.app_id && (wsSecret || legacy.appSecret)) {
+        const cachedEnt = entitlementCache.get(workspaceId)?.ent ?? parseEntitlementJson(ws.entitlement_json);
+        return {
+          mode: ws.mode === 'custom' ? 'custom' : 'auto_cloud',
+          baseUrl: (ws.base_url || DEFAULT_CLOUD_API_URL).replace(/\/+$/, ''),
+          appId: ws.app_id,
+          appSecret: wsSecret || legacy.appSecret,
+          defaultProfile: legacy.defaultProfile,
+          defaultSlotCount: legacy.defaultSlotCount,
+          tenantId: ws.tenant_id || '',
+          ns: ws.ns || '',
+          claimUrl: ws.claim_url || '',
+          consoleUrl: ws.console_url || DEFAULT_CONSOLE_URL,
+          upgradeUrl: ws.upgrade_url || `${DEFAULT_CONSOLE_URL}/#billing`,
+          planCode: cachedEnt?.plan_code || ws.plan_code || 'free',
+          planName: cachedEnt?.plan_name || ws.plan_name || 'Free Starter',
+          groupLimitEnabled: Boolean(ws.group_limit_enabled),
+          groupLimitThreshold: Number(ws.group_limit_threshold) || 2,
+          groupLimitMinutes: Number(ws.group_limit_minutes) || 45,
+          entitlement: cachedEnt,
+        };
+      }
+
+      // Preserve legacy global server-admin config or explicit env vars (including public sandbox preview!)
+      if (legacy.appId && legacy.appSecret) {
+        return {
+          mode: 'custom',
+          baseUrl: legacy.baseUrl,
+          appId: legacy.appId,
+          appSecret: legacy.appSecret,
+          defaultProfile: legacy.defaultProfile,
+          defaultSlotCount: legacy.defaultSlotCount,
+          tenantId: '',
+          ns: '',
+          claimUrl: '',
+          consoleUrl: DEFAULT_CONSOLE_URL,
+          upgradeUrl: `${DEFAULT_CONSOLE_URL}/#billing`,
+          planCode: 'custom',
+          planName: 'Custom Cluster',
+          groupLimitEnabled: ws ? Boolean(ws.group_limit_enabled) : false,
+          groupLimitThreshold: Number(ws?.group_limit_threshold ?? 2) || 2,
+          groupLimitMinutes: Number(ws?.group_limit_minutes ?? 45) || 45,
+          entitlement: null,
+        };
+      }
+
+      // Zero-touch auto-provisioning on TyTalk Cloud (api.tytalk.cc) when no custom config exists!
+      const isVitestUnmocked =
+        Boolean(process.env.VITEST) &&
+        process.env.NEBULALOOM_TYTALK_AUTO_PROVISION !== 'true' &&
+        !(typeof fetch === 'function' && 'mock' in fetch);
+      const autoDisabled =
+        options?.skipAutoProvision ||
+        process.env.NEBULALOOM_TYTALK_AUTO_PROVISION === 'false' ||
+        isVitestUnmocked;
+
+      if (!autoDisabled) {
+        try {
+          let inflight = provisioningPromises.get(workspaceId);
+          if (!inflight) {
+            inflight = provisionWorkspaceOnCloud(workspaceId, principal).finally(() => {
+              provisioningPromises.delete(workspaceId);
+            });
+            provisioningPromises.set(workspaceId, inflight);
+          }
+          return await inflight;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          ctx.logger.warn('Auto-provisioning TyTalk Cloud failed; falling back to unconfigured state', {
+            workspaceId,
+            error: msg,
+          });
+          return {
+            mode: 'auto_cloud',
+            baseUrl: DEFAULT_CLOUD_API_URL,
+            appId: '',
+            appSecret: '',
+            defaultProfile: legacy.defaultProfile,
+            defaultSlotCount: legacy.defaultSlotCount,
+            tenantId: '',
+            ns: '',
+            claimUrl: '',
+            consoleUrl: DEFAULT_CONSOLE_URL,
+            upgradeUrl: `${DEFAULT_CONSOLE_URL}/#billing`,
+            planCode: 'free',
+            planName: 'Free Starter',
+            groupLimitEnabled: true,
+            groupLimitThreshold: 2,
+            groupLimitMinutes: 45,
+            entitlement: null,
+            provisionError: msg,
+          };
+        }
+      }
+
+      return {
+        mode: 'auto_cloud',
+        baseUrl: legacy.baseUrl || DEFAULT_CLOUD_API_URL,
+        appId: '',
+        appSecret: '',
+        defaultProfile: legacy.defaultProfile,
+        defaultSlotCount: legacy.defaultSlotCount,
+        tenantId: '',
+        ns: '',
+        claimUrl: '',
+        consoleUrl: DEFAULT_CONSOLE_URL,
+        upgradeUrl: `${DEFAULT_CONSOLE_URL}/#billing`,
+        planCode: 'free',
+        planName: 'Free Starter',
+        groupLimitEnabled: true,
+        groupLimitThreshold: 2,
+        groupLimitMinutes: 45,
+        entitlement: null,
+      };
+    };
+
+    const refreshWorkspaceEntitlement = async (
+      workspaceId: string,
+      cfg: ResolvedTytalkConfig,
+      force = false
+    ): Promise<TytalkCloudEntitlement | null> => {
+      if (!cfg.appId || !cfg.appSecret) return cfg.entitlement;
+      const isVitestUnmocked =
+        Boolean(process.env.VITEST) && !(typeof fetch === 'function' && 'mock' in fetch);
+      if (isVitestUnmocked) return cfg.entitlement;
+      const cached = entitlementCache.get(workspaceId);
+      if (!force && cached && Date.now() - cached.fetchedAt < ENTITLEMENT_CACHE_TTL_MS) {
+        return cached.ent;
+      }
+      try {
+        const res = await fetchWithRetry(
+          `${cfg.baseUrl}/api/v1/sdk/entitlement`,
+          {
+            method: 'GET',
+            headers: {
+              'X-App-Id': cfg.appId,
+              'X-App-Secret': cfg.appSecret,
+            },
+          },
+          1
+        );
+        if (!res.ok) return cfg.entitlement;
+        const body = (await res.json().catch(() => ({}))) as {
+          entitlement?: TytalkCloudEntitlement;
+          upgrade_url?: string;
+          console_url?: string;
+        };
+        if (!body.entitlement) return cfg.entitlement;
+        const ent = body.entitlement;
+        entitlementCache.set(workspaceId, { ent, fetchedAt: Date.now() });
+        await ctx.db
+          .query(
+            `UPDATE workspace_tytalk_configs
+             SET plan_code = $2,
+                 plan_name = $3,
+                 entitlement_json = $4,
+                 upgrade_url = COALESCE(NULLIF($5, ''), upgrade_url),
+                 console_url = COALESCE(NULLIF($6, ''), console_url),
+                 updated_at = NOW()
+             WHERE workspace_id = $1`,
+            [
+              workspaceId,
+              ent.plan_code,
+              ent.plan_name,
+              JSON.stringify(ent),
+              body.upgrade_url || '',
+              body.console_url || '',
+            ]
+          )
+          .catch(() => {});
+        return ent;
+      } catch {
+        return cfg.entitlement;
+      }
+    };
+
     const tytalkApiFetch = async <T>(
       baseUrl: string,
       path: string,
@@ -526,7 +1048,7 @@ export const rtcTytalkPlugin = definePlugin({
     ): Promise<T> => {
       if (!appId || !appSecret) {
         throw new Error(
-          '尚未配置 TyTalk App ID / App Secret。请先前往左侧「TyTalk 会议」页面填写你的 TyTalk App 凭证（支持 https://app.tytalk.cn 或自部署 TyTalk 地址）。'
+          '尚未获取到 TyTalk App ID / App Secret。请前往左侧「TyTalk 会议」页面点击「一键自动申请免费凭证」或填写自部署 TyTalk 凭证。'
         );
       }
       const endpoint = `${baseUrl}${path}`;
@@ -547,10 +1069,14 @@ export const rtcTytalkPlugin = definePlugin({
         parsed = { error: text };
       }
       if (!res.ok) {
-        const errMsg =
-          (parsed as { error?: string; message?: string })?.error ??
-          (parsed as { message?: string })?.message ??
-          text.slice(0, 200);
+        const errObj = parsed as { error?: string; message?: string; code?: string; upgrade_url?: string };
+        if (res.status === 402 || errObj?.code === 'monthly_free_quota_exceeded') {
+          const upg = errObj?.upgrade_url ? `（升级地址：${errObj.upgrade_url}）` : '';
+          throw new Error(
+            `本月 TyTalk Cloud 免费音视频额度已用完，请升级至 Pro 套餐或充值后继续使用${upg}`
+          );
+        }
+        const errMsg = errObj?.error ?? errObj?.message ?? text.slice(0, 200);
         throw new Error(`TyTalk API 错误 (${res.status}): ${errMsg}`);
       }
       return parsed as T;
@@ -564,6 +1090,81 @@ export const rtcTytalkPlugin = definePlugin({
     const everHadPeer = new Set<string>();
     const ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const endedReasons = new Map<string, string>();
+    // Business-layer group meeting duration clock per meetingId (Feishu/DingTalk-style Free tier guard in NebulaLoom)
+    const groupClockStartMs = new Map<string, number>();
+
+    const evaluateMeetingDurationPolicy = async (
+      meeting: TytalkMeetingRow,
+      activeCount: number,
+      nowMs = Date.now()
+    ): Promise<{ policy: NebulaMeetingPolicy; expired: boolean }> => {
+      const cfg = await getConfigValues(meeting.workspace_id, undefined, { skipAutoProvision: true });
+      const planCode = cfg.entitlement?.plan_code || cfg.planCode || 'free';
+      const planName = cfg.entitlement?.plan_name || cfg.planName || 'Free Starter';
+      const upgradeUrl = cfg.claimUrl || cfg.upgradeUrl || `${DEFAULT_CONSOLE_URL}/#billing`;
+      const isFreePlan = cfg.mode === 'auto_cloud' && planCode === 'free';
+      const enforced = isFreePlan && cfg.groupLimitEnabled && cfg.groupLimitMinutes > 0;
+
+      if (!enforced) {
+        return {
+          policy: {
+            planCode,
+            planName,
+            unlimited: true,
+            timerActive: false,
+            groupThreshold: cfg.groupLimitThreshold,
+            maxDurationSec: 0,
+            monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
+            monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
+            upgradeUrl,
+          },
+          expired: false,
+        };
+      }
+
+      const maxDurationSec = cfg.groupLimitMinutes * 60;
+      let startedAt = groupClockStartMs.get(meeting.id);
+      if (startedAt === undefined && activeCount > cfg.groupLimitThreshold) {
+        startedAt = nowMs;
+        groupClockStartMs.set(meeting.id, startedAt);
+      }
+
+      if (startedAt === undefined) {
+        return {
+          policy: {
+            planCode,
+            planName,
+            unlimited: false,
+            timerActive: false,
+            groupThreshold: cfg.groupLimitThreshold,
+            maxDurationSec,
+            monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
+            monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
+            upgradeUrl,
+          },
+          expired: false,
+        };
+      }
+
+      const expiresAtMs = startedAt + maxDurationSec * 1000;
+      const remainingSec = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
+      return {
+        policy: {
+          planCode,
+          planName,
+          unlimited: false,
+          timerActive: true,
+          groupThreshold: cfg.groupLimitThreshold,
+          maxDurationSec,
+          remainingSec,
+          expiresAtMs,
+          monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
+          monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
+          upgradeUrl,
+        },
+        expired: remainingSec <= 0,
+      };
+    };
 
     const listMeetingMediaStates = (meetingId: string): ParticipantMediaState[] => {
       const map = participantMediaStates.get(meetingId);
@@ -830,6 +1431,7 @@ export const rtcTytalkPlugin = definePlugin({
       activeParticipants.delete(meetingId);
       participantMediaStates.delete(meetingId);
       everHadPeer.delete(meetingId);
+      groupClockStartMs.delete(meetingId);
       if (ctx.ephemeral) {
         await ctx.ephemeral.del(`participants:${meetingId}`);
       }
@@ -859,7 +1461,8 @@ export const rtcTytalkPlugin = definePlugin({
       | 'all_left'
       | 'peer_left'
       | 'call_declined'
-      | 'call_missed';
+      | 'call_missed'
+      | 'free_tier_duration_limit';
 
     const finalizeMeeting = async (
       existing: TytalkMeetingRow,
@@ -896,7 +1499,7 @@ export const rtcTytalkPlugin = definePlugin({
       if (existing.status === 'ended') {
         return serializeMeeting(existing, options.actor.id);
       }
-      const cfg = await getConfigValues();
+      const cfg = await getConfigValues(existing.workspace_id, options.actor, { skipAutoProvision: true });
       if (cfg.appId && cfg.appSecret) {
         await tytalkApiFetch(
           existing.base_url || cfg.baseUrl,
@@ -924,7 +1527,9 @@ export const rtcTytalkPlugin = definePlugin({
                 ? '通话已结束（对方已拒绝接听）'
                 : options.reason === 'call_missed'
                   ? '通话已结束（对方暂未接听）'
-                  : `会议已由创建者（${updated.host_name}）结束`;
+                  : options.reason === 'free_tier_duration_limit'
+                    ? '会议已达免费版多人会议时长上限（升级 TyTalk Pro 可享不限时会议）'
+                    : `会议已由创建者（${updated.host_name}）结束`;
         endCard = buildMeetingCard(updated, endSummary);
         await messaging.updateInteractiveCard({
           cardId: updated.card_id,
@@ -1032,6 +1637,11 @@ export const rtcTytalkPlugin = definePlugin({
             await finalizeMeeting(mtg, { actor: sysActor, reason: 'all_left' });
             continue;
           }
+          const policyCheck = await evaluateMeetingDurationPolicy(mtg, remaining, now);
+          if (policyCheck.expired) {
+            await finalizeMeeting(mtg, { actor: sysActor, reason: 'free_tier_duration_limit' });
+            continue;
+          }
           if (remaining === 1) {
             const invites = await ctx.db.query<Pick<CallInviteRow, 'callee_id' | 'status'>>(
               'SELECT callee_id, status FROM call_invites WHERE meeting_id = $1',
@@ -1050,28 +1660,87 @@ export const rtcTytalkPlugin = definePlugin({
 
     // ==================== Core RTC Actions ====================
 
+    const maskAppId = (raw: string): string => {
+      if (!raw) return '';
+      if (raw.length <= 8) return `${raw.slice(0, 2)}****`;
+      return `${raw.slice(0, 4)}****${raw.slice(-4)}`;
+    };
+
+    const serializeConfigResponse = (cfg: ResolvedTytalkConfig, isServerAdmin: boolean) => ({
+      mode: cfg.mode,
+      baseUrl: cfg.baseUrl,
+      appId: isServerAdmin ? cfg.appId : maskAppId(cfg.appId),
+      hasAppSecret: Boolean(cfg.appSecret),
+      defaultProfile: cfg.defaultProfile,
+      defaultSlotCount: cfg.defaultSlotCount,
+      readOnlyPreview: !isServerAdmin,
+      tenantId: cfg.tenantId,
+      ns: cfg.ns,
+      planCode: cfg.entitlement?.plan_code || cfg.planCode,
+      planName: cfg.entitlement?.plan_name || cfg.planName,
+      claimUrl: isServerAdmin ? cfg.claimUrl : '',
+      consoleUrl: cfg.consoleUrl,
+      upgradeUrl: cfg.upgradeUrl,
+      entitlement: cfg.entitlement,
+      groupLimitEnabled: cfg.groupLimitEnabled,
+      groupLimitThreshold: cfg.groupLimitThreshold,
+      groupLimitMinutes: cfg.groupLimitMinutes,
+      ...(cfg.provisionError ? { provisionError: cfg.provisionError } : {}),
+    });
+
     ctx.actions.register('get_config', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
-      const cfg = await getConfigValues();
-      const maskAppId = (raw: string): string => {
-        if (!raw) return '';
-        if (raw.length <= 8) return `${raw.slice(0, 2)}****`;
-        return `${raw.slice(0, 4)}****${raw.slice(-4)}`;
-      };
+      const cfg = await getConfigValues(principal.workspaceId, principal);
+      if (cfg.appId && cfg.appSecret && cfg.mode === 'auto_cloud') {
+        const refreshed = await refreshWorkspaceEntitlement(principal.workspaceId, cfg, false);
+        if (refreshed) {
+          cfg.entitlement = refreshed;
+          cfg.planCode = refreshed.plan_code;
+          cfg.planName = refreshed.plan_name;
+        }
+      }
       const isServerAdmin = principal.isServerAdmin !== false;
-      return {
-        baseUrl: cfg.baseUrl,
-        appId: isServerAdmin ? cfg.appId : maskAppId(cfg.appId),
-        hasAppSecret: Boolean(cfg.appSecret),
-        defaultProfile: cfg.defaultProfile,
-        defaultSlotCount: cfg.defaultSlotCount,
-        readOnlyPreview: !isServerAdmin,
-      };
+      return serializeConfigResponse(cfg, isServerAdmin);
+    });
+
+    ctx.actions.register('auto_provision', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.tytalk.configure');
+      const rotateSecret = Boolean(payload.rotateSecret);
+      const cloudBaseUrl = payload.cloudBaseUrl ? String(payload.cloudBaseUrl).trim() : undefined;
+      const provisioned = await provisionWorkspaceOnCloud(principal.workspaceId, principal, {
+        rotateSecret,
+        cloudBaseUrl,
+      });
+      await ctx.security.audit({
+        principal,
+        action: 'rtc.tytalk.cloud.provision',
+        resource: provisioned.appId,
+        decision: 'allow',
+        metadata: {
+          workspaceId: principal.workspaceId,
+          tenantId: provisioned.tenantId,
+          planCode: provisioned.planCode,
+          rotateSecret,
+        },
+      });
+      return serializeConfigResponse(provisioned, principal.isServerAdmin !== false);
+    });
+
+    ctx.actions.register('refresh_entitlement', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const cfg = await getConfigValues(principal.workspaceId, principal);
+      const refreshed = await refreshWorkspaceEntitlement(principal.workspaceId, cfg, true);
+      if (refreshed) {
+        cfg.entitlement = refreshed;
+        cfg.planCode = refreshed.plan_code;
+        cfg.planName = refreshed.plan_name;
+      }
+      return serializeConfigResponse(cfg, principal.isServerAdmin !== false);
     });
 
     ctx.actions.register('save_config', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.tytalk.configure');
-      const baseUrl = String(payload.baseUrl ?? 'https://app.tytalk.cn')
+      const baseUrl = String(payload.baseUrl ?? DEFAULT_CLOUD_API_URL)
         .trim()
         .replace(/\/+$/, '');
       if (!/^https?:\/\/.+/.test(baseUrl)) {
@@ -1081,13 +1750,23 @@ export const rtcTytalkPlugin = definePlugin({
       const appSecret = payload.appSecret !== undefined ? String(payload.appSecret).trim() : '';
       const defaultProfile = String(payload.defaultProfile ?? 'av_meeting');
       const defaultSlotCount = Math.min(16, Math.max(2, Number(payload.defaultSlotCount ?? 8) || 8));
+      const mode: 'auto_cloud' | 'custom' =
+        payload.mode === 'auto_cloud' ? 'auto_cloud' : 'custom';
+      const groupLimitEnabled =
+        payload.groupLimitEnabled !== undefined ? Boolean(payload.groupLimitEnabled) : undefined;
+      const groupLimitMinutes =
+        payload.groupLimitMinutes !== undefined
+          ? Math.min(1440, Math.max(0, Number(payload.groupLimitMinutes) || 0))
+          : undefined;
 
+      // Keep global default profile/slotCount (and legacy global creds when server admin saves custom)
       const pairs: Array<[string, string]> = [
-        ['baseUrl', baseUrl],
-        ['appId', appId],
         ['defaultProfile', defaultProfile],
         ['defaultSlotCount', String(defaultSlotCount)],
       ];
+      if (principal.isServerAdmin !== false && mode === 'custom') {
+        pairs.push(['baseUrl', baseUrl], ['appId', appId]);
+      }
       for (const [k, v] of pairs) {
         await ctx.db.query(
           `INSERT INTO config (key, value) VALUES ($1, $2)
@@ -1096,7 +1775,33 @@ export const rtcTytalkPlugin = definePlugin({
         );
       }
       if (appSecret) {
-        await ctx.secrets.set('app_secret', appSecret);
+        await ctx.secrets.set(`app_secret:${principal.workspaceId}`, appSecret);
+        if (principal.isServerAdmin !== false && mode === 'custom') {
+          await ctx.secrets.set('app_secret', appSecret);
+        }
+      }
+
+      if (appId || mode === 'custom' || groupLimitEnabled !== undefined || groupLimitMinutes !== undefined) {
+        await ctx.db.query(
+          `INSERT INTO workspace_tytalk_configs
+           (workspace_id, mode, base_url, app_id, group_limit_enabled, group_limit_minutes, updated_at)
+           VALUES ($1, $2, $3, $4, COALESCE($5, TRUE), COALESCE($6, 45), NOW())
+           ON CONFLICT (workspace_id) DO UPDATE SET
+             mode = EXCLUDED.mode,
+             base_url = EXCLUDED.base_url,
+             app_id = CASE WHEN EXCLUDED.app_id <> '' THEN EXCLUDED.app_id ELSE workspace_tytalk_configs.app_id END,
+             group_limit_enabled = COALESCE($5, workspace_tytalk_configs.group_limit_enabled),
+             group_limit_minutes = COALESCE($6, workspace_tytalk_configs.group_limit_minutes),
+             updated_at = NOW()`,
+          [
+            principal.workspaceId,
+            mode,
+            baseUrl,
+            appId,
+            groupLimitEnabled ?? null,
+            groupLimitMinutes ?? null,
+          ]
+        );
       }
 
       await ctx.security.audit({
@@ -1104,22 +1809,16 @@ export const rtcTytalkPlugin = definePlugin({
         action: 'rtc.tytalk.config.save',
         resource: baseUrl,
         decision: 'allow',
-        metadata: { appId, updatedSecret: Boolean(appSecret) },
+        metadata: { workspaceId: principal.workspaceId, mode, appId, updatedSecret: Boolean(appSecret) },
       });
 
-      const saved = await getConfigValues();
-      return {
-        baseUrl: saved.baseUrl,
-        appId: saved.appId,
-        hasAppSecret: Boolean(saved.appSecret),
-        defaultProfile: saved.defaultProfile,
-        defaultSlotCount: saved.defaultSlotCount,
-      };
+      const saved = await getConfigValues(principal.workspaceId, principal, { skipAutoProvision: true });
+      return serializeConfigResponse(saved, principal.isServerAdmin !== false);
     });
 
     ctx.actions.register('test_connection', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
-      const cfg = await getConfigValues();
+      const cfg = await getConfigValues(principal.workspaceId, principal);
       const start = Date.now();
       let readyz: { ok?: boolean; nodes?: number } = {};
       try {
@@ -1190,7 +1889,7 @@ export const rtcTytalkPlugin = definePlugin({
       principal: Parameters<typeof ctx.security.assertPermission>[0]
     ): Promise<{ meeting: Awaited<ReturnType<typeof serializeMeeting>>; session: TytalkJoinSession }> => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
-      const cfg = await getConfigValues();
+      const cfg = await getConfigValues(principal.workspaceId, principal);
       const defaultChannel =
         principal.workspaceId === 'ws_default'
           ? 'chn_general'
@@ -1305,6 +2004,7 @@ export const rtcTytalkPlugin = definePlugin({
       });
       const initialParticipants = listMeetingMediaStates(saved.id);
 
+      const { policy: initialMeetingPolicy } = await evaluateMeetingDurationPolicy(saved, 1);
       const session: TytalkJoinSession = {
         provider: 'tytalk',
         meetingId: saved.id,
@@ -1323,6 +2023,7 @@ export const rtcTytalkPlugin = definePlugin({
         initialMic,
         initialCamera,
         initialParticipants,
+        meetingPolicy: initialMeetingPolicy,
       };
       const serialized = await serializeMeeting(saved, principal.id);
       ctx.events.publish('rtc.tytalk.started', serialized);
@@ -1342,7 +2043,7 @@ export const rtcTytalkPlugin = definePlugin({
       }
     ): Promise<{ session: TytalkJoinSession; meeting?: TytalkMeetingRow }> => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
-      const cfg = await getConfigValues();
+      const cfg = await getConfigValues(principal.workspaceId, principal);
       const roomId = String(payload.roomId ?? '').trim();
       const meetingId = payload.meetingId ? String(payload.meetingId) : '';
 
@@ -1434,6 +2135,11 @@ export const rtcTytalkPlugin = definePlugin({
         });
       }
 
+      let joinPolicy: NebulaMeetingPolicy | undefined;
+      if (row) {
+        const activeCount = await getActiveCount(row.id);
+        joinPolicy = (await evaluateMeetingDurationPolicy(row, activeCount)).policy;
+      }
       const session: TytalkJoinSession = {
         provider: 'tytalk',
         meetingId: row?.id ?? targetRoomId,
@@ -1452,6 +2158,7 @@ export const rtcTytalkPlugin = definePlugin({
         initialMic,
         initialCamera,
         initialParticipants,
+        ...(joinPolicy ? { meetingPolicy: joinPolicy } : {}),
       };
       return { session, meeting: row };
     };
@@ -1814,10 +2521,22 @@ export const rtcTytalkPlugin = definePlugin({
           };
         }
       }
+      const policyResult = await evaluateMeetingDurationPolicy(existing, count);
+      if (policyResult.expired) {
+        await finalizeMeeting(existing, { actor: principal, reason: 'free_tier_duration_limit' });
+        return {
+          activeCount: 0,
+          ended: true,
+          endReason: 'free_tier_duration_limit',
+          mediaStates: [],
+          meetingPolicy: policyResult.policy,
+        };
+      }
       return {
         activeCount: count,
         ended: false,
         mediaStates: listMeetingMediaStates(meetingId),
+        meetingPolicy: policyResult.policy,
       };
     });
 

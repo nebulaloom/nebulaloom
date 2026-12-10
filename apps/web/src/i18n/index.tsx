@@ -14,6 +14,8 @@ const NAV_LABELS_EN: Record<string, string> = {
   'integrations-hub': 'Bots & Webhooks',
   'openclaw-channel': 'OpenClaw Channel',
   'automation-hub': 'Automation Flows',
+  'team-calendar': 'Team Calendar',
+  'org-mail': 'Team Mail',
   'org-directory': 'Org & RBAC',
   hub_announcements_nav: 'Announcements',
   hub_okr_nav: 'OKR Goals',

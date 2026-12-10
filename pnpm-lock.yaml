@@ -223,6 +223,9 @@ importers:
       '@nebulaloom/plugin-automation':
         specifier: workspace:*
         version: link:../../plugins/automation
+      '@nebulaloom/plugin-calendar':
+        specifier: workspace:*
+        version: link:../../plugins/calendar
       '@nebulaloom/plugin-docs':
         specifier: workspace:*
         version: link:../../plugins/docs
@@ -232,6 +235,9 @@ importers:
       '@nebulaloom/plugin-integrations':
         specifier: workspace:*
         version: link:../../plugins/integrations
+      '@nebulaloom/plugin-mail':
+        specifier: workspace:*
+        version: link:../../plugins/mail
       '@nebulaloom/plugin-oa-approval':
         specifier: workspace:*
         version: link:../../plugins/oa-approval
@@ -303,6 +309,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/security
 
+  plugins/calendar:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   plugins/docs:
     dependencies:
       '@nebulaloom/protocol':
@@ -344,6 +359,25 @@ importers:
       '@nebulaloom/security':
         specifier: workspace:*
         version: link:../../packages/security
+
+  plugins/mail:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@nebulaloom/security':
+        specifier: workspace:*
+        version: link:../../packages/security
+      nodemailer:
+        specifier: ^6.10.0
+        version: 6.10.0
+    devDependencies:
+      '@types/nodemailer':
+        specifier: ^6.4.17
+        version: 6.4.24
 
   plugins/oa-approval:
     dependencies:
@@ -1644,6 +1678,9 @@ packages:
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
 
+  '@types/nodemailer@6.4.24':
+    resolution: {integrity: sha512-Ww4u0rT9wQNXh4JiQaIwx3QWdcOFXzOjQA2zc+jtFYNmQiT4mIUqcDin51bDFdkzKubFnQCZNK7FIHlPKQ/q9w==}
+
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
 
@@ -2702,6 +2739,10 @@ packages:
   node-releases@2.0.67:
     resolution: {integrity: sha512-qgSZT38oj+YV4qyFmdPQEGRFQRP1l8a0wccOECrcrdGl9KldZlCXrEz7uOviThiOWR1KyqiQYeLrf7M9xRi1bg==}
     engines: {node: '>=18'}
+
+  nodemailer@6.10.0:
+    resolution: {integrity: sha512-SQ3wZCExjeSatLE/HBaXS5vqUOQk6GtBdIIKxiFdmm01mOQZX/POJkO3SUX1wDiYcwUOJwT23scFSC9fY2H8IA==}
+    engines: {node: '>=6.0.0'}
 
   normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
@@ -4501,6 +4542,10 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/nodemailer@6.4.24':
+    dependencies:
+      '@types/node': 22.20.7
+
   '@types/pg@8.23.1':
     dependencies:
       '@types/node': 22.20.7
@@ -5804,6 +5849,8 @@ snapshots:
       - supports-color
 
   node-releases@2.0.67: {}
+
+  nodemailer@6.10.0: {}
 
   normalize-path@3.0.0: {}
 

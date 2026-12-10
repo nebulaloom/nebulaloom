@@ -4,11 +4,13 @@ import {
   ArrowUpRight,
   AtSign,
   Bot,
+  Calendar,
   CheckCheck,
   ChevronLeft,
   CheckSquare,
   Copy,
   Eye,
+  FileText,
   Hash,
   Image as ImageIcon,
   Loader2,
@@ -3670,6 +3672,89 @@ export function ImView({
             >
               <Share2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{l('转发消息...', 'Forward...')}</span>
+            </button>
+
+            <div className="my-1 border-t border-slate-800/80" />
+
+            {/* Lark-Style Chat-to-Action: Convert Message -> Task / Calendar Event / KB Doc */}
+            <button
+              type="button"
+              onClick={() => {
+                const { msg, cleanText } = contextMenu;
+                setContextMenu(null);
+                const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
+                const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
+                const title = (cleanText || '群聊转待办').replace(/\s+/g, ' ').slice(0, 48);
+                void invokePluginAction('official.tasks', 'create_task', {
+                  title,
+                  description: `来自「${activeChannel?.name ?? '会话'}」${msg.senderName} 的消息：\n${cleanText}`,
+                  priority: 'p1',
+                  channelId: activeChannelId,
+                  sourceUri,
+                })
+                  .then(() => {
+                    onToast(l('已转为团队待办并建立跨插件溯源关联', 'Converted message to task'));
+                    void loadMessages(activeChannelId, true);
+                  })
+                  .catch((err) => onToast(err instanceof Error ? err.message : String(err), 'error'));
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+            >
+              <CheckSquare className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{l('转为团队待办', 'Convert to Task')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const { msg, cleanText } = contextMenu;
+                setContextMenu(null);
+                const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
+                const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
+                const title = (cleanText || '团队同步会议').replace(/\s+/g, ' ').slice(0, 40);
+                const startAt = new Date(Date.now() + 3600_000).toISOString();
+                const endAt = new Date(Date.now() + 5400_000).toISOString();
+                void invokePluginAction('official.calendar', 'create_event', {
+                  title,
+                  description: `由「${activeChannel?.name ?? '会话'}」${msg.senderName} 的消息发起：\n${cleanText}`,
+                  startAt,
+                  endAt,
+                  channelId: activeChannelId,
+                  sourceUri,
+                })
+                  .then(() => {
+                    onToast(l('已创建团队日程并发送群邀请卡片', 'Scheduled calendar event'));
+                    void loadMessages(activeChannelId, true);
+                  })
+                  .catch((err) => onToast(err instanceof Error ? err.message : String(err), 'error'));
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>{l('转为日程预约', 'Schedule Event')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const { msg, cleanText } = contextMenu;
+                setContextMenu(null);
+                const wsId = bootstrap.principal?.workspaceId ?? 'ws_default';
+                const sourceUri = `nl://${wsId}/official.im/message/${msg.id}`;
+                const title = `会话沉淀 · ${(cleanText || '讨论记录').replace(/\s+/g, ' ').slice(0, 28)}`;
+                void invokePluginAction('official.docs', 'create_doc', {
+                  title,
+                  docType: 'richtext',
+                  contentMd: `# ${title}\n\n- **来源会话**：${activeChannel?.name ?? '会话'}\n- **原发送人**：${msg.senderName}\n\n## 原文内容\n\n${cleanText}\n`,
+                  sourceUri,
+                })
+                  .then(() => onToast(l('已沉淀为知识库文档并建立双向关联', 'Saved message as KB document')))
+                  .catch((err) => onToast(err instanceof Error ? err.message : String(err), 'error'));
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>{l('沉淀为知识文档', 'Save as KB Doc')}</span>
             </button>
 
             {/* @Mention Sender in Group */}

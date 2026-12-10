@@ -27,12 +27,14 @@ import {
 } from '@nebulaloom/kernel';
 import { authOrgPlugin } from '@nebulaloom/plugin-auth-org';
 import { automationPlugin } from '@nebulaloom/plugin-automation';
+import { calendarPlugin } from '@nebulaloom/plugin-calendar';
 import { docsPlugin } from '@nebulaloom/plugin-docs';
 import { imPlugin } from '@nebulaloom/plugin-im';
 import {
   integrationsPlugin,
   type IntegrationsCapabilityV1,
 } from '@nebulaloom/plugin-integrations';
+import { mailPlugin } from '@nebulaloom/plugin-mail';
 import { oaApprovalPlugin } from '@nebulaloom/plugin-oa-approval';
 import {
   openclawPlugin,
@@ -170,6 +172,8 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(oaApprovalPlugin, { origin: 'official' });
   await kernel.registerPlugin(tasksPlugin, { origin: 'official' });
   await kernel.registerPlugin(docsPlugin, { origin: 'official' });
+  await kernel.registerPlugin(calendarPlugin, { origin: 'official' });
+  await kernel.registerPlugin(mailPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcP2pPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcTytalkPlugin, { origin: 'official' });
   await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
@@ -183,6 +187,8 @@ export async function createNebulaLoomServer(
     'official.oa-approval',
     'official.tasks',
     'official.docs',
+    'official.calendar',
+    'official.mail',
     'official.rtc-p2p',
     'official.rtc-tytalk',
     'official.integrations',

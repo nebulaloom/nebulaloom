@@ -1195,6 +1195,8 @@ export const automationPlugin = definePlugin({
       const hasIm = Boolean(ctx.capabilities.get('cap:messaging/v1'));
       const hasDocs = Boolean(ctx.capabilities.get('cap:docs/v1'));
       const hasTasks = Boolean(ctx.capabilities.get('cap:tasks/v1'));
+      const hasCalendar = Boolean(ctx.capabilities.get('cap:calendar/v1'));
+      const hasMail = Boolean(ctx.capabilities.get('cap:mail/v1'));
       const hasRtc = Boolean(ctx.capabilities.get('cap:rtc/v1'));
       const hasOpenclaw = Boolean(ctx.capabilities.get('cap:openclaw/v1'));
       const aiCap = ctx.capabilities.get<AiGatewayCapabilityV1>('cap:ai-gateway/v1');
@@ -1236,6 +1238,24 @@ export const automationPlugin = definePlugin({
             active: hasTasks,
             description: '拉取未完成/逾期任务统计，或在审批、告警触发后自动创建关联待办。',
             descriptionEn: 'Inspect open/overdue tasks or automatically create linked follow-up tasks.',
+          },
+          {
+            id: 'calendar',
+            name: '团队日历与会议预约（Calendar）',
+            nameEn: 'Team Calendar & Scheduling',
+            kind: 'plugin',
+            active: hasCalendar,
+            description: '探测成员空闲时段、自动创建团队日程并绑定音视频会议与议程文档。',
+            descriptionEn: 'Check availability, schedule events, and auto-link meetings & agendas.',
+          },
+          {
+            id: 'mail',
+            name: '团队邮箱与 IMAP/SMTP（Mail）',
+            nameEn: 'Team Mail (IMAP / SMTP)',
+            kind: 'plugin',
+            active: hasMail,
+            description: '收发外部或组织内部邮件，自动分诊来信并联动待办、知识库与群聊。',
+            descriptionEn: 'Send & sync emails via IMAP/SMTP or local org mail and trigger workflows.',
           },
           {
             id: 'rtc',

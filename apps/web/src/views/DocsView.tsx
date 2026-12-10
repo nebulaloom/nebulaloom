@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Calendar,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   CornerDownRight,
@@ -16,6 +18,7 @@ import {
   FolderTree,
   Globe,
   History,
+  Link2,
   Lock,
   MessageSquare,
   PanelLeftClose,
@@ -26,6 +29,7 @@ import {
   Save,
   Search,
   Share2,
+  Sparkles,
   Trash2,
   Upload,
   Users,
@@ -194,7 +198,23 @@ export function DocsView({
   const [changeSummary, setChangeSummary] = useState('');
 
   // Side drawers & modals
-  const [rightDrawer, setRightDrawer] = useState<'none' | 'comments' | 'history'>('none');
+  const [rightDrawer, setRightDrawer] = useState<'none' | 'comments' | 'history' | 'links'>('none');
+  const [docUri, setDocUri] = useState<string>('');
+  const [linkedEntities, setLinkedEntities] = useState<
+    Array<{
+      id: string;
+      relation: string;
+      fromUri: string;
+      toUri: string;
+      label?: string;
+      preview?: { title: string; subtitle?: string; badge?: string; icon?: string; route?: string };
+    }>
+  >([]);
+  const [docTemplates, setDocTemplates] = useState<
+    Array<{ id: string; name: string; nameEn: string; category: string; description: string }>
+  >([]);
+  const [showTemplatePicker, setShowTemplatePicker] = useState(false);
+  const [quickActionBusy, setQuickActionBusy] = useState<'task' | 'event' | null>(null);
   const [showNewMenu, setShowNewMenu] = useState(false);
   const [newDocType, setNewDocType] = useState<'richtext' | 'sheet'>('richtext');
   const [newDocParentId, setNewDocParentId] = useState<string | null>(null);
@@ -223,6 +243,15 @@ export function DocsView({
   const applyDocPayload = (
     payload: {
       doc: DocRecord;
+      docUri?: string;
+      linkedEntities?: Array<{
+        id: string;
+        relation: string;
+        fromUri: string;
+        toUri: string;
+        label?: string;
+        preview?: { title: string; subtitle?: string; badge?: string; icon?: string; route?: string };
+      }>;
       revisions: DocRevision[];
       comments: DocComment[];
       collaborators: CollaboratorInfo[];
@@ -235,6 +264,8 @@ export function DocsView({
   ) => {
     const d = payload.doc;
     setActiveDoc(d);
+    setDocUri(payload.docUri ?? '');
+    setLinkedEntities(payload.linkedEntities ?? []);
     setRevisions(payload.revisions);
     setComments(payload.comments ?? []);
     setCollaborators(payload.collaborators ?? []);
@@ -260,6 +291,15 @@ export function DocsView({
   const loadDocDetail = async (docId: string) => {
     type DocDetailPayload = {
       doc: DocRecord;
+      docUri?: string;
+      linkedEntities?: Array<{
+        id: string;
+        relation: string;
+        fromUri: string;
+        toUri: string;
+        label?: string;
+        preview?: { title: string; subtitle?: string; badge?: string; icon?: string; route?: string };
+      }>;
       revisions: DocRevision[];
       comments: DocComment[];
       collaborators: CollaboratorInfo[];
@@ -765,6 +805,74 @@ export function DocsView({
 
   const newDocParentObj = newDocParentId ? docsById.get(newDocParentId) : undefined;
 
+  useEffect(() => {
+    void invokePluginAction<{
+      templates: Array<{ id: string; name: string; nameEn: string; category: string; description: string }>;
+    }>('official.docs', 'list_doc_templates')
+      .then((res) => setDocTemplates(res.result.templates ?? []))
+      .catch(() => {});
+  }, []);
+
+  const handleCreateFromTemplate = async (templateId: string) => {
+    try {
+      const res = await invokePluginAction<{ doc: DocRecord }>('official.docs', 'create_from_template', {
+        templateId,
+        spaceId: activeSpaceId || spaces[0]?.id,
+        parentId: newDocParentId,
+      });
+      setShowTemplatePicker(false);
+      setShowNewMenu(false);
+      setNewDocParentId(null);
+      await loadWorkspace(activeSpaceId, searchQuery);
+      await loadDocDetail(res.result.doc.id);
+      onToast(l(`已从模板创建「${res.result.doc.title}」`, `Created "${res.result.doc.title}"`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleSpawnTaskFromDoc = async () => {
+    if (!activeDoc) return;
+    setQuickActionBusy('task');
+    try {
+      const title = `跟进文档：${editTitle || activeDoc.title}`;
+      await invokePluginAction('official.tasks', 'create_task', {
+        title,
+        description: `由知识库文档「${editTitle || activeDoc.title}」一键派发。`,
+        priority: 'p1',
+        sourceUri: docUri || undefined,
+      });
+      await loadDocDetail(activeDoc.id);
+      onToast(l('已创建关联待办任务并建立双向溯源', 'Linked task created'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setQuickActionBusy(null);
+    }
+  };
+
+  const handleSpawnEventFromDoc = async () => {
+    if (!activeDoc) return;
+    setQuickActionBusy('event');
+    try {
+      const startAt = new Date(Date.now() + 3600_000).toISOString();
+      const endAt = new Date(Date.now() + 7200_000).toISOString();
+      await invokePluginAction('official.calendar', 'create_event', {
+        title: `文档评审：${editTitle || activeDoc.title}`,
+        description: `围绕知识库文档「${editTitle || activeDoc.title}」进行评审讨论。`,
+        startAt,
+        endAt,
+        sourceUri: docUri || undefined,
+      });
+      await loadDocDetail(activeDoc.id);
+      onToast(l('已创建关联评审日程并建立双向溯源', 'Linked calendar event created'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setQuickActionBusy(null);
+    }
+  };
+
   const openCommentsCount = comments.filter((c) => !c.resolved).length;
 
   return (
@@ -920,6 +1028,35 @@ export function DocsView({
                 {newDocParentObj ? l('导入为子文档', 'Import Child') : l('上传 PDF/Office', 'Import File')}
               </button>
             </div>
+            {docTemplates.length > 0 && (
+              <div className="pt-1 border-t border-slate-800/80 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowTemplatePicker((v) => !v)}
+                  className="w-full flex items-center justify-between text-[11px] text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3" /> {l('从内置模板一键创建', 'Start from Template')} ({docTemplates.length})
+                  </span>
+                  <ChevronDown className={`w-3 h-3 transition ${showTemplatePicker ? 'rotate-180' : ''}`} />
+                </button>
+                {showTemplatePicker && (
+                  <div className="grid grid-cols-1 gap-1 max-h-44 overflow-y-auto pr-0.5">
+                    {docTemplates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => void handleCreateFromTemplate(tpl.id)}
+                        className="text-left px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-indigo-600/20 border border-slate-800 hover:border-indigo-500/40 transition cursor-pointer"
+                      >
+                        <div className="text-[11px] font-semibold text-white">{tpl.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{tpl.description}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </form>
         )}
 
@@ -1354,6 +1491,18 @@ export function DocsView({
                   {l('分享', 'Share')}
                 </button>
 
+                {/* Linked Entities & Cross-Plugin Actions Toggle */}
+                <button
+                  onClick={() => setRightDrawer((d) => (d === 'links' ? 'none' : 'links'))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer whitespace-nowrap shrink-0 ${
+                    rightDrawer === 'links'
+                      ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5 shrink-0" /> {l('关联', 'Links')} ({linkedEntities.length})
+                </button>
+
                 {/* Comments / Annotations Toggle */}
                 <button
                   onClick={() => setRightDrawer((d) => (d === 'comments' ? 'none' : 'comments'))}
@@ -1676,6 +1825,81 @@ export function DocsView({
                       发送协作批注
                     </button>
                   </form>
+                </aside>
+              )}
+
+              {/* Right Drawer: Protocol v2 Linked Entities & Cross-Plugin Actions */}
+              {rightDrawer === 'links' && (
+                <aside className="absolute inset-y-0 right-0 z-20 w-76 max-w-[85vw] shadow-2xl xl:static xl:shadow-none border-l border-slate-800 bg-slate-900/95 xl:bg-slate-900/75 backdrop-blur p-3.5 overflow-y-auto shrink-0 space-y-3">
+                  <div className="text-xs font-semibold text-white flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-emerald-400" /> {l('跨插件关联与联动', 'Linked Entities')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRightDrawer('none')}
+                      className="p-1 rounded text-slate-400 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={quickActionBusy !== null}
+                      onClick={() => void handleSpawnTaskFromDoc()}
+                      className="px-2 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-[11px] font-medium text-indigo-200 flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                      {l('派发待办', 'New Task')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quickActionBusy !== null}
+                      onClick={() => void handleSpawnEventFromDoc()}
+                      className="px-2 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-[11px] font-medium text-sky-200 flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      {l('预约评审', 'Schedule')}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {linkedEntities.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-[11px] text-slate-500">
+                        {l(
+                          '暂无关联的待办、日程、会议或邮件。点击上方按钮即可建立跨插件双向关联。',
+                          'No linked tasks, events, or emails yet. Use buttons above to link.'
+                        )}
+                      </div>
+                    ) : (
+                      linkedEntities.map((lk) => (
+                        <div
+                          key={lk.id}
+                          className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-medium text-white truncate">
+                              {lk.preview?.icon ? `${lk.preview.icon} ` : ''}
+                              {lk.preview?.title || lk.label || lk.toUri}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                              {lk.relation}
+                            </span>
+                          </div>
+                          {lk.preview?.subtitle && (
+                            <div className="text-[11px] text-slate-400 line-clamp-2">
+                              {lk.preview.subtitle}
+                            </div>
+                          )}
+                          {lk.preview?.badge && (
+                            <div className="text-[10px] text-indigo-300">{lk.preview.badge}</div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </aside>
               )}
 

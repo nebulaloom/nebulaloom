@@ -86,6 +86,20 @@ import {
   type VideoTrackInfo,
 } from '../lib/tytalk-sdk';
 
+export interface NebulaMeetingPolicyView {
+  planCode: string;
+  planName: string;
+  unlimited: boolean;
+  timerActive: boolean;
+  groupThreshold: number;
+  maxDurationSec: number;
+  remainingSec?: number;
+  expiresAtMs?: number;
+  monthlyUsedMinutes?: number;
+  monthlyFreeMinutes?: number;
+  upgradeUrl?: string;
+}
+
 export interface TytalkJoinSession {
   provider: 'tytalk';
   meetingId: string;
@@ -104,6 +118,7 @@ export interface TytalkJoinSession {
   initialMic?: 'on' | 'off';
   initialCamera?: 'on' | 'off';
   initialParticipants?: RemoteMediaState[];
+  meetingPolicy?: NebulaMeetingPolicyView;
   /** In-memory only: pre-acquired media promises started synchronously inside the user's click gesture */
   preAcquiredMicPromise?: Promise<PreCapturedMediaResult>;
   preAcquiredCamPromise?: Promise<PreCapturedMediaResult>;
@@ -365,6 +380,10 @@ export function TytalkRoomPanel({
   const [errorMsg, setErrorMsg] = useState('');
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [meetingPolicy, setMeetingPolicy] = useState<NebulaMeetingPolicyView | null>(
+    session.meetingPolicy ?? null
+  );
+  const warnedDurationRef = useRef<{ m5: boolean; m1: boolean }>({ m5: false, m1: false });
 
   // Meeting UI layout controls (DingTalk / Feishu style)
   const [layoutMode, setLayoutMode] = useState<'gallery' | 'speaker'>('gallery');
@@ -540,6 +559,15 @@ export function TytalkRoomPanel({
       return l('所有成员已离开，会议已自动结束', 'All participants left — meeting ended');
     }
     if (reason === 'creator_ended') return l('主持人已结束会议', 'Host ended the meeting');
+    if (reason === 'free_tier_duration_limit') {
+      return l(
+        '本次免费版多人会议已达时长上限并自动结束，升级 TyTalk Pro 可享不限时会议',
+        'Free-tier group meeting limit reached — upgrade to TyTalk Pro for unlimited meetings'
+      );
+    }
+    if (reason === 'room_ttl_expired') {
+      return l('会议房间已达预设时长上限并自动结束', 'Meeting room reached its configured time limit');
+    }
     return l('通话或会议已结束', 'Call / meeting ended');
   };
 
@@ -770,11 +798,36 @@ export function TytalkRoomPanel({
         ended: boolean;
         endReason?: string;
         mediaStates?: RemoteMediaState[];
+        meetingPolicy?: NebulaMeetingPolicyView;
       }>('official.rtc-tytalk', 'meeting_heartbeat', {
         meetingId: session.meetingId,
         uid: session.uid,
       })
         .then((res) => {
+          if (res.result.meetingPolicy) {
+            const mp = res.result.meetingPolicy;
+            setMeetingPolicy(mp);
+            if (mp.timerActive && typeof mp.remainingSec === 'number') {
+              if (mp.remainingSec <= 300 && mp.remainingSec > 60 && !warnedDurationRef.current.m5) {
+                warnedDurationRef.current.m5 = true;
+                onToast(
+                  l(
+                    '免费版多人会议剩余不足 5 分钟，升级 TyTalk Pro 可享不限时会议',
+                    'Under 5 minutes left on Free-tier group meeting — upgrade to TyTalk Pro for unlimited duration'
+                  )
+                );
+              } else if (mp.remainingSec <= 60 && mp.remainingSec > 0 && !warnedDurationRef.current.m1) {
+                warnedDurationRef.current.m1 = true;
+                onToast(
+                  l(
+                    '免费版多人会议将在 1 分钟内自动结束',
+                    'Free-tier group meeting will end in under 1 minute'
+                  ),
+                  'error'
+                );
+              }
+            }
+          }
           if (res.result.ended) {
             closeFromRemoteEnd(res.result.endReason);
             return;
@@ -865,11 +918,36 @@ export function TytalkRoomPanel({
         ended: boolean;
         endReason?: string;
         mediaStates?: RemoteMediaState[];
+        meetingPolicy?: NebulaMeetingPolicyView;
       }>('official.rtc-tytalk', 'meeting_heartbeat', {
         meetingId: session.meetingId,
         uid: session.uid,
       })
         .then((res) => {
+          if (res.result.meetingPolicy) {
+            const mp = res.result.meetingPolicy;
+            setMeetingPolicy(mp);
+            if (mp.timerActive && typeof mp.remainingSec === 'number') {
+              if (mp.remainingSec <= 300 && mp.remainingSec > 60 && !warnedDurationRef.current.m5) {
+                warnedDurationRef.current.m5 = true;
+                onToast(
+                  l(
+                    '免费版多人会议剩余不足 5 分钟，升级 TyTalk Pro 可享不限时会议',
+                    'Under 5 minutes left on Free-tier group meeting — upgrade to TyTalk Pro for unlimited duration'
+                  )
+                );
+              } else if (mp.remainingSec <= 60 && mp.remainingSec > 0 && !warnedDurationRef.current.m1) {
+                warnedDurationRef.current.m1 = true;
+                onToast(
+                  l(
+                    '免费版多人会议将在 1 分钟内自动结束',
+                    'Free-tier group meeting will end in under 1 minute'
+                  ),
+                  'error'
+                );
+              }
+            }
+          }
           if (res.result.ended) {
             closeFromRemoteEnd(res.result.endReason);
             return;
@@ -2011,8 +2089,29 @@ export function TytalkRoomPanel({
             )}
           </div>
 
-          <div className="min-w-0">
+          <div className="min-w-0 flex items-center gap-2">
             <div className="text-sm font-semibold text-white truncate">{session.roomName}</div>
+            {meetingPolicy?.timerActive && typeof meetingPolicy.remainingSec === 'number' && (
+              <a
+                href={meetingPolicy.upgradeUrl || 'https://console.tytalk.cc/#billing'}
+                target="_blank"
+                rel="noreferrer"
+                title={l(
+                  '免费版多人会议限时，点击前往 TyTalk Cloud 升级 Pro 解锁不限时',
+                  'Free-tier group meeting timer — click to upgrade to TyTalk Pro'
+                )}
+                className={`hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-mono shrink-0 ${
+                  meetingPolicy.remainingSec <= 300
+                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
+                    : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                }`}
+              >
+                <span>⏱ {formatDuration(meetingPolicy.remainingSec)}</span>
+                <span className="font-sans text-[10px] underline">
+                  {l('升级 Pro', 'Upgrade')}
+                </span>
+              </a>
+            )}
           </div>
 
           <button

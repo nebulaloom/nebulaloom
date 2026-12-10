@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
+  ExternalLink,
   Hash,
   LogIn,
   Play,
   Radio,
+  RefreshCw,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Square,
   Video,
   X,
@@ -16,12 +20,37 @@ import { MediaDiagnosticsPanel } from '../components/MediaDiagnosticsPanel';
 import type { TytalkJoinSession } from '../components/TytalkRoomPanel';
 import { useI18n } from '../i18n';
 
+interface TytalkCloudEntitlementView {
+  plan_code: string;
+  plan_name: string;
+  monthly_free_minutes: number;
+  monthly_used_minutes: number;
+  monthly_remaining_minutes: number;
+  max_participants_per_room: number;
+  max_listeners: number;
+  credit_balance_usd: number;
+  quota_exhausted: boolean;
+  claimed: boolean;
+}
+
 interface TytalkConfigState {
+  mode?: 'auto_cloud' | 'custom';
   baseUrl: string;
   appId: string;
   hasAppSecret: boolean;
   defaultProfile: string;
   defaultSlotCount: number;
+  tenantId?: string;
+  planCode?: string;
+  planName?: string;
+  claimUrl?: string;
+  consoleUrl?: string;
+  upgradeUrl?: string;
+  entitlement?: TytalkCloudEntitlementView | null;
+  groupLimitEnabled?: boolean;
+  groupLimitThreshold?: number;
+  groupLimitMinutes?: number;
+  provisionError?: string;
 }
 
 interface TytalkMeetingRecord {
@@ -54,11 +83,15 @@ export function TytalkView({
 }) {
   const { l } = useI18n();
   const [config, setConfig] = useState<TytalkConfigState>({
-    baseUrl: 'https://app.tytalk.cn',
+    mode: 'auto_cloud',
+    baseUrl: 'https://api.tytalk.cc',
     appId: '',
     hasAppSecret: false,
     defaultProfile: 'av_meeting',
     defaultSlotCount: 8,
+    groupLimitEnabled: true,
+    groupLimitThreshold: 2,
+    groupLimitMinutes: 45,
   });
   const [appSecretInput, setAppSecretInput] = useState('');
   const [showConfigDrawer, setShowConfigDrawer] = useState(false);
@@ -112,16 +145,58 @@ export function TytalkView({
         'official.rtc-tytalk',
         'save_config',
         {
+          mode: config.mode ?? 'custom',
           baseUrl: config.baseUrl,
           appId: config.appId,
           appSecret: appSecretInput || undefined,
           defaultProfile: config.defaultProfile,
           defaultSlotCount: config.defaultSlotCount,
+          groupLimitEnabled: config.groupLimitEnabled,
+          groupLimitMinutes: config.groupLimitMinutes,
         }
       );
       setConfig(res.result);
       setAppSecretInput('');
       onToast('TyTalk 服务配置已保存（App Secret 已通过 AES-256-GCM 加密托管）');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAutoProvision = async () => {
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<TytalkConfigState>(
+        'official.rtc-tytalk',
+        'auto_provision',
+        {}
+      );
+      setConfig(res.result);
+      onToast(
+        l(
+          '已自动为当前组织开通 TyTalk Cloud 免费凭证（赠送 10,000 分钟/月）',
+          'Auto-provisioned TyTalk Cloud Free credentials (10,000 min/mo included)'
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshEntitlement = async () => {
+    setBusy(true);
+    try {
+      const res = await invokePluginAction<TytalkConfigState>(
+        'official.rtc-tytalk',
+        'refresh_entitlement',
+        {}
+      );
+      setConfig(res.result);
+      onToast(l('已同步最新 TyTalk Cloud 套餐与额度', 'Synced latest TyTalk Cloud plan & quota'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -271,6 +346,123 @@ export function TytalkView({
         </div>
       </div>
 
+      {/* TyTalk Cloud Plan & Monthly Free Minutes Status Bar */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 mt-0.5">
+            <Cloud className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-white">
+                {config.mode === 'custom'
+                  ? l('TyTalk 自定义 / 自部署集群', 'TyTalk Custom / Self-Hosted Cluster')
+                  : `TyTalk Cloud · ${config.planName || config.planCode || 'Free Starter'}`}
+              </span>
+              {config.hasAppSecret && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  {config.mode === 'custom'
+                    ? l('已连接', 'Connected')
+                    : l('零配置自动托管', 'Zero-Touch Provisioned')}
+                </span>
+              )}
+              {config.entitlement?.quota_exhausted && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                  {l('本月免费额度已用尽', 'Monthly Quota Exhausted')}
+                </span>
+              )}
+            </div>
+            {config.entitlement ? (
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                  <span>
+                    {l('本月分钟数：', 'Monthly Minutes: ')}
+                    <strong className="text-slate-200 font-mono">
+                      {Number(config.entitlement.monthly_used_minutes || 0).toLocaleString()} /{' '}
+                      {Number(config.entitlement.monthly_free_minutes || 0).toLocaleString()}
+                    </strong>
+                  </span>
+                  <span>
+                    {l('单房上限：', 'Room Cap: ')}
+                    <strong className="text-slate-200">{config.entitlement.max_participants_per_room} 人</strong>
+                  </span>
+                  {config.entitlement.plan_code === 'free' && config.groupLimitEnabled !== false && (
+                    <span className="text-amber-300/90">
+                      {l(
+                        `1v1 不限时 · ${ (config.groupLimitThreshold ?? 2) + 1 }人及以上会议限时 ${config.groupLimitMinutes ?? 45} 分钟`,
+                        `1v1 unlimited · ${(config.groupLimitThreshold ?? 2) + 1}+ users ${config.groupLimitMinutes ?? 45}m limit`
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="w-full max-w-md h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      config.entitlement.quota_exhausted ? 'bg-rose-500' : 'bg-emerald-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        config.entitlement.monthly_free_minutes > 0
+                          ? Math.round(
+                              (config.entitlement.monthly_used_minutes /
+                                config.entitlement.monthly_free_minutes) *
+                                100
+                            )
+                          : 0
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-400">
+                {config.provisionError
+                  ? `${l('自动开通暂未完成：', 'Auto-provision pending: ')}${config.provisionError}`
+                  : l(
+                      '每个 NebulaLoom 组织默认赠送 10,000 分钟/月 TyTalk Cloud 免费音视频额度，支持一键认领与升级 Pro。',
+                      'Every NebulaLoom workspace includes 10,000 free TyTalk Cloud minutes/month with 1-click upgrade to Pro.'
+                    )}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {config.hasAppSecret && config.mode !== 'custom' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRefreshEntitlement()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3 h-3" /> {l('刷新额度', 'Sync Quota')}
+            </button>
+          )}
+          {canConfigure && (!config.hasAppSecret || config.mode === 'custom') && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleAutoProvision()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles className="w-3 h-3" />{' '}
+              {l('一键接入 TyTalk Cloud 免费版', 'Auto-Provision TyTalk Cloud')}
+            </button>
+          )}
+          <a
+            href={config.claimUrl || config.upgradeUrl || config.consoleUrl || 'https://console.tytalk.cc'}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-[11px] font-semibold text-indigo-300"
+          >
+            {config.claimUrl
+              ? l('认领组织 / 升级 Pro', 'Claim Org / Upgrade Pro')
+              : l('管理套餐 / 升级 Pro', 'Manage Plan / Pro')}
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+      </div>
+
       {/* Collapsible Admin Server Config Drawer (read-only preview + live connectivity test in public sandbox) */}
       {(canConfigure || canViewConfig) && showConfigDrawer && (
         <form
@@ -322,8 +514,8 @@ export function TytalkView({
                 required
                 readOnly={!canConfigure}
                 value={config.baseUrl}
-                onChange={(e) => setConfig({ ...config, baseUrl: e.target.value })}
-                placeholder="https://app.tytalk.cn"
+                onChange={(e) => setConfig({ ...config, baseUrl: e.target.value, mode: 'custom' })}
+                placeholder="https://api.tytalk.cc"
                 className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white read-only:opacity-70"
               />
             </div>
@@ -362,6 +554,33 @@ export function TytalkView({
             </div>
           </div>
 
+          {canConfigure && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 text-xs">
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.groupLimitEnabled !== false}
+                  onChange={(e) => setConfig({ ...config, groupLimitEnabled: e.target.checked })}
+                />
+                <span>
+                  {l(
+                    '免费版多人会议时长保护（3人及以上默认限时 45 分钟，升级 Pro 后自动解除）',
+                    'Free-tier group meeting limit (45m for 3+ users; auto-lifted on Pro)'
+                  )}
+                </span>
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAutoProvision()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] text-emerald-300 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-3 h-3" />
+                {l('自动申请/重置 TyTalk Cloud 免费凭证', 'Auto-Provision Cloud Free')}
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
@@ -384,12 +603,12 @@ export function TytalkView({
               测试集群连通性
             </button>
             <a
-              href={config.baseUrl}
+              href={config.claimUrl || config.consoleUrl || 'https://console.tytalk.cc'}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-indigo-400 hover:underline ml-auto"
             >
-              打开 TyTalk 控制台 ↗
+              打开 TyTalk Cloud 控制台 ↗
             </a>
           </div>
 

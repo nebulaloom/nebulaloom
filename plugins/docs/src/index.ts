@@ -1216,7 +1216,13 @@ export const docsPlugin = definePlugin({
       if (access === 'none') {
         throw new Error('无权访问该受限文档，请联系文档作者或管理员授予协作者权限');
       }
-      const [revisions, comments, permRows, provenance, collaborators] = await Promise.all([
+      const docUri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.docs',
+        entityType: 'document',
+        entityId: docId,
+      });
+      const [revisions, comments, permRows, provenance, collaborators, linkedEntities] = await Promise.all([
         ctx.db.query<RevisionRow>(
           'SELECT * FROM doc_revisions WHERE doc_id = $1 ORDER BY version DESC LIMIT 30',
           [docId]
@@ -1231,9 +1237,20 @@ export const docsPlugin = definePlugin({
         ),
         getDocProvenance(doc),
         getActiveCollaborators(docId),
+        ctx.links
+          .listFor(docUri, principal, { direction: 'both', includePreviews: true })
+          .then((list) =>
+            list.map((lk) => ({
+              ...lk,
+              preview: (lk.fromUri === docUri ? lk.toPreview : lk.fromPreview) ?? undefined,
+            }))
+          )
+          .catch(() => []),
       ]);
       return {
         doc: formatDoc(doc, access),
+        docUri,
+        linkedEntities,
         accessLevel: access,
         canEdit: access === 'edit' || access === 'manage',
         canManageShare: access === 'manage',
@@ -1248,9 +1265,107 @@ export const docsPlugin = definePlugin({
       };
     });
 
-    ctx.actions.register('create_doc', async (payload, { principal }) =>
-      createDocCore(payload, principal)
-    );
+    const DOC_TEMPLATES = [
+      {
+        id: 'tpl_meeting_minutes',
+        name: '会议纪要与行动项',
+        nameEn: 'Meeting Minutes & Actions',
+        category: '会议协同',
+        description: '标准会议记录框架：背景、核心决议、待办负责人与截止日期。',
+        titlePrefix: '会议纪要 · ',
+        contentMd: `# 会议纪要\n\n- **日期**：${new Date().toISOString().slice(0, 10)}\n- **参会人**：\n- **主持人**：\n\n## 一、讨论议题与核心结论\n1. \n2. \n\n## 二、后续行动项（Action Items）\n- [ ] 任务 1（负责人：@，截止：）\n- [ ] 任务 2（负责人：@，截止：）\n`,
+      },
+      {
+        id: 'tpl_prd',
+        name: '产品需求文档 (PRD)',
+        nameEn: 'Product Requirement Doc (PRD)',
+        category: '产品研发',
+        description: '包含背景目标、用户故事、交互流程、非功能需求与上线验收标准。',
+        titlePrefix: 'PRD · ',
+        contentMd: `# 产品需求文档（PRD）\n\n## 1. 背景与目标\n- **解决痛点**：\n- **核心衡量指标**：\n\n## 2. 目标用户与场景\n- \n\n## 3. 功能清单与优先级\n| 模块 | 需求描述 | 优先级 | 验收标准 |\n| --- | --- | --- | --- |\n| 核心功能 | 待补充 | P0 | 待补充 |\n\n## 4. 风险与依赖\n- \n`,
+      },
+      {
+        id: 'tpl_weekly_report',
+        name: '团队工作周报',
+        nameEn: 'Weekly Progress Report',
+        category: '团队汇报',
+        description: '按本周产出、核心指标、下周计划与阻塞求助结构化汇总。',
+        titlePrefix: '工作周报 · ',
+        contentMd: `# 团队工作周报（${new Date().toISOString().slice(0, 10)}）\n\n## 本周核心产出\n- \n\n## 关键数据与进展\n- \n\n## 下周重点计划\n- \n\n## 风险与需要协调事项\n- \n`,
+      },
+      {
+        id: 'tpl_tech_rfc',
+        name: '技术架构设计 RFC',
+        nameEn: 'Technical Design RFC',
+        category: '产品研发',
+        description: '系统设计规范模板：问题陈述、方案对比、数据模型、安全与回滚计划。',
+        titlePrefix: 'RFC · ',
+        contentMd: `# 技术设计文档（RFC）\n\n## 1. 问题陈述与非目标\n- \n\n## 2. 总体架构与模块职责\n- \n\n## 3. 数据模型与接口契约\n- \n\n## 4. 安全性、性能与降级回滚方案\n- \n`,
+      },
+      {
+        id: 'tpl_postmortem',
+        name: '故障复盘 (Postmortem)',
+        nameEn: 'Incident Postmortem',
+        category: '运维治理',
+        description: '无指责复盘模板：故障时间线、根因分析（5-Why）与长期整改项。',
+        titlePrefix: '复盘报告 · ',
+        contentMd: `# 故障复盘报告\n\n- **影响范围与时长**：\n- **严重级别**：P1\n\n## 1. 时间线（Timeline）\n- HH:MM 告警触发\n- HH:MM 定位根因并止血\n\n## 2. 根因分析（Root Cause）\n- \n\n## 3. 长期改进与预防措施\n- [ ] 改进项 1\n`,
+      },
+      {
+        id: 'tpl_onboarding',
+        name: '团队新人入职手册',
+        nameEn: 'Team Onboarding Guide',
+        category: '组织文化',
+        description: '第一周环境搭建、常用文档导航、团队规范与联系人清单。',
+        titlePrefix: '入职指南 · ',
+        contentMd: `# 欢迎加入团队！\n\n## 第一周 Checklist\n- [ ] 配置本地开发环境与代码仓库权限\n- [ ] 熟悉团队知识库与日常沟通群\n- [ ] 完成首个入门任务 PR\n\n## 核心文档与联系人\n- \n`,
+      },
+    ];
+
+    ctx.actions.register('list_doc_templates', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      return { templates: DOC_TEMPLATES };
+    });
+
+    ctx.actions.register('create_from_template', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.write');
+      const templateId = String(payload.templateId ?? '').trim();
+      const tpl = DOC_TEMPLATES.find((t) => t.id === templateId);
+      if (!tpl) throw new Error('模板不存在');
+      const title = String(payload.title ?? '').trim() || `${tpl.titlePrefix}${new Date().toISOString().slice(0, 10)}`;
+      return createDocCore(
+        {
+          spaceId: payload.spaceId,
+          parentId: payload.parentId ?? null,
+          title,
+          docType: 'richtext',
+          contentMd: tpl.contentMd,
+        },
+        principal
+      );
+    });
+
+    ctx.actions.register('create_doc', async (payload, { principal }) => {
+      const res = await createDocCore(payload, principal);
+      if (typeof payload.sourceUri === 'string' && payload.sourceUri.startsWith('nl://')) {
+        const docUri = buildResourceUri({
+          workspaceId: principal.workspaceId,
+          pluginId: 'official.docs',
+          entityType: 'document',
+          entityId: res.doc.id,
+        });
+        await ctx.links
+          .link({
+            fromUri: docUri,
+            toUri: payload.sourceUri,
+            relation: 'generated_from',
+            label: res.doc.title,
+            principal,
+          })
+          .catch(() => {});
+      }
+      return res;
+    });
 
     ctx.actions.register('update_doc', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'docs.write');

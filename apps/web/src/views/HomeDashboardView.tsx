@@ -3,10 +3,12 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  Calendar,
   CheckSquare,
   FileSpreadsheet,
   FileText,
   FileType2,
+  Mail,
   MessageSquare,
   Palette,
   Puzzle,
@@ -99,6 +101,12 @@ function appTileVisual(icon: string, route: string): {
   }
   if (icon === 'workflow' || route === '/automation') {
     return { Icon: Sparkles, gradient: 'from-amber-500 to-indigo-600', ring: 'hover:border-amber-500/50' };
+  }
+  if (icon === 'calendar' || route === '/calendar') {
+    return { Icon: Calendar, gradient: 'from-sky-500 to-indigo-600', ring: 'hover:border-sky-500/50' };
+  }
+  if (icon === 'mail' || route === '/mail') {
+    return { Icon: Mail, gradient: 'from-violet-500 to-indigo-600', ring: 'hover:border-violet-500/50' };
   }
   if (icon === 'phone' || route === '/rtc-p2p') {
     return { Icon: Video, gradient: 'from-emerald-500 to-cyan-600', ring: 'hover:border-emerald-500/50' };

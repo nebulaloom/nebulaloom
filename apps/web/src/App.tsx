@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bot,
   Building2,
+  Calendar,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   Home,
   LayoutGrid,
   LogOut,
+  Mail,
   Menu,
   MessageSquare,
   Moon,
@@ -97,12 +99,14 @@ import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoom
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
 import { AutomationView } from './views/AutomationView';
+import { CalendarView } from './views/CalendarView';
 import { CustomPluginView } from './views/CustomPluginView';
 import { DocsView } from './views/DocsView';
 import { HarnessAndStudioView } from './views/HarnessAndStudioView';
 import { HomeDashboardView } from './views/HomeDashboardView';
 import { ImView } from './views/ImView';
 import { IntegrationsView } from './views/IntegrationsView';
+import { MailView } from './views/MailView';
 import { OaView } from './views/OaView';
 import { OpenClawView } from './views/OpenClawView';
 import { OrgView } from './views/OrgView';
@@ -123,6 +127,8 @@ function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; class
   if (name === 'webhook') return <Webhook className={className} />;
   if (name === 'bot') return <Bot className={className} />;
   if (name === 'workflow') return <Workflow className={className} />;
+  if (name === 'calendar') return <Calendar className={className} />;
+  if (name === 'mail') return <Mail className={className} />;
   if (name === 'sparkles') return <Sparkles className={className} />;
   return <Puzzle className={className} />;
 }
@@ -145,6 +151,8 @@ function detectInitialRoute(): string {
     '/home',
     '/im',
     '/docs',
+    '/calendar',
+    '/mail',
     '/oa',
     '/rtc-p2p',
     '/tytalk',
@@ -570,6 +578,8 @@ function AuthenticatedWorkspaceApp() {
           ev.topic === 'rtc.p2p.started' ||
           ev.topic === 'rtc.p2p.ended' ||
           ev.topic === 'automation.run.updated' ||
+          ev.topic === 'calendar.updated' ||
+          ev.topic === 'mail.updated' ||
           ev.topic === 'openclaw.bot.status'
         ) {
           setRealtimeTick((t) => t + 1);
@@ -1983,6 +1993,24 @@ function AuthenticatedWorkspaceApp() {
               key={`auto-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/calendar' && (
+            <CalendarView
+              key={`cal-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/mail' && (
+            <MailView
+              key={`mail-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
               onToast={showToast}
             />
           )}
