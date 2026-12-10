@@ -3,126 +3,217 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/logo-wordmark-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/logo-wordmark-light.svg" />
-  <img alt="NebulaLoom — Modular Organization OS" src="./docs/assets/logo-wordmark-light.svg" width="440" />
+  <img alt="NebulaLoom — Modular Organization OS" src="./docs/assets/logo-wordmark-light.svg" width="420" />
 </picture>
 
 <br />
 
-**AI-Native, Security-First, Infinitely Extensible Modular Organization OS**
+**AI-Native, Security-First, Infinitely Extensible Self-Hosted Organization OS**
 
-*One unified client for your entire organization — add or extend business plugins anytime, never obsolete.*
+*One unified client for team chat, docs, meetings, tasks, approvals, and AI automation — extend with plugins anytime, never obsolete.*
 
-**English** | [简体中文](./README.zh-CN.md) | [Official Website](https://nebulaloom.com) | [Live Demo](https://test.nebulaloom.com) | [Plugin Hub](https://hub.nebulaloom.com) | [Clients](./docs/CLIENTS.md) | [Self-Hosting](./docs/SELF_HOSTING.md) | [Commercial License](./COMMERCIAL-LICENSE.md)
+<p>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.5-4F46E5?style=flat-square" /></a>
+  <a href="https://test.nebulaloom.com"><img alt="Live Demo" src="https://img.shields.io/badge/live_demo-test.nebulaloom.com-059669?style=flat-square" /></a>
+  <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
+</p>
+
+**English** · [简体中文](./README.zh-CN.md) · [Website](https://nebulaloom.com) · [Live Demo](https://test.nebulaloom.com) · [Plugin Hub](https://hub.nebulaloom.com) · [Clients](./docs/CLIENTS.md) · [Self-Hosting](./docs/SELF_HOSTING.md) · [Commercial License](./COMMERCIAL-LICENSE.md)
 
 </div>
 
 ---
 
-## Why NebulaLoom?
+## What is NebulaLoom?
 
-NebulaLoom is a self-hosted, plugin-first collaboration and business operating system that unifies team communication, knowledge management, approvals, meetings, and AI workflows in one client:
+Instead of gluing together separate apps for chat, video calls, docs, tasks, approvals, bots, and workflow automation, **NebulaLoom** brings them into **one self-hosted workspace powered by a microkernel plugin OS**.
 
-- **Zero-Config Personal Mode → Enterprise Multi-User HA**: Start locally in 1 command with zero external dependencies (embedded PGlite + raw `local-fs` disk storage). Enable `official.auth-org` for accounts & RBAC, and switch via `.env` to **PostgreSQL 16 + Redis 7 (Pub/Sub & shared TTL presence) + S3-compatible object storage (MinIO / AWS S3 / R2 / OSS / COS)** without code changes.
-- **Never-Obsolete Recursive Extensibility**: Built on versioned capability contracts (`cap:messaging/v1`, `cap:identity/v1`, `cap:tasks/v1`, `cap:docs/v1`, `cap:rtc/v1`, `cap:integrations/v1`, `cap:storage/v1`). Supports **plugins extending plugins** via Hook Pipelines, UI Extension Slots, **A2UI Interactive Cards (`a2ui/v1`)**, **A2UI Dynamic Page Engine (`a2ui/page-v1`)**, Entity Extensions, cross-plugin ACL `Cmd+K` Global Search, 1-click WebUI `.js/.mjs` plugin import, and zero lock-in data export.
-- **Full Internationalization (`en` / `zh-CN`) & Multi-Theme UI**: Built-in WebUI i18n with auto browser detection and instant theme switching.
-- **Official Workplace Plugin Suite**:
-  - `official.auth-org` — Accounts, org hierarchy, and dynamic RBAC permission matrix.
-  - `official.im` — Direct messages, group chats, rich media previews (lightbox, Range 206 audio/video, voice notes, inline PDF), quote replies, emoji reactions, recall, `@mentions`, A2UI cards, and UI slots.
-  - `official.oa-approval` — Approval workflows with live IM cards, extension hooks, and critical AI tool confirmation.
-  - `official.tasks` — Collaborative tasks & Kanban board (100% rendered via `a2ui/page-v1`, bidirectional IM card sync).
-  - `official.docs` — Multi-format collaborative knowledge base: nested document-as-directory trees, rich text with **Word (`.docx`) import/export**, **Univer Sheets (Apache-2.0) online Excel (`.xlsx`/`.csv`)** with real formula calculation, native **PDF viewer with page-anchored annotations**, WebSocket real-time co-editing, and immutable revision history with 1-click rollback.
-  - `official.rtc-p2p` — **Zero-dependency, $0 free WebRTC P2P** audio/video & screen-sharing calls (built-in unicast signaling over NebulaLoom's realtime bus, Perfect Negotiation mesh up to 8 peers, preloaded public STUN + optional encrypted self-hosted TURN, live NAT/STUN diagnostic probe, and `cap:rtc/v1` coexistence with TyTalk).
-  - `official.rtc-tytalk` — Audio/video & 1080p screen-sharing meetings powered by TyTalk RTC (avatar grid by default, on-demand video/screen stage, creator-only manual end + auto-end when all participants leave, floating mini-capsule).
-  - `official.integrations` — Custom inbound group bots (`/api/webhooks/in/:token` with HMAC-SHA256 verification & A2UI cards) + outbound HMAC-signed event webhooks with SSRF firewall and delivery logs.
-  - `official.openclaw` — Native **OpenClaw Channel & Bot Bridge** (`/ws/openclaw` WebSocket stream + `/api/openclaw/v1/*` Bot API + Direct Gateway mode) with ready-to-install [OpenClaw channel extension](./extensions/openclaw-channel-nebulaloom/) so OpenClaw bots work in both 1-on-1 DMs and team group chats.
-  - `official.automation` — **Programmable Automation & Custom Data-Processing Hub** (Cron scheduler, cross-plugin domain event triggers, HMAC-signed Webhooks `/api/automation/hooks/:token`, locked-down `node:vm` custom JS script sandbox with persistent per-flow KV state, AI LLM processing steps, SSRF-guarded HTTP, Human-in-the-Loop IM approval gates, 6 built-in templates & natural-language flow generation).
-- **7-Layer Defense-in-Depth Security**: Default loopback binding guard, `User ∩ Plugin` permission intersection, SSRF egress firewall, per-plugin PostgreSQL schema & real DB Role isolation, `worker_threads` watchdog sandbox, Redis multi-node event bus & ephemeral state, AES-256-GCM Secret Vault, Ed25519 supply-chain signing & offline commercial license verification, critical AI action human-in-the-loop interception, SHA-256 hash-chained audit logs, and Safe Mode / Quarantine.
-- **Built-In AI Harness, Plugin Studio & Central Hub**: Model-agnostic AI gateway (DeepSeek V4 Pro / Flash, OpenAI-compatible, Anthropic, Ollama, built-in demo mode), automatic permission-scoped tool discovery, natural-language sandboxed Plugin Studio, and a standalone Central Developer Hub (`packages/hub`) supporting public/private org registries, security scanning, Ed25519 signing, and commercial licensing.
+- **One Client, Every Platform** — Native Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web/PWA with multi-server switching, `en`/`zh-CN` i18n, and instant theme switching.
+- **10 Official Plugins Out of the Box** — Team chat, **$0 free WebRTC P2P calls**, Word/Excel/PDF knowledge base, Kanban tasks, OA approvals, programmable automation, and native **OpenClaw** bots.
+- **Zero-Config Start → Enterprise HA** — Launch locally in 60 seconds with embedded PGlite (`$0` external deps), then scale via `.env` to PostgreSQL 16 + Redis 7 + S3/MinIO without touching code.
+- **AI & Security Built Into the Core** — Model-agnostic AI gateway (DeepSeek / OpenAI / Anthropic / Ollama), natural-language Plugin Studio, and 7-layer sandbox isolation.
 
 ---
 
-## Quick Start
+## Architecture at a Glance
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-en-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-en-light.svg" />
+  <img alt="NebulaLoom Microkernel Architecture" src="./docs/assets/architecture-en-light.svg" width="100%" />
+</picture>
+</div>
+
+---
+
+## Official Plugin Suite
+
+Everything in NebulaLoom is a modular plugin built on versioned capability contracts (`@nebulaloom/sdk`, **MIT**). Enable only what your team needs, import local `.mjs` plugins in 1 click, or install from the Central Hub:
+
+| Category | Plugin | What It Does | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Communication** | `official.im` | Team Chat & Direct Messages | Groups/DMs, lightbox, Range 206 audio/video, voice notes, inline PDF, quote replies, `@mentions`, A2UI interactive cards |
+| **Voice & Video** | `official.rtc-p2p` | **$0 Free WebRTC P2P Calls** | Zero external media server, built-in signaling, Perfect Negotiation mesh (up to 8 peers), public STUN + optional TURN |
+| **Voice & Video** | `official.rtc-tytalk` | HD Cloud Meetings (TyTalk) | Avatar grid by default, 1080p screen-share stage, auto-end lifecycle, floating mini-capsule, coexists via `cap:rtc/v1` |
+| **Knowledge** | `official.docs` | Multi-Format Knowledge Base | Nested document-as-directory tree, **Word (`.docx`)** import/export, **Univer Excel (`.xlsx`/`.csv`)** with formulas, native **PDF** annotations, live co-editing & version rollback |
+| **Execution** | `official.tasks` | Collaborative Tasks & Kanban | 100% rendered by the `a2ui/page-v1` dynamic page engine with bidirectional IM task cards |
+| **Workflow** | `official.oa-approval` | Organizational Approvals | Live interactive approval cards in chat, extensible hook pipelines, and AI critical-action confirmation |
+| **Automation** | `official.automation` | Programmable Workflow Hub | Cron schedules, cross-plugin domain events, HMAC Webhooks, locked-down `node:vm` JS sandbox + persistent KV, AI nodes, HITL approval gates, 6 templates & NL generator |
+| **AI Agents** | `official.openclaw` | OpenClaw Channel & Bot Bridge | Native `/ws/openclaw` stream + Bot API + [OpenClaw channel extension](./extensions/openclaw-channel-nebulaloom/) for DMs and group chats |
+| **Integrations** | `official.integrations` | Bots & Signed Webhooks | Inbound group bots (`/api/webhooks/in/:token`, HMAC-SHA256) + outbound SSRF-guarded event webhooks with delivery logs |
+| **Governance** | `official.auth-org` | Identity, Org Tree & RBAC | Multi-user accounts, department hierarchy, dynamic role/permission matrix, and public sandbox isolation |
+
+---
+
+## How Plugins Collaborate & Automate
+
+Plugins never reach into each other's internals. Instead, **Protocol v2 (`RFC-004`)** lets any plugin trigger, link, preview, and extend another — and **`official.automation`** turns those cross-plugin events into programmable workflows:
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/plugin-interop-en-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/plugin-interop-en-light.svg" />
+  <img alt="NebulaLoom Plugin Collaboration and Automation Flow" src="./docs/assets/plugin-interop-en-light.svg" width="100%" />
+</picture>
+</div>
+
+- **Universal Addressing & Graph**: Every entity gets a `nl://plugin/type/id` URI with bidirectional `ctx.links`, rich hover previews, and cross-plugin ACL `Cmd+K` search.
+- **Safe Custom Business Logic**: Write custom JS transforms inside `official.automation`'s isolated `node:vm` sandbox (1500ms timeout, persistent per-flow KV, SSRF-guarded HTTP) or generate flows from plain English/Chinese.
+- **Human-in-the-Loop A2UI**: Workflows and AI agents pause cleanly on sensitive actions, send an interactive A2UI approval card to IM, and resume automatically once approved.
+
+---
+
+## Quick Start & Scaling Path
+
+Start on your laptop with **zero external databases**, or deploy straight to production — upgrading to Enterprise HA only requires updating `.env`:
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/deployment-scale-en-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/deployment-scale-en-light.svg" />
+  <img alt="NebulaLoom Scaling Path from Personal Mode to Enterprise HA" src="./docs/assets/deployment-scale-en-light.svg" width="100%" />
+</picture>
+</div>
+
+### Option 1 · Try Online (No Install)
+
+- **Multi-Tenant Live Sandbox**: [https://test.nebulaloom.com](https://test.nebulaloom.com)
+- **Official Plugin Hub**: [https://hub.nebulaloom.com](https://hub.nebulaloom.com)
+
+### Option 2 · Docker Compose (Self-Hosting)
 
 ```bash
-# 1. Install dependencies (Node.js >= 22, pnpm >= 9)
-pnpm install
-
-# 2. Build all 17 workspace packages & unified Web client
-pnpm build
-
-# 3. Run all 24 security, multi-workspace & end-to-end test suites (66+ tests)
-pnpm test
-
-# 4. Start NebulaLoom Organization OS (http://127.0.0.1:3100, embedded PGlite)
-pnpm start
-
-# 5. (Optional) Start Central Developer Hub & Marketplace (http://127.0.0.1:3200)
-pnpm run hub
-```
-
-## Production Deployment (Docker Compose)
-
-```bash
-# Lite Single-Box Mode (embedded PGlite + local-fs blobs, 1 command):
+# Lite Single-Box Mode (embedded PGlite + local-fs, ready in ~1 minute)
 cp .env.example .env
 docker compose up -d --build
 
-# Enterprise HA Mode (PostgreSQL 16 + Redis 7 + MinIO/S3):
-# Uncomment HA vars in .env, then run:
+# Enterprise HA Mode (PostgreSQL 16 + Redis 7 + MinIO / S3)
+# Uncomment HA variables in .env, then run:
 docker compose --profile ha up -d --build
 ```
 
-Readiness probe: `GET /api/health` (exposes version, uptime, `dbDriver`, `eventBusDriver`, `ephemeralDriver`, `storageDriver`, enabled plugins, and active capabilities).
+Verify readiness anytime via `GET /api/health` (reports version, uptime, active DB/bus/storage drivers, enabled plugins, and capabilities). See [docs/SELF_HOSTING.md](./docs/SELF_HOSTING.md) for Nginx/Caddy HTTPS reverse proxy templates.
 
-See [docs/SELF_HOSTING.md](./docs/SELF_HOSTING.md) for Nginx/Caddy HTTPS reverse proxy configs and [docs/PLUGIN_DEVELOPMENT.md](./docs/PLUGIN_DEVELOPMENT.md) for building, importing, and publishing plugins.
+### Option 3 · Local Development (`Node.js >= 22`, `pnpm >= 9`)
 
-## Desktop & Mobile Clients (macOS / Windows / Linux / Android / iOS / PWA)
-
-Download prebuilt unified clients from **[GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases)** and connect to any self-hosted NebulaLoom server (with multi-server switching and mobile-first responsive UI):
-
-- **Desktop (Tauri v2)**: macOS Apple Silicon & Intel (`.dmg`), Windows x64 (`.exe` / `.msi`), Linux x64 (`.deb` / `.AppImage`) — see [apps/desktop/README.md](./apps/desktop/README.md).
-- **Mobile (Capacitor 7 + PWA)**: Signed Android `.apk`, iOS `.ipa` / Simulator bundle, plus instant Browser PWA install — see [apps/mobile/README.md](./apps/mobile/README.md).
-- Full download, server connection, Apple signing/notarization, and local build guide: **[docs/CLIENTS.md](./docs/CLIENTS.md)**.
-
-> **macOS First-Launch Note**: Community `.dmg` builds are not Apple-notarized yet. If macOS displays *"NebulaLoom" is damaged and can't be opened*, drag `NebulaLoom.app` to `/Applications` and run `xattr -dr com.apple.quarantine /Applications/NebulaLoom.app` in Terminal (see [docs/CLIENTS.md](./docs/CLIENTS.md) for fallback steps).
+```bash
+pnpm install        # Install workspace dependencies
+pnpm build          # Build all core packages, 10 official plugins & Web client
+pnpm test           # Run 28 security, interop & end-to-end test suites (74 tests)
+pnpm start          # Start Organization OS on http://127.0.0.1:3100 (embedded PGlite)
+pnpm run hub        # (Optional) Start Central Developer Hub on http://127.0.0.1:3200
+```
 
 ---
 
-## Architecture RFCs
+## Desktop & Mobile Clients
 
-- [RFC-001: Microkernel Protocol & Never-Obsolete Evolution](./docs/rfc/001-microkernel-and-protocol.md)
-- [RFC-002: Seven-Layer Defense-in-Depth Security Baseline](./docs/rfc/002-security-baseline.md)
-- [RFC-003: Central Developer Hub, Private Registries & Commercial Licensing](./docs/rfc/003-hub-and-commercial-license.md)
-- [RFC-004: Plugin Collaboration Protocol v2 (Resource URI, Links, Domain Events, Scheduler & Multi-Provider SPI)](./docs/rfc/004-plugin-collaboration-protocol-v2.md)
+Download prebuilt unified clients from **[GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases)** and connect to any self-hosted server (with built-in in-app updates):
+
+| Platform | Runtime | Distribution Formats | Guide |
+| :--- | :--- | :--- | :--- |
+| **macOS** (Apple Silicon & Intel) | Tauri v2 | `.dmg` | [apps/desktop/README.md](./apps/desktop/README.md) |
+| **Windows x64** | Tauri v2 | `.exe` / `.msi` | [apps/desktop/README.md](./apps/desktop/README.md) |
+| **Linux x64** | Tauri v2 | `.deb` / `.AppImage` | [apps/desktop/README.md](./apps/desktop/README.md) |
+| **Android** | Capacitor 7 | Signed `.apk` (in-app updater) | [apps/mobile/README.md](./apps/mobile/README.md) |
+| **iOS & PWA** | Capacitor 7 / Web | `.ipa` / Simulator / Browser PWA | [docs/CLIENTS.md](./docs/CLIENTS.md) |
+
+<details>
+<summary><strong>macOS First-Launch Tip (Community Unsigned Builds)</strong></summary>
+
+Community `.dmg` builds are not Apple-notarized yet. If macOS displays *"NebulaLoom" is damaged and can't be opened*, drag `NebulaLoom.app` to `/Applications` and run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/NebulaLoom.app
+```
+
+See [docs/CLIENTS.md](./docs/CLIENTS.md) for Apple notarization setup and local build instructions.
+
+</details>
 
 ---
 
-## Monorepo Layout (17 Workspace Packages)
+## Security, Monorepo & Documentation
+
+<details>
+<summary><strong>7-Layer Defense-in-Depth Security Baseline</strong></summary>
+
+1. **Network & Access Boundary** — Default `127.0.0.1` loopback guard, HTTPS/token auth, and multi-tenant isolation.
+2. **Permission Intersection (`User ∩ Plugin`)** — Every plugin action and AI tool runs under the strict intersection of user RBAC and plugin manifest scopes.
+3. **SSRF Egress Firewall** — Blocks private IPs, loopback, link-local, and DNS rebinding across webhooks, plugins, and automation HTTP steps.
+4. **Database & Process Isolation** — Per-plugin PostgreSQL schema & real DB Role isolation plus `worker_threads` watchdog sandbox for untrusted code.
+5. **Secrets & Supply Chain** — AES-256-GCM Secret Vault, Ed25519 plugin signing, security scanner, and offline commercial license verification.
+6. **AI Human-in-the-Loop** — High-risk AI and automation actions require explicit approval via interactive IM cards.
+7. **Tamper-Evident Audit & Safe Mode** — SHA-256 hash-chained audit logs, plugin quarantine, and Safe Mode boot.
+
+</details>
+
+<details>
+<summary><strong>Monorepo Layout (21 Workspace Packages + OpenClaw Extension)</strong></summary>
 
 ```text
-packages/
-  protocol/       # @nebulaloom/protocol (MIT) — Manifest, Capability SPI, A2UI Cards/Pages & Search SPI
-  sdk/            # @nebulaloom/sdk (MIT)      — Plugin SDK (definePlugin, typed PluginContext)
-  security/       # @nebulaloom/security       — PolicyEngine, SSRF Guard, Vault, Ed25519, Audit Chain, Scanner
-  kernel/         # @nebulaloom/kernel         — Microkernel (IoC, PGlite/Postgres isolation, Worker Sandbox, Redis Bus)
-  harness/        # @nebulaloom/harness        — AI Harness (Model Gateway, HITL Approvals) & Plugin Studio
-  hub/            # @nebulaloom/hub            — Central Developer Hub & Commercial Plugin Marketplace
-  cli/            # @nebulaloom/cli            — Developer CLI (plugin init / validate / publish)
-  server/         # @nebulaloom/server         — Hono HTTP + WebSocket Gateway + Inbound Webhook Gateway + CLI
-plugins/
-  auth-org/       # Accounts, Org Directory & Dynamic RBAC (with idempotent defaultRoles auto-sync)
-  im/             # Team Chat (DM, Groups, Member Management, Signed Attachments, A2UI Cards, Slots)
-  oa-approval/    # OA Approvals (Interactive IM Cards + Hook Extension Pipeline)
-  tasks/          # Collaborative Tasks & Kanban Board (A2UI Page Driven + IM Bidirectional Sync)
-  docs/           # Multi-Format Collaborative Knowledge Base (Nested Trees, Word .docx, Univer Excel .xlsx, PDF)
-  rtc-p2p/        # Zero-Dependency Free WebRTC P2P Voice/Video/Screen-Share Mesh
-  rtc-tytalk/     # TyTalk Real-Time Audio/Video & Screen-Share Meetings
-  integrations/   # Custom Group Bots & HMAC-SHA256 Signed Outbound Event Webhooks
-apps/
-  web/            # Unified Client Shell (React 19 + Tailwind v4 + Mobile Responsive + Multi-Server + PWA)
-  desktop/        # Unified Native Desktop Client (Tauri v2: macOS / Windows / Linux)
-  mobile/         # Unified Native Mobile Client (Capacitor 7: Android APK / iOS IPA)
+packages/       # Core Platform (8 packages)
+  protocol/       @nebulaloom/protocol (MIT) — Manifest, Capability SPI, Protocol v2, A2UI & Search SPI
+  sdk/            @nebulaloom/sdk (MIT)      — Plugin SDK (definePlugin, typed PluginContext)
+  security/       @nebulaloom/security       — PolicyEngine, SSRF Guard, Vault, Ed25519, Audit Chain
+  kernel/         @nebulaloom/kernel         — Microkernel (IoC, PGlite/Postgres, Worker Sandbox, Redis Bus)
+  harness/        @nebulaloom/harness        — Model-Agnostic AI Harness, HITL & Plugin Studio
+  hub/            @nebulaloom/hub            — Central Developer Hub & Private/Commercial Registry
+  cli/            @nebulaloom/cli            — Developer CLI (plugin init / validate / publish)
+  server/         @nebulaloom/server         — Hono HTTP + WebSocket Gateway + Webhook Ingress
+
+plugins/        # Official Workplace Plugins (10 plugins)
+  auth-org/       Accounts, Org Tree & Dynamic RBAC
+  im/             Team Chat, DMs, Rich Media, Quote Replies, A2UI Cards & UI Slots
+  oa-approval/    Approval Workflows & Hook Pipeline
+  tasks/          Collaborative Tasks & Kanban (A2UI Page Driven)
+  docs/           Multi-Format Knowledge Base (Trees, Word .docx, Univer Excel .xlsx, PDF)
+  rtc-p2p/        $0 Zero-Dependency WebRTC P2P Voice/Video/Screen-Share Mesh
+  rtc-tytalk/     TyTalk Real-Time HD Audio/Video & Screen-Share Meetings
+  integrations/   Inbound Group Bots & HMAC-SHA256 Signed Outbound Webhooks
+  openclaw/       Native OpenClaw Channel Bridge & Bot Gateway
+  automation/     Cron, Domain Events, Webhooks, JS VM Sandbox + KV & AI Workflows
+
+apps/           # Unified Multi-Platform Clients (3 apps)
+  web/            React 19 + Tailwind v4 + Responsive + Multi-Server + PWA
+  desktop/        Tauri v2 Native Desktop (macOS / Windows / Linux)
+  mobile/         Capacitor 7 Native Mobile (Android APK / iOS IPA)
+
+extensions/
+  openclaw-channel-nebulaloom/   Ready-to-install OpenClaw Channel Plugin
 ```
+
+</details>
+
+### Guides & Architecture RFCs
+
+- **Guides**: [Self-Hosting & HA](./docs/SELF_HOSTING.md) · [Plugin Development](./docs/PLUGIN_DEVELOPMENT.md) · [Desktop & Mobile Clients](./docs/CLIENTS.md) · [OpenClaw Integration](./docs/OPENCLAW_CHANNEL.md)
+- **RFC-001**: [Microkernel Protocol & Never-Obsolete Evolution](./docs/rfc/001-microkernel-and-protocol.md)
+- **RFC-002**: [Seven-Layer Defense-in-Depth Security Baseline](./docs/rfc/002-security-baseline.md)
+- **RFC-003**: [Central Developer Hub, Private Registries & Commercial Licensing](./docs/rfc/003-hub-and-commercial-license.md)
+- **RFC-004**: [Plugin Collaboration Protocol v2 (Resource URI, Links, Domain Events, Scheduler & Multi-Provider SPI)](./docs/rfc/004-plugin-collaboration-protocol-v2.md)
 
 ---
 
@@ -130,6 +221,8 @@ apps/
 
 NebulaLoom is **source-open and dual-licensed** (see [LICENSE](./LICENSE) and [COMMERCIAL-LICENSE.md](./COMMERCIAL-LICENSE.md)):
 
-- **Personal, Educational, Research & Non-Commercial Use**: **Free** under the **PolyForm Noncommercial License 1.0.0**.
-- **Plugin Ecosystem SDK (`packages/sdk`, `packages/protocol`)**: **MIT License** — build open-source or commercial plugins freely.
-- **Commercial / Enterprise / SaaS / OEM Use**: **Paid Commercial License required**. Please contact the author at `stephen@orangelab.cn` or via [COMMERCIAL-LICENSE.md](./COMMERCIAL-LICENSE.md).
+| Usage | License | Terms |
+| :--- | :--- | :--- |
+| **Personal, Education, Research & Non-Commercial** | PolyForm Noncommercial 1.0.0 | **Free** to self-host, modify, and use |
+| **Plugin SDK (`packages/sdk`, `packages/protocol`)** | **MIT License** | Build open-source or commercial plugins freely |
+| **Commercial / Enterprise / SaaS / OEM** | Commercial License | Paid license required — contact `stephen@orangelab.cn` |

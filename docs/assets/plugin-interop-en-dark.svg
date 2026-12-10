@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 486" width="1120" height="486" fill="none">
+  <defs>
+    <linearGradient id="interop-bg-dark" x1="0" y1="0" x2="1120" y2="486" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <linearGradient id="interop-bus-dark" x1="348" y1="88" x2="772" y2="264" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#312E81"/>
+      <stop offset="100%" stop-color="#5B21B6"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1118" height="484" rx="18" fill="url(#interop-bg-dark)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  
+  <g transform="translate(32 20) scale(0.2969)">
+    <defs>
+      <linearGradient id="interop-en-dark-bg" x1="10" y1="8" x2="122" y2="124" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#1E1B4B"/>
+        <stop offset="52%" stop-color="#4338CA"/>
+        <stop offset="100%" stop-color="#6D28D9"/>
+      </linearGradient>
+      <linearGradient id="interop-en-dark-a" x1="30" y1="30" x2="102" y2="102" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#FFFFFF"/>
+        <stop offset="100%" stop-color="#38BDF8"/>
+      </linearGradient>
+      <linearGradient id="interop-en-dark-b" x1="102" y1="30" x2="30" y2="102" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#FFFFFF"/>
+        <stop offset="100%" stop-color="#A78BFA"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#interop-en-dark-bg)"/>
+    <g transform="translate(64 64) rotate(-45)">
+      <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#interop-en-dark-b)" stroke-width="10" fill="none"/>
+    </g>
+    <g transform="translate(64 64) rotate(45)">
+      <rect x="-35" y="-15.5" width="70" height="31" rx="10.5" stroke="url(#interop-en-dark-a)" stroke-width="10" fill="none"/>
+    </g>
+    <circle cx="64" cy="64" r="5" fill="#7DD3FC"/>
+  </g>
+  <text x="84" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#F8FAFC">How Plugins Collaborate — Protocol v2 &amp; Automation Flow</text>
+  <text x="84" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#94A3B8">Zero spaghetti coupling — plugins coordinate via versioned contracts, domain events, and A2UI cards</text>
+  <g>
+    <rect x="924" y="25" width="164" height="26" rx="13" fill="#2E1065" stroke="#5B21B6" stroke-width="1"/>
+    <text x="1006" y="42.14" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#DDD6FE">RFC-004 · Protocol v2</text>
+  </g>
+
+  <!-- Left Panel -->
+  <rect x="32" y="88" width="264" height="328" rx="14" fill="#0C1E33" stroke="#075985" stroke-width="1.2"/>
+  <text x="48" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7DD3FC">Triggers (Any Plugin / External)</text>
+  <g>
+        <rect x="46" y="128" width="236" height="58" rx="10" fill="#111A2E" stroke="#075985" stroke-width="1.2"/>
+        <circle cx="62" cy="149" r="4" fill="#38BDF8"/>
+        <text x="74" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">IM Message / @Mention</text>
+        <text x="62" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">official.im · Chat commands &amp; cards</text>
+      </g>
+<g>
+        <rect x="46" y="198" width="236" height="58" rx="10" fill="#111A2E" stroke="#075985" stroke-width="1.2"/>
+        <circle cx="62" cy="219" r="4" fill="#38BDF8"/>
+        <text x="74" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Meeting Ended</text>
+        <text x="62" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">rtc-p2p / rtc-tytalk · Call lifecycle</text>
+      </g>
+<g>
+        <rect x="46" y="268" width="236" height="58" rx="10" fill="#111A2E" stroke="#075985" stroke-width="1.2"/>
+        <circle cx="62" cy="289" r="4" fill="#38BDF8"/>
+        <text x="74" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Approval / Task Updated</text>
+        <text x="62" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">oa-approval / tasks · State changes</text>
+      </g>
+<g>
+        <rect x="46" y="338" width="236" height="58" rx="10" fill="#111A2E" stroke="#075985" stroke-width="1.2"/>
+        <circle cx="62" cy="359" r="4" fill="#38BDF8"/>
+        <text x="74" y="363" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Cron / HMAC Webhook</text>
+        <text x="62" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">Scheduled jobs &amp; external payloads</text>
+      </g>
+
+  <!-- Center Top: Protocol v2 Bus -->
+  <rect x="348" y="88" width="424" height="176" rx="14" fill="url(#interop-bus-dark)"/>
+  <text x="366" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="800" fill="#F8FAFC">Protocol v2 Collaboration Bus (Microkernel)</text>
+  <line x1="366" y1="130" x2="754" y2="130" stroke="rgba(167, 139, 250, 0.35)" stroke-width="1"/>
+  <g>
+        <rect x="366" y="148" width="188" height="48" rx="8" fill="rgba(15, 23, 42, 0.45)" stroke="rgba(167, 139, 250, 0.35)" stroke-width="1"/>
+        <text x="378" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#F8FAFC">Resource URI</text>
+        <text x="378" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#C7D2FE">nl://plugin/type/id universal refs</text>
+      </g>
+<g>
+        <rect x="566" y="148" width="188" height="48" rx="8" fill="rgba(15, 23, 42, 0.45)" stroke="rgba(167, 139, 250, 0.35)" stroke-width="1"/>
+        <text x="578" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#F8FAFC">Domain Events</text>
+        <text x="578" y="185" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#C7D2FE">Typed pub/sub with loop guard</text>
+      </g>
+<g>
+        <rect x="366" y="204" width="188" height="48" rx="8" fill="rgba(15, 23, 42, 0.45)" stroke="rgba(167, 139, 250, 0.35)" stroke-width="1"/>
+        <text x="378" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#F8FAFC">Capability SPI</text>
+        <text x="378" y="241" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#C7D2FE">Multi-provider priority routing</text>
+      </g>
+<g>
+        <rect x="566" y="204" width="188" height="48" rx="8" fill="rgba(15, 23, 42, 0.45)" stroke="rgba(167, 139, 250, 0.35)" stroke-width="1"/>
+        <text x="578" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#F8FAFC">Entity Links</text>
+        <text x="578" y="241" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#C7D2FE">Bidirectional graph &amp; rich previews</text>
+      </g>
+
+  <!-- Bridge arrow (28px gap: 264 -> 292) -->
+  <line x1="560" y1="264" x2="560" y2="286" stroke="#A78BFA" stroke-width="2.2"/>
+  <polygon points="554.5,284 565.5,284 560,292" fill="#A78BFA"/>
+
+  <!-- Center Bottom: Automation Engine -->
+  <rect x="348" y="292" width="424" height="124" rx="14" fill="#1C1433" stroke="#5B21B6" stroke-width="1.4"/>
+  <text x="366" y="318" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#DDD6FE">Automation Engine (official.automation)</text>
+  <g>
+        <rect x="365" y="332" width="84" height="34" rx="8" fill="#111A2E" stroke="#5B21B6" stroke-width="1.2"/>
+        <text x="407" y="353" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#F1F5F9">Condition</text>
+        <line x1="449" y1="349" x2="463" y2="349" stroke="#A78BFA" stroke-width="1.8"/>
+             <polygon points="460,345 466,349 460,353" fill="#A78BFA"/>
+      </g>
+<g>
+        <rect x="467" y="332" width="84" height="34" rx="8" fill="#111A2E" stroke="#5B21B6" stroke-width="1.2"/>
+        <text x="509" y="353" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#F1F5F9">JS VM</text>
+        <line x1="551" y1="349" x2="565" y2="349" stroke="#A78BFA" stroke-width="1.8"/>
+             <polygon points="562,345 568,349 562,353" fill="#A78BFA"/>
+      </g>
+<g>
+        <rect x="569" y="332" width="84" height="34" rx="8" fill="#111A2E" stroke="#5B21B6" stroke-width="1.2"/>
+        <text x="611" y="353" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#F1F5F9">AI Node</text>
+        <line x1="653" y1="349" x2="667" y2="349" stroke="#A78BFA" stroke-width="1.8"/>
+             <polygon points="664,345 670,349 664,353" fill="#A78BFA"/>
+      </g>
+<g>
+        <rect x="671" y="332" width="84" height="34" rx="8" fill="#111A2E" stroke="#5B21B6" stroke-width="1.2"/>
+        <text x="713" y="353" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#F1F5F9">HITL Gate</text>
+        
+      </g>
+  <text x="560" y="396" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#94A3B8">1500ms isolated VM · Persistent KV state · SSRF Guard</text>
+
+  <!-- Right Panel -->
+  <rect x="824" y="88" width="264" height="328" rx="14" fill="#0B2420" stroke="#065F46" stroke-width="1.2"/>
+  <text x="840" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#A7F3D0">Automated Cross-Plugin Outcomes</text>
+  <g>
+        <rect x="838" y="128" width="236" height="58" rx="10" fill="#111A2E" stroke="#065F46" stroke-width="1.2"/>
+        <circle cx="854" cy="149" r="4" fill="#34D399"/>
+        <text x="866" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Create KB Meeting Doc</text>
+        <text x="854" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">official.docs · Linked automatically</text>
+      </g>
+<g>
+        <rect x="838" y="198" width="236" height="58" rx="10" fill="#111A2E" stroke="#065F46" stroke-width="1.2"/>
+        <circle cx="854" cy="219" r="4" fill="#34D399"/>
+        <text x="866" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Spawn Follow-Up Tasks</text>
+        <text x="854" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">official.tasks · Synced to Kanban</text>
+      </g>
+<g>
+        <rect x="838" y="268" width="236" height="58" rx="10" fill="#111A2E" stroke="#065F46" stroke-width="1.2"/>
+        <circle cx="854" cy="289" r="4" fill="#34D399"/>
+        <text x="866" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Push Interactive A2UI Card</text>
+        <text x="854" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">official.im · 1-click actions in chat</text>
+      </g>
+<g>
+        <rect x="838" y="338" width="236" height="58" rx="10" fill="#111A2E" stroke="#065F46" stroke-width="1.2"/>
+        <circle cx="854" cy="359" r="4" fill="#34D399"/>
+        <text x="866" y="363" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.2" font-weight="700" fill="#F1F5F9">Invoke OpenClaw / Webhook</text>
+        <text x="854" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#94A3B8">openclaw / integrations · External ops</text>
+      </g>
+
+  <!-- Connectors -->
+  <path d="M 282 157 C 314 157, 316 175, 342 175" stroke="#38BDF8" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="340,171 348,175 340,179" fill="#38BDF8"/>
+<path d="M 282 227 C 314 227, 316 223, 342 223" stroke="#38BDF8" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="340,219 348,223 340,227" fill="#38BDF8"/>
+<path d="M 282 297 C 314 297, 316 308, 342 308" stroke="#38BDF8" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="340,304 348,308 340,312" fill="#38BDF8"/>
+<path d="M 282 367 C 314 367, 316 360, 342 360" stroke="#38BDF8" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="340,356 348,360 340,364" fill="#38BDF8"/>
+  <path d="M 772 175 C 804 175, 806 157, 832 157" stroke="#34D399" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="830,153 838,157 830,161" fill="#34D399"/>
+<path d="M 772 223 C 804 223, 806 227, 832 227" stroke="#34D399" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="830,223 838,227 830,231" fill="#34D399"/>
+<path d="M 772 308 C 804 308, 806 297, 832 297" stroke="#34D399" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="830,293 838,297 830,301" fill="#34D399"/>
+<path d="M 772 360 C 804 360, 806 367, 832 367" stroke="#34D399" stroke-width="1.8" fill="none" stroke-opacity="0.85"/>
+              <polygon points="830,363 838,367 830,371" fill="#34D399"/>
+
+  <!-- Bottom HITL Feedback Banner -->
+  <rect x="32" y="432" width="1056" height="34" rx="10" fill="#241B0D" stroke="#92400E" stroke-width="1.2"/>
+  <circle cx="52" cy="449" r="5" fill="#FBBF24"/>
+  <text x="68" y="453.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600" fill="#FDE68A">Human-in-the-Loop: Member clicks an A2UI approval card in IM → resumes the paused workflow automatically</text>
+</svg>
