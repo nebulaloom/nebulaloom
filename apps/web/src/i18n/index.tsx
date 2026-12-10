@@ -15,7 +15,6 @@ const NAV_LABELS_EN: Record<string, string> = {
   'openclaw-channel': 'OpenClaw Channel',
   'automation-hub': 'Automation Flows',
   'org-directory': 'Org & RBAC',
-  'rtc-livekit': 'LiveKit Meetings',
   hub_announcements_nav: 'Announcements',
   hub_okr_nav: 'OKR Goals',
 };
@@ -23,7 +22,6 @@ const NAV_LABELS_EN: Record<string, string> = {
 const SLOT_LABELS_EN: Record<string, string> = {
   p2p_start_meeting_in_chat: 'Free P2P Room',
   tytalk_start_call_in_chat: 'Start Meeting',
-  rtc_start_call_in_chat: 'Start Call',
   oa_send_approval_card: 'Approval Card',
   tasks_quick_assign: 'Assign Task',
   hub_ann_quick: 'Announcement',

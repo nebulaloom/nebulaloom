@@ -14,10 +14,8 @@ import {
   Loader2,
   MessageSquarePlus,
   Mic,
-  MicOff,
   Paperclip,
   Phone,
-  PhoneOff,
   Reply,
   Search,
   Send,
@@ -32,7 +30,6 @@ import {
   UserPlus,
   Users,
   Video,
-  VideoOff,
   X,
 } from 'lucide-react';
 import {
@@ -88,13 +85,6 @@ interface CandidateUser {
   botProvider?: string;
   online?: boolean;
   description?: string;
-}
-
-interface ActiveMeeting {
-  meetingId: string;
-  roomName: string;
-  livekitUrl: string;
-  joinToken?: string;
 }
 
 interface Channel {
@@ -421,9 +411,6 @@ export function ImView({
   const [taskPriority, setTaskPriority] = useState('p1');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
   const [taskDesc, setTaskDesc] = useState('');
-  const [activeMeeting, setActiveMeeting] = useState<ActiveMeeting | null>(null);
-  const [micMuted, setMicMuted] = useState(false);
-  const [camOff, setCamOff] = useState(false);
 
   // Lightbox / PDF preview modal
   const [previewImage, setPreviewImage] = useState<ChatAttachment | null>(null);
@@ -1792,7 +1779,6 @@ export function ImView({
     }
     try {
       const res = await invokePluginAction<{
-        meeting?: ActiveMeeting;
         session?: TytalkJoinSession | P2pJoinSession;
       }>(slot.pluginId, slot.action, {
         channelId: activeChannelId,
@@ -1805,8 +1791,6 @@ export function ImView({
         onJoinP2pSession?.(res.result.session as P2pJoinSession);
       } else if (slot.pluginId === 'official.rtc-tytalk' && res.result.session) {
         onJoinTytalkSession?.(res.result.session as TytalkJoinSession);
-      } else if (slot.pluginId === 'official.rtc-livekit' && res.result.meeting) {
-        setActiveMeeting(res.result.meeting);
       }
       await loadMessages(activeChannelId, true);
       onToast(`插槽动作「${slot.label}」执行成功`);
@@ -2768,44 +2752,6 @@ export function ImView({
                 </div>
               </div>
             )}
-          </div>
-        )}
-
-        {/* Active LiveKit RTC Sidecar Meeting Drawer */}
-        {activeMeeting && (
-          <div className="mx-5 mt-3 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
-                <Video className="w-4 h-4" /> 音视频会议进行中 · {activeMeeting.roomName}
-              </div>
-              <div className="text-[11px] font-mono text-slate-300 truncate">
-                SFU: {activeMeeting.livekitUrl}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setMicMuted((m) => !m)}
-                className={`p-2 rounded-lg text-xs cursor-pointer ${
-                  micMuted ? 'bg-rose-600/30 text-rose-300' : 'bg-slate-800 text-slate-200'
-                }`}
-              >
-                {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </button>
-              <button
-                onClick={() => setCamOff((c) => !c)}
-                className={`p-2 rounded-lg text-xs cursor-pointer ${
-                  camOff ? 'bg-rose-600/30 text-rose-300' : 'bg-slate-800 text-slate-200'
-                }`}
-              >
-                {camOff ? <VideoOff className="w-4 h-4" /> : <Video className="w-4 h-4" />}
-              </button>
-              <button
-                onClick={() => setActiveMeeting(null)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-              >
-                <PhoneOff className="w-3.5 h-3.5" /> 离开会议
-              </button>
-            </div>
           </div>
         )}
 

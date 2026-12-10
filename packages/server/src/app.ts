@@ -43,7 +43,7 @@ import { rtcTytalkPlugin } from '@nebulaloom/plugin-rtc-tytalk';
 import { tasksPlugin } from '@nebulaloom/plugin-tasks';
 import { issueOfflineLicense, scanPluginSource } from '@nebulaloom/security';
 import { HubFederationClient } from './hub-client.js';
-import { DEMO_HUB_CATALOG, rtcLivekitPlugin } from './marketplace-catalog.js';
+import { DEMO_HUB_CATALOG } from './marketplace-catalog.js';
 
 export interface ServerBundle {
   app: Hono;
@@ -164,7 +164,7 @@ export async function createNebulaLoomServer(
   });
   await hubClient.init();
 
-  // Register official baseline plugins & commercial sidecar reference plugin
+  // Register official baseline plugins
   await kernel.registerPlugin(authOrgPlugin, { origin: 'official' });
   await kernel.registerPlugin(imPlugin, { origin: 'official' });
   await kernel.registerPlugin(oaApprovalPlugin, { origin: 'official' });
@@ -175,7 +175,6 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
   await kernel.registerPlugin(openclawPlugin, { origin: 'official' });
   await kernel.registerPlugin(automationPlugin, { origin: 'official' });
-  await kernel.registerPlugin(rtcLivekitPlugin, { origin: 'marketplace' });
 
   // Rehydrate persisted dynamic bundles & previous plugin states across restarts;
   // falls back to personal-mode defaults on first-ever boot.

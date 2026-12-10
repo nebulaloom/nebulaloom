@@ -202,30 +202,61 @@ describe('NebulaLoom Platform End-to-End Integration', () => {
     const { kernel } = await bootTestPlatform();
     const owner = (await kernel.resolvePrincipal())!;
 
+    const commercialSidecarFixture = definePlugin({
+      manifest: {
+        id: 'acme.commercial-sidecar',
+        name: '企业商业扩展（离线授权测试）',
+        version: '1.0.0',
+        description: '验证 Ed25519 离线商业授权与 IM 顶栏插槽注入',
+        runtime: 'sidecar-bridge',
+        pricing: {
+          model: 'commercial',
+          licenseCheck: 'ed25519-offline',
+          priceLabel: '商业离线授权',
+        },
+        ui: {
+          navItems: [],
+          exposeSlots: [],
+          injectSlots: [
+            {
+              targetSlot: 'im.header.actions',
+              id: 'acme_sidecar_slot_action',
+              label: '商业扩展动作',
+              action: 'ping',
+            },
+          ],
+        },
+      },
+      setup(ctx) {
+        ctx.actions.register('ping', async () => ({ ok: true }));
+      },
+    });
+    await kernel.registerPlugin(commercialSidecarFixture, { origin: 'marketplace' });
+
     // Enabling without license fails
-    await expect(kernel.enablePlugin('official.rtc-livekit', owner)).rejects.toThrow(
+    await expect(kernel.enablePlugin('acme.commercial-sidecar', owner)).rejects.toThrow(
       /valid offline Ed25519 license/
     );
 
     // Issue real Ed25519 offline license bound to this instance fingerprint
     const licenseToken = issueOfflineLicense(
       {
-        licenseId: 'lic_rtc_demo',
-        pluginId: 'official.rtc-livekit',
+        licenseId: 'lic_sidecar_demo',
+        pluginId: 'acme.commercial-sidecar',
         orgId: 'org_demo',
         instanceFingerprint: kernel.instanceFingerprint,
         plan: 'enterprise',
         maxSeats: 100,
-        features: ['rtc'],
+        features: ['sidecar'],
         issuedAt: new Date(Date.now() - 1000).toISOString(),
         expiresAt: new Date(Date.now() + 86400_000).toISOString(),
       },
       kernel.devHubPrivateKeyPem!
     );
 
-    await kernel.enablePlugin('official.rtc-livekit', owner, { licenseToken });
+    await kernel.enablePlugin('acme.commercial-sidecar', owner, { licenseToken });
     const ui = await kernel.getUiBootstrap(owner);
-    expect(ui.slots['im.header.actions']?.some((s) => s.id === 'rtc_start_call_in_chat')).toBe(true);
+    expect(ui.slots['im.header.actions']?.some((s) => s.id === 'acme_sidecar_slot_action')).toBe(true);
   });
 
   it('AI Harness hard-intercepts critical tools for Human-in-the-Loop approval & prevents replay', async () => {
@@ -305,8 +336,19 @@ describe('NebulaLoom Platform End-to-End Integration', () => {
     const { kernel } = await bootTestPlatform(true); // safeMode = true
     const owner = (await kernel.resolvePrincipal())!;
 
+    const thirdPartyPlugin = definePlugin({
+      manifest: {
+        id: 'acme.thirdparty-widget',
+        name: '第三方扩展插件',
+        version: '1.0.0',
+        description: '验证 Safe Mode 拦截非官方插件启用',
+      },
+      setup() {},
+    });
+    await kernel.registerPlugin(thirdPartyPlugin, { origin: 'marketplace' });
+
     // Official plugins can still be enabled in Safe Mode; marketplace/third-party plugins are blocked
-    await expect(kernel.enablePlugin('official.rtc-livekit', owner)).rejects.toThrow(/Safe Mode/);
+    await expect(kernel.enablePlugin('acme.thirdparty-widget', owner)).rejects.toThrow(/Safe Mode/);
 
     // Enable IM then immediately quarantine it
     await kernel.enablePlugin('official.im', owner);

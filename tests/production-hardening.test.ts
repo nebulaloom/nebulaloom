@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Principal } from '@nebulaloom/protocol';
 import {
@@ -10,7 +9,7 @@ import {
   NebulaLoomKernel,
   type ExternalPgPoolLike,
 } from '@nebulaloom/kernel';
-import { createNebulaLoomServer, signLiveKitJoinToken, type ServerBundle } from '@nebulaloom/server';
+import { createNebulaLoomServer, type ServerBundle } from '@nebulaloom/server';
 
 describe('NebulaLoom Phase 3 Production Hardening', () => {
   const servers: ServerBundle[] = [];
@@ -212,7 +211,7 @@ describe('NebulaLoom Phase 3 Production Hardening', () => {
     expect(httpJson.results.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('Unified Blob Storage (cap:storage/v1) enforces quotas & HMAC-SHA256 signed download URLs, and LiveKit signs valid HS256 JWTs', async () => {
+  it('Unified Blob Storage (cap:storage/v1) enforces quotas & HMAC-SHA256 signed download URLs', async () => {
     const bundle = await createNebulaLoomServer();
     servers.push(bundle);
 
@@ -241,26 +240,5 @@ describe('NebulaLoom Phase 3 Production Hardening', () => {
     expect(dlBad.status).toBe(403);
     const dlMissing = await bundle.app.request(`/api/storage/files/${file.id}`);
     expect(dlMissing.status).toBe(403);
-
-    // LiveKit HS256 JWT Room Token verification
-    const secret = 'test-livekit-secret-32-bytes-long';
-    const jwt = signLiveKitJoinToken({
-      apiKey: 'lk_key_1',
-      apiSecret: secret,
-      roomName: 'nebulaloom-chn_general-mtg_01',
-      identity: 'usr_1',
-      displayName: 'Alice',
-    });
-    const parts = jwt.split('.');
-    expect(parts.length).toBe(3);
-    const expectedSig = createHmac('sha256', secret)
-      .update(`${parts[0]}.${parts[1]}`)
-      .digest('base64url');
-    expect(parts[2]).toBe(expectedSig);
-    const decodedPayload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as {
-      video: { roomJoin: boolean; room: string };
-    };
-    expect(decodedPayload.video.roomJoin).toBe(true);
-    expect(decodedPayload.video.room).toBe('nebulaloom-chn_general-mtg_01');
   });
 });

@@ -2346,7 +2346,7 @@ export const rtcTytalkPlugin = definePlugin({
       return { stopped: true, stage: null };
     });
 
-    // Register standard cap:rtc/v1 capability (supports multi-provider coexistence with WebRTC P2P / LiveKit)
+    // Register standard cap:rtc/v1 capability (supports multi-provider coexistence with WebRTC P2P / custom RTC engines)
     const rtcCapability: RtcCapabilityV1 & {
       provider: string;
       startMeeting: (input: {

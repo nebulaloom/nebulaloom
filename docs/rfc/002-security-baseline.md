@@ -22,7 +22,7 @@ NebulaLoom 同时承载**企业敏感协同数据**、**第三方开源/商业�
 - **运行时隔离**：
   - Tier 1（内核可信 Provider）：进程内受控代理。
   - Tier 2（第三方与 AI 生成业务插件）：独立 Worker/子进程/容器沙箱，禁止直接接触内核密钥与数据库连接池。
-  - Tier 3（重型 Sidecar）：如 LiveKit SFU，信令与媒体面彻底分离。
+  - Tier 3（重型 Sidecar）：如外部音视频 SFU / 媒体转码容器，信令与媒体面彻底分离。
 - **前端沙箱**：自定义插件 UI 运行于独立 Origin Sandboxed Iframe + 严格 CSP，禁止读取主壳 Cookie/Session。
 
 ### Layer 3: 数据库引擎级隔离与密钥保险库

@@ -9,7 +9,7 @@
 
 1. **统一资源标识（Canonical Resource URI）**：万物皆有标准地址 `nl://<workspaceId>/<pluginId>/<entityType>/<entityId>`。
 2. **跨插件双向关联图谱（Entity Link Graph · `ctx.links`）** + **统一对象预览卡片（`EntityPreview`）**：任何实体可互相关联并跨插件渲染摘要卡片与跳转链接。
-3. **面向接口的标准能力契约（Capability SPI v1 + Multi-Provider Routing）**：按接口名调用能力而非硬编码插件 ID，支持同一能力多套引擎共存与优先级路由（如免费 WebRTC P2P 与商业 TyTalk / LiveKit 共存）。
+3. **面向接口的标准能力契约（Capability SPI v1 + Multi-Provider Routing）**：按接口名调用能力而非硬编码插件 ID，支持同一能力多套引擎共存与优先级路由（如免费 WebRTC P2P 与 TyTalk 商业引擎共存）。
 4. **结构化领域事件总线（Durable Domain Events · `ctx.domainEvents`）**：持久化事件信封 + 精确/通配符（`docs.*`、`*`）跨插件异步订阅。
 5. **持久化工作区定时调度器（Persistent Scheduler · `ctx.scheduler`）** + **跨插件 UI Intents（`manifest.ui.intents`）**：支持一次性延迟、固定间隔与 5 段 Cron 表达式（重启不丢），以及统一的右键/「发送到…」跨插件动作发现。
 
@@ -74,7 +74,7 @@ ctx.entities.registerPreviewResolver('document', async (docId, { workspaceId, pr
 | `cap:messaging/v1` | `MessagingCapabilityV1` | `official.im` |
 | `cap:docs/v1` | `DocsCapabilityV1` | `official.docs` |
 | `cap:tasks/v1` | `TasksCapabilityV1` | `official.tasks` |
-| `cap:rtc/v1` | `RtcCapabilityV1` | `official.rtc-p2p`（免费）/ `official.rtc-tytalk` / `official.rtc-livekit` |
+| `cap:rtc/v1` | `RtcCapabilityV1` | `official.rtc-p2p`（免费）/ `official.rtc-tytalk` |
 | `cap:calendar/v1` | `CalendarCapabilityV1` | `official.calendar`（规划中） |
 | `cap:mail/v1` | `MailCapabilityV1` | `official.mail`（规划中） |
 | `cap:notify/v1` | `NotificationCapabilityV1` | 统一通知中心（规划中） |

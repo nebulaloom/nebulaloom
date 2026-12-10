@@ -101,7 +101,7 @@ export interface ChatBotDirectoryCapabilityV1 {
   onChatMessage(event: ChatBotInboundMessage): Promise<void> | void;
 }
 
-/** cap:rtc/v1 — Pluggable real-time audio/video/screen-share engine (WebRTC P2P, TyTalk, LiveKit SFU, etc.) */
+/** cap:rtc/v1 — Pluggable real-time audio/video/screen-share engine (WebRTC P2P, TyTalk, custom SFU, etc.) */
 export interface RtcCapabilityV1 {
   readonly providerId: string;
   readonly providerName: string;

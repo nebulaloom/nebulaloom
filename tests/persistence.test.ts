@@ -36,8 +36,8 @@ describe('NebulaLoom Durable Persistence & Restart Rehydration', () => {
       localOwner
     );
 
-    // 2. Quarantine official.rtc-livekit
-    await boot1.kernel.quarantinePlugin('official.rtc-livekit', localOwner, 'maintenance lock');
+    // 2. Quarantine official.integrations
+    await boot1.kernel.quarantinePlugin('official.integrations', localOwner, 'maintenance lock');
 
     // 3. Enable official.auth-org and create super admin
     await boot1.kernel.enablePlugin('official.auth-org', localOwner);
@@ -69,7 +69,7 @@ describe('NebulaLoom Durable Persistence & Restart Rehydration', () => {
       expect(adminPrincipal.username).toBe('rootadmin');
 
       // Quarantined plugin remained quarantined after restart!
-      expect(boot2.kernel.getPlugin('official.rtc-livekit')?.status).toBe('quarantined');
+      expect(boot2.kernel.getPlugin('official.integrations')?.status).toBe('quarantined');
 
       // Studio dynamic plugin auto-rehydrated via VM sandbox & preserved all DB records!
       const restoredCustom = boot2.kernel.getPlugin(customPluginId);
