@@ -465,4 +465,154 @@ describe('Multi-User Public Sandbox, 1-Click Guest Try, Public Lobby & Server-Ad
     });
     expect(otherIp.status).toBe(201);
   });
+
+  it('enforces public sandbox member cap (with lobby & super-admin exemptions) and guest TTL + LRU pool eviction', async () => {
+    setEnv({
+      NEBULALOOM_PUBLIC_SIGNUP: '1',
+      NEBULALOOM_GUEST_QUICK_TRY: '1',
+      NEBULALOOM_PUBLIC_LOBBY: '1',
+      NEBULALOOM_SIGNUP_RATE_LIMIT: '100',
+      NEBULALOOM_MAX_WORKSPACE_MEMBERS: '3',
+      NEBULALOOM_GUEST_TTL_HOURS: '72',
+      NEBULALOOM_MAX_GUEST_ACCOUNTS: '3',
+    });
+
+    const { bundle, adminToken } = await bootMultiUserServer();
+
+    // Verify demo config surfaces limits cleanly on /api/bootstrap
+    const cfgRes = await bundle.app.request('/api/bootstrap');
+    expect(cfgRes.status).toBe(200);
+    const cfgBody = (await cfgRes.json()) as {
+      maxWorkspaceMembers?: number;
+      guestTtlHours?: number;
+      demoBanner?: string | null;
+    };
+    expect(cfgBody.maxWorkspaceMembers).toBe(3);
+    expect(cfgBody.guestTtlHours).toBe(72);
+    expect(cfgBody.demoBanner).toContain('3 人');
+    expect(cfgBody.demoBanner).toContain('72 小时');
+
+    // Create owner Alice (member #1 in Alice's sandbox workspace)
+    const aliceRes = await bundle.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.1' },
+      body: JSON.stringify({ username: 'cap_alice', displayName: 'Alice', password: 'password123' }),
+    });
+    expect(aliceRes.status).toBe(201);
+    const aliceBody = (await aliceRes.json()) as {
+      session: { token: string };
+      workspace: { id: string; inviteCode: string };
+    };
+    const aliceToken = aliceBody.session.token;
+    const inviteCode = aliceBody.workspace.inviteCode;
+
+    // Member #2 created by Alice via create_user -> allowed
+    const m2Res = await bundle.app.request('/api/plugins/official.auth-org/actions/create_user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ username: 'cap_m2', displayName: 'Member 2', password: 'password123' }),
+    });
+    expect(m2Res.status).toBe(200);
+
+    // Member #3 joins via inviteCode -> allowed (hits cap = 3)
+    const m3Reg = await bundle.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.2' },
+      body: JSON.stringify({ username: 'cap_m3', displayName: 'Member 3', password: 'password123' }),
+    });
+    const m3Token = ((await m3Reg.json()) as { session: { token: string } }).session.token;
+    const m3Join = await bundle.app.request('/api/workspaces/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${m3Token}` },
+      body: JSON.stringify({ inviteCode }),
+    });
+    expect(m3Join.status).toBe(200);
+
+    // Member #4 tries to join via inviteCode -> BLOCKED by 3-member cap!
+    const m4Reg = await bundle.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.3' },
+      body: JSON.stringify({ username: 'cap_m4', displayName: 'Member 4', password: 'password123' }),
+    });
+    const m4Token = ((await m4Reg.json()) as { session: { token: string } }).session.token;
+    const m4JoinBlocked = await bundle.app.request('/api/workspaces/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${m4Token}` },
+      body: JSON.stringify({ inviteCode }),
+    });
+    expect(m4JoinBlocked.status).toBeGreaterThanOrEqual(400);
+    expect(await m4JoinBlocked.text()).toContain('最多支持 3 名成员');
+
+    // Member #4 created via create_user -> ALSO blocked
+    const createBlocked = await bundle.app.request('/api/plugins/official.auth-org/actions/create_user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ username: 'cap_m5', displayName: 'Member 5', password: 'password123' }),
+    });
+    expect(createBlocked.status).toBeGreaterThanOrEqual(400);
+
+    // Exemption 1: Super Admin can still join full workspace
+    const adminJoin = await bundle.app.request('/api/workspaces/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ inviteCode }),
+    });
+    expect(adminJoin.status).toBe(200);
+
+    // Exemption 2: Public Lobby allows > 3 members freely
+    for (const tk of [aliceToken, m3Token, m4Token, adminToken]) {
+      const lobbyJoin = await bundle.app.request('/api/workspaces/join-lobby', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tk}` },
+      });
+      expect(lobbyJoin.status).toBe(200);
+    }
+
+    // Guest Pool LRU eviction (max = 3) & TTL cleanup:
+    const guestTokens: Array<{ id: string; token: string; workspaceId: string }> = [];
+    for (let i = 0; i < 4; i++) {
+      const gRes = await bundle.app.request('/api/auth/guest', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': `198.51.100.${50 + i}` },
+      });
+      expect(gRes.status).toBe(201);
+      const gb = (await gRes.json()) as {
+        session: { token: string; principal: { id: string } };
+        workspace: { id: string };
+      };
+      guestTokens.push({ id: gb.session.principal.id, token: gb.session.token, workspaceId: gb.workspace.id });
+    }
+
+    // Oldest guest (#0) must have been evicted when #4 arrived, keeping pool <= 3
+    const evictedCheck = await bundle.app.request('/api/bootstrap', {
+      headers: { Authorization: `Bearer ${guestTokens[0]!.token}` },
+    });
+    const evictedData = (await evictedCheck.json()) as { principal: unknown };
+    expect(evictedData.principal).toBeNull();
+
+    // Newest guest (#3) remains active and authenticated
+    const activeCheck = await bundle.app.request('/api/bootstrap', {
+      headers: { Authorization: `Bearer ${guestTokens[3]!.token}` },
+    });
+    const activeData = (await activeCheck.json()) as { principal: { id: string } | null };
+    expect(activeData.principal?.id).toBe(guestTokens[3]!.id);
+
+    // Simulate TTL expiration (>72h ago) on guest #1 and trigger prune via new guest arrival
+    const authDb = await bundle.kernel.db.createPluginDatabase('official.auth-org');
+    await authDb.query(
+      `UPDATE users SET last_login_at = NOW() - INTERVAL '96 hours' WHERE id = $1`,
+      [guestTokens[1]!.id]
+    );
+    const g5Res = await bundle.app.request('/api/auth/guest', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.70' },
+    });
+    expect(g5Res.status).toBe(201);
+
+    const ttlEvictedCheck = await bundle.app.request('/api/bootstrap', {
+      headers: { Authorization: `Bearer ${guestTokens[1]!.token}` },
+    });
+    const ttlEvictedData = (await ttlEvictedCheck.json()) as { principal: unknown };
+    expect(ttlEvictedData.principal).toBeNull();
+  });
 });

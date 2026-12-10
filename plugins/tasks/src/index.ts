@@ -3,6 +3,7 @@ import {
   buildResourceUri,
   type A2UiPageDocument,
   type A2UiPageItemAction,
+  type CalendarCapabilityV1,
   type CardAction,
   type CardTone,
   type InteractiveCard,
@@ -15,6 +16,12 @@ import { definePlugin } from '@nebulaloom/sdk';
 type TaskStatus = 'todo' | 'in_progress' | 'done';
 type TaskPriority = 'p0' | 'p1' | 'p2' | 'p3';
 
+interface TaskSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
 interface TaskRow extends Record<string, unknown> {
   id: string;
   workspace_id: string;
@@ -25,12 +32,24 @@ interface TaskRow extends Record<string, unknown> {
   assignee_id: string | null;
   assignee_name: string | null;
   due_date: string | null;
+  list_name?: string | null;
+  subtasks_json?: string | null;
   channel_id: string | null;
   card_id: string | null;
   created_by: string;
   created_by_name: string;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+function parseSubtasks(raw: unknown): TaskSubtask[] {
+  if (typeof raw !== 'string') return Array.isArray(raw) ? (raw as TaskSubtask[]) : [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TaskSubtask[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 const PRIORITY_META: Record<TaskPriority, { label: string; tone: CardTone }> = {
@@ -154,7 +173,10 @@ export const tasksPlugin = definePlugin({
     provides: [
       { capability: 'cap:tasks/v1', description: '组织任务看板、待办指派与状态流转能力' },
     ],
-    consumes: [{ capability: 'cap:messaging/v1', required: false }],
+    consumes: [
+      { capability: 'cap:messaging/v1', required: false },
+      { capability: 'cap:calendar/v1', required: false },
+    ],
     permissions: {
       declare: [
         {
@@ -185,8 +207,8 @@ export const tasksPlugin = definePlugin({
           id: 'tasks-board',
           label: '待办与看板',
           icon: 'check-square',
-          route: '/custom/official.tasks',
-          order: 22,
+          route: '/tasks',
+          order: 21,
           requiredPermission: 'tasks.read',
         },
       ],
@@ -288,6 +310,8 @@ export const tasksPlugin = definePlugin({
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE tasks ADD COLUMN IF NOT EXISTS list_name TEXT NOT NULL DEFAULT '默认清单';
+      ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subtasks_json TEXT NOT NULL DEFAULT '[]';
     `);
 
     const countRows = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM tasks');
@@ -311,6 +335,8 @@ export const tasksPlugin = definePlugin({
       assigneeId: r.assignee_id,
       assigneeName: r.assignee_name,
       dueDate: r.due_date,
+      listName: r.list_name || '默认清单',
+      subtasks: parseSubtasks(r.subtasks_json),
       channelId: r.channel_id,
       cardId: r.card_id,
       createdBy: r.created_by,
@@ -662,6 +688,171 @@ export const tasksPlugin = definePlugin({
       const taskId = String(payload.taskId ?? '').trim();
       const status = normalizeStatus(payload.status);
       return updateStatusCore(taskId, status, principal);
+    });
+
+    ctx.actions.register('get_task', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.read');
+      const taskId = String(payload.taskId ?? '').trim();
+      const [row] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!row) throw new Error(`任务 "${taskId}" 不存在`);
+      const uri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.tasks',
+        entityType: 'task',
+        entityId: row.id,
+      });
+      const rawLinks = await ctx.links
+        .listFor(uri, principal, { direction: 'both', includePreviews: true })
+        .catch(() => []);
+      const linkedEntities = rawLinks.map((lk) => ({
+        ...lk,
+        preview: lk.fromUri === uri ? lk.toPreview : lk.fromPreview,
+      }));
+      return { task: formatTask(row), uri, linkedEntities };
+    });
+
+    ctx.actions.register('update_task', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+
+      const title = payload.title !== undefined ? String(payload.title).trim() || existing.title : existing.title;
+      const description =
+        payload.description !== undefined ? String(payload.description).trim() : existing.description;
+      const priority = payload.priority !== undefined ? normalizePriority(payload.priority) : existing.priority;
+      const status = payload.status !== undefined ? normalizeStatus(payload.status) : existing.status;
+      const dueDate =
+        payload.dueDate !== undefined ? (payload.dueDate ? String(payload.dueDate).trim() : null) : existing.due_date;
+      const listName =
+        payload.listName !== undefined
+          ? String(payload.listName).trim() || '默认清单'
+          : existing.list_name || '默认清单';
+      const subtasks =
+        Array.isArray(payload.subtasks)
+          ? (payload.subtasks as TaskSubtask[])
+          : parseSubtasks(existing.subtasks_json);
+      let assigneeId = existing.assignee_id;
+      let assigneeName = existing.assignee_name;
+      if (payload.assigneeId !== undefined) {
+        const resolved = await resolveAssignee(principal.workspaceId, payload.assigneeId);
+        assigneeId = resolved.id;
+        assigneeName = resolved.name;
+      }
+
+      await ctx.db.query(
+        `UPDATE tasks
+         SET title = $1, description = $2, priority = $3, status = $4, assignee_id = $5, assignee_name = $6,
+             due_date = $7, list_name = $8, subtasks_json = $9, updated_at = NOW()
+         WHERE id = $10 AND workspace_id = $11`,
+        [
+          title,
+          description,
+          priority,
+          status,
+          assigneeId,
+          assigneeName,
+          dueDate,
+          listName,
+          JSON.stringify(subtasks),
+          taskId,
+          principal.workspaceId,
+        ]
+      );
+      ctx.events.publish('tasks.updated', { action: 'update', taskId });
+      const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
+      return { task: formatTask(updated!) };
+    });
+
+    ctx.actions.register('add_subtask', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const title = String(payload.title ?? '').trim();
+      if (!title) throw new Error('子任务标题不能为空');
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const next: TaskSubtask[] = [
+        ...parseSubtasks(existing.subtasks_json),
+        { id: `sub_${randomUUID().slice(0, 6)}`, title, done: false },
+      ];
+      await ctx.db.query('UPDATE tasks SET subtasks_json = $1, updated_at = NOW() WHERE id = $2', [
+        JSON.stringify(next),
+        taskId,
+      ]);
+      ctx.events.publish('tasks.updated', { action: 'subtask_added', taskId });
+      const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
+      return { task: formatTask(updated!) };
+    });
+
+    ctx.actions.register('toggle_subtask', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const subtaskId = String(payload.subtaskId ?? '').trim();
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const next = parseSubtasks(existing.subtasks_json).map((s) =>
+        s.id === subtaskId ? { ...s, done: payload.done !== undefined ? Boolean(payload.done) : !s.done } : s
+      );
+      await ctx.db.query('UPDATE tasks SET subtasks_json = $1, updated_at = NOW() WHERE id = $2', [
+        JSON.stringify(next),
+        taskId,
+      ]);
+      ctx.events.publish('tasks.updated', { action: 'subtask_toggled', taskId });
+      const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
+      return { task: formatTask(updated!) };
+    });
+
+    ctx.actions.register('sync_to_calendar', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const cal = ctx.capabilities.get<CalendarCapabilityV1>('cap:calendar/v1');
+      if (!cal) throw new Error('团队日历插件尚未启用');
+      const baseDate = existing.due_date ? new Date(`${existing.due_date}T10:00:00`) : new Date(Date.now() + 86_400_000);
+      const startAt = Number.isNaN(baseDate.getTime()) ? new Date(Date.now() + 86_400_000) : baseDate;
+      const endAt = new Date(startAt.getTime() + 3600_000);
+      const taskUri = buildResourceUri({
+        workspaceId: principal.workspaceId,
+        pluginId: 'official.tasks',
+        entityType: 'task',
+        entityId: existing.id,
+      });
+      const event = await cal.createEvent({
+        workspaceId: principal.workspaceId,
+        title: `待办截止：${existing.title}`,
+        description: existing.description || `关联待办任务 ${existing.id}`,
+        startAt: startAt.toISOString(),
+        endAt: endAt.toISOString(),
+        organizerId: principal.id,
+        attendeeIds: existing.assignee_id ? [existing.assignee_id] : [],
+        sourceUri: taskUri,
+      });
+      await ctx.links
+        .link({
+          fromUri: taskUri,
+          toUri: event.uri,
+          relation: 'related',
+          label: event.title,
+          principal,
+        })
+        .catch(() => {});
+      return { event };
     });
 
     ctx.actions.register('delete_task', async (payload, { principal }) => {

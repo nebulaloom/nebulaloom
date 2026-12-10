@@ -31,6 +31,15 @@ function envFlagFalse(raw: string | undefined): boolean {
   return /^(0|false|no|off)$/i.test((raw ?? '').trim());
 }
 
+function parseNonNegativeIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return parsed;
+}
+
+const guestCleanupTimers = new WeakMap<object, ReturnType<typeof setInterval>>();
+
 interface WorkspaceRow extends Record<string, unknown> {
   id: string;
   slug: string;
@@ -687,10 +696,15 @@ export const authOrgPlugin = definePlugin({
       const lobbyName =
         (process.env.NEBULALOOM_PUBLIC_LOBBY_NAME ?? '').trim() || 'NebulaLoom 官方体验大厅';
       const customBanner = (process.env.NEBULALOOM_DEMO_BANNER ?? '').trim();
+      const maxWorkspaceMembers = parseNonNegativeIntEnv(
+        process.env.NEBULALOOM_MAX_WORKSPACE_MEMBERS,
+        publicSignupEnabled || guestQuickTryEnabled ? 10 : 0
+      );
+      const guestTtlHours = parseNonNegativeIntEnv(process.env.NEBULALOOM_GUEST_TTL_HOURS, 72);
       const demoBanner =
         customBanner ||
         (publicSignupEnabled || guestQuickTryEnabled
-          ? '官方多团队体验环境 · 当前拥有个人独立隔离空间，可随时一键加入「官方体验大厅」与他人联调（请勿存放生产机密数据）'
+          ? `官方多团队体验环境 · 单体验团队上限 ${maxWorkspaceMembers > 0 ? maxWorkspaceMembers : 10} 人，临时体验数据 ${guestTtlHours > 0 ? `${guestTtlHours} 小时` : '定期'}无活跃自动清理，正式使用请私有化部署（可随时一键加入「官方体验大厅」与他人联调）`
           : null);
       return {
         publicSignupEnabled,
@@ -698,7 +712,102 @@ export const authOrgPlugin = definePlugin({
         publicLobbyWorkspaceId: publicLobbyEnabled ? PUBLIC_LOBBY_WS : null,
         publicLobbyWorkspaceName: publicLobbyEnabled ? lobbyName : null,
         demoBanner,
+        maxWorkspaceMembers,
+        guestTtlHours,
       };
+    };
+
+    const assertWorkspaceMemberLimit = async (
+      workspaceId: string,
+      actor?: Principal | null,
+      additionalCount = 1
+    ): Promise<void> => {
+      if (actor?.isServerAdmin === true) return;
+      if (workspaceId === PUBLIC_LOBBY_WS) return;
+      const cfg = readPublicDemoConfig();
+      const limit = cfg.maxWorkspaceMembers ?? 0;
+      if (limit <= 0) return;
+      const rows = await ctx.db.query<{ cnt: number | string }>(
+        `SELECT COUNT(*)::int AS cnt FROM workspace_memberships WHERE workspace_id = $1 AND status = 'active'`,
+        [workspaceId]
+      );
+      const currentCount = Number(rows[0]?.cnt ?? 0);
+      if (currentCount + additionalCount > limit) {
+        throw new Error(
+          `公开体验团队最多支持 ${limit} 名成员（当前已满）。如需更大团队规模，欢迎使用 Docker 1 分钟私有化自部署或联系获取商业授权。`
+        );
+      }
+    };
+
+    const deleteGuestCascade = async (guestId: string): Promise<void> => {
+      await ctx.db.query('DELETE FROM sessions WHERE user_id = $1', [guestId]);
+      await ctx.db.query('DELETE FROM workspace_memberships WHERE user_id = $1', [guestId]);
+      const ownedWorkspaces = await ctx.db.query<{ id: string }>(
+        `SELECT id FROM workspaces
+         WHERE owner_user_id = $1 AND id NOT IN ($2, $3)`,
+        [guestId, DEFAULT_WS, PUBLIC_LOBBY_WS]
+      );
+      for (const ws of ownedWorkspaces) {
+        const rem = await ctx.db.query<{ cnt: number | string }>(
+          `SELECT COUNT(*)::int AS cnt FROM workspace_memberships WHERE workspace_id = $1 AND status = 'active'`,
+          [ws.id]
+        );
+        if (Number(rem[0]?.cnt ?? 0) === 0) {
+          await ctx.db.query('DELETE FROM workspace_memberships WHERE workspace_id = $1', [ws.id]);
+          await ctx.db.query('DELETE FROM roles WHERE workspace_id = $1', [ws.id]);
+          await ctx.db.query('DELETE FROM departments WHERE workspace_id = $1', [ws.id]);
+          await ctx.db.query('DELETE FROM workspaces WHERE id = $1', [ws.id]);
+        }
+      }
+      await ctx.db.query('DELETE FROM users WHERE id = $1 AND is_guest = TRUE AND is_server_admin = FALSE', [
+        guestId,
+      ]);
+    };
+
+    const pruneStaleGuests = async (reserveSlots = 0): Promise<{ removedCount: number }> => {
+      const cfg = readPublicDemoConfig();
+      if (!cfg.guestQuickTryEnabled) return { removedCount: 0 };
+      const ttlHours = cfg.guestTtlHours ?? 72;
+      const maxGuestAccounts = parseNonNegativeIntEnv(process.env.NEBULALOOM_MAX_GUEST_ACCOUNTS, 200);
+      const toEvict = new Set<string>();
+
+      if (ttlHours > 0) {
+        const cutoffIso = new Date(Date.now() - ttlHours * 3600_000).toISOString();
+        const expired = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM users
+           WHERE is_guest = TRUE
+             AND is_server_admin = FALSE
+             AND COALESCE(last_login_at, created_at) < $1::timestamptz`,
+          [cutoffIso]
+        );
+        for (const r of expired) toEvict.add(r.id);
+      }
+
+      for (const id of toEvict) {
+        await deleteGuestCascade(id);
+      }
+
+      let removedCount = toEvict.size;
+
+      if (maxGuestAccounts > 0) {
+        const remaining = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM users
+           WHERE is_guest = TRUE AND is_server_admin = FALSE
+           ORDER BY COALESCE(last_login_at, created_at) ASC, id ASC`
+        );
+        const overflow = remaining.length + reserveSlots - maxGuestAccounts;
+        if (overflow > 0) {
+          for (const victim of remaining.slice(0, overflow)) {
+            await deleteGuestCascade(victim.id);
+            removedCount += 1;
+          }
+        }
+      }
+
+      if (removedCount > 0) {
+        ctx.logger.info('Pruned stale guest sandbox accounts', { removedCount, reserveSlots });
+      }
+      return { removedCount };
     };
 
     const ensurePublicLobbyWorkspace = async (): Promise<WorkspaceRow> => {
@@ -1143,6 +1252,7 @@ export const authOrgPlugin = definePlugin({
             throw new Error('您在该团队中的成员状态已被停用，请联系该团队管理员恢复');
           }
         } else {
+          await assertWorkspaceMemberLimit(ws.id, actor, 1);
           await seedWorkspaceBaseline(ws.id, ws.name);
           await syncNewPluginDefaultPermissions(ws.id);
           await ctx.db.query(
@@ -1270,6 +1380,7 @@ export const authOrgPlugin = definePlugin({
         if (!hasAny) {
           throw new Error('服务器尚未初始化首个超级管理员，请先完成初始化');
         }
+        await pruneStaleGuests(1);
         const suffix = randomUUID().replace(/-/g, '').slice(0, 6);
         const username = `guest_${suffix}`;
         const rawName = String(input?.displayName ?? '').trim();
@@ -1496,6 +1607,7 @@ export const authOrgPlugin = definePlugin({
       if (existing.length > 0) {
         throw new Error(`用户名 @${username} 已存在，请更换其他登录名`);
       }
+      await assertWorkspaceMemberLimit(principal.workspaceId, principal, 1);
 
       const id = `usr_${randomUUID().slice(0, 10)}`;
       const hash = hashPassword(password);
@@ -1583,11 +1695,13 @@ export const authOrgPlugin = definePlugin({
         if (existing.status === 'active') {
           throw new Error(`@${username} 已经是当前团队成员`);
         }
+        await assertWorkspaceMemberLimit(principal.workspaceId, principal, 1);
         await ctx.db.query(
           `UPDATE workspace_memberships SET status = 'active', roles_json = $1, department_id = $2 WHERE workspace_id = $3 AND user_id = $4`,
           [JSON.stringify(roles), departmentId, principal.workspaceId, account.id]
         );
       } else {
+        await assertWorkspaceMemberLimit(principal.workspaceId, principal, 1);
         await ctx.db.query(
           `INSERT INTO workspace_memberships
            (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
@@ -1700,6 +1814,9 @@ export const authOrgPlugin = definePlugin({
 
       if (nextStatus === 'disabled' && userId === principal.id) {
         throw new Error('不能停用当前登录的管理员自身账号');
+      }
+      if (current.status !== 'active' && nextStatus === 'active') {
+        await assertWorkspaceMemberLimit(principal.workspaceId, principal, 1);
       }
 
       await assertRetainsActiveAdmin(principal.workspaceId, (u) =>
@@ -2506,6 +2623,26 @@ export const authOrgPlugin = definePlugin({
       const list = await listUserWorkspaces(principal.id);
       return { workspace: list.find((w) => w.id === principal.workspaceId) ?? null };
     });
+
+    // Run startup & periodic stale guest cleanup when guest quick-try is active
+    void pruneStaleGuests(0).catch((err) => {
+      ctx.logger.warn('Initial guest sandbox prune failed', { error: String(err) });
+    });
+    const cleanupTimer = setInterval(() => {
+      void pruneStaleGuests(0).catch((err) => {
+        ctx.logger.warn('Periodic guest sandbox prune failed', { error: String(err) });
+      });
+    }, 30 * 60_000);
+    cleanupTimer.unref?.();
+    guestCleanupTimers.set(ctx, cleanupTimer);
+  },
+
+  async teardown(ctx) {
+    const timer = guestCleanupTimers.get(ctx);
+    if (timer) {
+      clearInterval(timer);
+      guestCleanupTimers.delete(ctx);
+    }
   },
 
   async exportData(ctx) {

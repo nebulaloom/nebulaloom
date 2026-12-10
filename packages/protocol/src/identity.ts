@@ -46,6 +46,8 @@ export interface PublicDemoConfig {
   publicLobbyWorkspaceId?: string | null;
   publicLobbyWorkspaceName?: string | null;
   demoBanner?: string | null;
+  maxWorkspaceMembers?: number;
+  guestTtlHours?: number;
 }
 
 export interface PublicRegisterInput {

@@ -23,14 +23,21 @@ import { useI18n } from '../i18n';
 interface TytalkCloudEntitlementView {
   plan_code: string;
   plan_name: string;
+  monthly_price_cny?: number;
   monthly_free_minutes: number;
   monthly_used_minutes: number;
   monthly_remaining_minutes: number;
+  monthly_voice_minutes?: number;
+  monthly_music_minutes?: number;
+  monthly_video_hd_minutes?: number;
+  monthly_screen_1080p_minutes?: number;
   max_participants_per_room: number;
   max_listeners: number;
   credit_balance_usd: number;
   quota_exhausted: boolean;
   claimed: boolean;
+  verification_status?: string;
+  verified_free_minutes?: number;
 }
 
 interface TytalkConfigState {
@@ -371,12 +378,22 @@ export function TytalkView({
                   {l('本月免费额度已用尽', 'Monthly Quota Exhausted')}
                 </span>
               )}
+              {config.entitlement?.plan_code === 'free' &&
+                config.entitlement.verification_status &&
+                config.entitlement.verification_status !== 'verified' && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    {l(
+                      `试用池 ${Number(config.entitlement.monthly_free_minutes || 2000).toLocaleString()} 分钟 · 认领认证解锁 10,000 分钟`,
+                      `Trial ${Number(config.entitlement.monthly_free_minutes || 2000).toLocaleString()} min · Claim & verify for 10,000`
+                    )}
+                  </span>
+                )}
             </div>
             {config.entitlement ? (
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
                   <span>
-                    {l('本月分钟数：', 'Monthly Minutes: ')}
+                    {l('本月语音等价分钟：', 'Monthly Voice-Equiv Min: ')}
                     <strong className="text-slate-200 font-mono">
                       {Number(config.entitlement.monthly_used_minutes || 0).toLocaleString()} /{' '}
                       {Number(config.entitlement.monthly_free_minutes || 0).toLocaleString()}
@@ -389,10 +406,16 @@ export function TytalkView({
                   {config.entitlement.plan_code === 'free' && config.groupLimitEnabled !== false && (
                     <span className="text-amber-300/90">
                       {l(
-                        `1v1 不限时 · ${ (config.groupLimitThreshold ?? 2) + 1 }人及以上会议限时 ${config.groupLimitMinutes ?? 45} 分钟`,
+                        `1v1 不限时 · ${(config.groupLimitThreshold ?? 2) + 1}人及以上会议限时 ${config.groupLimitMinutes ?? 45} 分钟`,
                         `1v1 unlimited · ${(config.groupLimitThreshold ?? 2) + 1}+ users ${config.groupLimitMinutes ?? 45}m limit`
                       )}
                     </span>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {l(
+                    '折算规则：纯语音 1×（默认 Opus DTX）· 音乐 2.5× · 720p 视频 4× · 1080p 屏幕共享 8×',
+                    'Pool multipliers: Voice 1× (Opus DTX) · Music 2.5× · 720p Video 4× · 1080p Screen 8×'
                   )}
                 </div>
                 <div className="w-full max-w-md h-1.5 rounded-full bg-slate-800 overflow-hidden">
@@ -420,8 +443,8 @@ export function TytalkView({
                 {config.provisionError
                   ? `${l('自动开通暂未完成：', 'Auto-provision pending: ')}${config.provisionError}`
                   : l(
-                      '每个 NebulaLoom 组织默认赠送 10,000 分钟/月 TyTalk Cloud 免费音视频额度，支持一键认领与升级 Pro。',
-                      'Every NebulaLoom workspace includes 10,000 free TyTalk Cloud minutes/month with 1-click upgrade to Pro.'
+                      '每个 NebulaLoom 组织默认赠送 2,000 分钟自动试用额度，前往控制台认领并通过认证即可免费解锁 10,000 语音等价分钟/月（或升级 Pro 含 35 万分钟）。',
+                      'Every NebulaLoom workspace starts with 2,000 free trial minutes; claim & verify in console to unlock 10,000 voice-equiv min/month.'
                     )}
               </div>
             )}

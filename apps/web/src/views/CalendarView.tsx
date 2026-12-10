@@ -11,6 +11,7 @@ import {
   Link2,
   List,
   MapPin,
+  Mic,
   Plus,
   RefreshCw,
   Search,
@@ -753,7 +754,7 @@ export function CalendarView({
               </div>
             )}
 
-            {/* Quick Synergy Actions: Video Meeting + Agenda Doc + ICS */}
+            {/* Quick Synergy Actions: Video Meeting + Agenda Doc + AI Minutes */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -770,6 +771,32 @@ export function CalendarView({
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-400" />
                 {selectedEvent.docId ? l('打开议程文档', 'Open Agenda') : l('生成议程文档', 'Create Agenda')}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await invokePluginAction<{ minute: { id: string } }>(
+                      'official.minutes',
+                      'create_minute',
+                      {
+                        title: selectedEvent.title,
+                        calendarEventId: selectedEvent.id,
+                        channelId: selectedEvent.channelId ?? undefined,
+                        sourceType: 'calendar',
+                        transcriptText: selectedEvent.description || undefined,
+                      }
+                    );
+                    onToast(l('已创建关联会议纪要', 'Created linked AI meeting minutes'));
+                    onNavigate(`/minutes?id=${res.result.minute.id}`);
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : l('创建纪要失败', 'Failed to create minutes'), 'error');
+                  }
+                }}
+                className="col-span-2 py-2 px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-xs font-medium text-rose-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Mic className="w-3.5 h-3.5 text-rose-400" />
+                {l('一键生成 AI 会议纪要', 'Create AI Meeting Minutes')}
               </button>
             </div>
 

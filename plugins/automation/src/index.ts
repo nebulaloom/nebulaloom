@@ -1196,6 +1196,8 @@ export const automationPlugin = definePlugin({
       const hasDocs = Boolean(ctx.capabilities.get('cap:docs/v1'));
       const hasTasks = Boolean(ctx.capabilities.get('cap:tasks/v1'));
       const hasCalendar = Boolean(ctx.capabilities.get('cap:calendar/v1'));
+      const hasBase = Boolean(ctx.capabilities.get('cap:base/v1'));
+      const hasMinutes = Boolean(ctx.capabilities.get('cap:minutes/v1'));
       const hasMail = Boolean(ctx.capabilities.get('cap:mail/v1'));
       const hasRtc = Boolean(ctx.capabilities.get('cap:rtc/v1'));
       const hasOpenclaw = Boolean(ctx.capabilities.get('cap:openclaw/v1'));
@@ -1247,6 +1249,24 @@ export const automationPlugin = definePlugin({
             active: hasCalendar,
             description: '探测成员空闲时段、自动创建团队日程并绑定音视频会议与议程文档。',
             descriptionEn: 'Check availability, schedule events, and auto-link meetings & agendas.',
+          },
+          {
+            id: 'base',
+            name: '多维表格与表单（Base）',
+            nameEn: 'Multi-Base & Forms',
+            kind: 'plugin',
+            active: hasBase,
+            description: '读写多维数据表记录、触发看板/甘特流转并由 AI 生成数据汇总洞察。',
+            descriptionEn: 'Query/create structured Base records, formulas, and AI table summaries.',
+          },
+          {
+            id: 'minutes',
+            name: '智能会议纪要（Minutes）',
+            nameEn: 'AI Meeting Minutes',
+            kind: 'plugin',
+            active: hasMinutes,
+            description: '记录会议逐字稿、提炼决议与风险，一键批量派发行动项到团队待办。',
+            descriptionEn: 'Capture meeting transcripts, extract decisions, and batch-dispatch action items.',
           },
           {
             id: 'mail',

@@ -134,6 +134,8 @@ export interface UiBootstrapPayload {
   guestQuickTryEnabled: boolean;
   publicLobby: { id: string; name: string; joined: boolean } | null;
   demoBanner: string | null;
+  maxWorkspaceMembers?: number;
+  guestTtlHours?: number;
   navItems: Array<NavItem & { pluginId: string }>;
   slots: Record<string, Array<SlotContribution & { pluginId: string }>>;
   intents: Array<IntentContribution & { pluginId: string }>;
@@ -1753,21 +1755,18 @@ export class NebulaLoomKernel {
         (isAdminActor || creationPolicy.allowMemberCreateWorkspace)
     );
 
+    const emptyDemoConfig = {
+      publicSignupEnabled: false,
+      guestQuickTryEnabled: false,
+      publicLobbyWorkspaceId: null,
+      publicLobbyWorkspaceName: null,
+      demoBanner: null,
+      maxWorkspaceMembers: 0,
+      guestTtlHours: 0,
+    };
     const demoConfig = identityProvider.getPublicDemoConfig
-      ? await identityProvider.getPublicDemoConfig().catch(() => ({
-          publicSignupEnabled: false,
-          guestQuickTryEnabled: false,
-          publicLobbyWorkspaceId: null,
-          publicLobbyWorkspaceName: null,
-          demoBanner: null,
-        }))
-      : {
-          publicSignupEnabled: false,
-          guestQuickTryEnabled: false,
-          publicLobbyWorkspaceId: null,
-          publicLobbyWorkspaceName: null,
-          demoBanner: null,
-        };
+      ? await identityProvider.getPublicDemoConfig().catch(() => emptyDemoConfig)
+      : emptyDemoConfig;
     const publicLobby =
       demoConfig.publicLobbyWorkspaceId && demoConfig.publicLobbyWorkspaceName
         ? {
@@ -1791,6 +1790,8 @@ export class NebulaLoomKernel {
       guestQuickTryEnabled: demoConfig.guestQuickTryEnabled,
       publicLobby,
       demoBanner: demoConfig.demoBanner ?? null,
+      maxWorkspaceMembers: demoConfig.maxWorkspaceMembers,
+      guestTtlHours: demoConfig.guestTtlHours,
       navItems,
       slots: slotsRecord,
       intents: this.listIntents(principal),

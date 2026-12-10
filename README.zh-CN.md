@@ -13,7 +13,7 @@
 *一个客户端承载聊天、音视频、知识库、待办、审批、AI 机器人与自动化流程 — 新业务随时以插件扩展，永不过时。*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v0.1.7-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v0.1.8-4F46E5?style=flat-square" /></a>
   <a href="https://test.nebulaloom.com"><img alt="在线体验" src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-test.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="支持平台" src="https://img.shields.io/badge/%E5%85%A8%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="授权协议" src="https://img.shields.io/badge/%E6%8E%88%E6%9D%83-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -58,9 +58,11 @@ NebulaLoom 的所有业务能力都基于开源 **MIT 协议插件 SDK（`@nebul
 | **音视频通话** | `official.rtc-p2p` | **零费用 WebRTC P2P 直连** | 无需任何付费流媒体服务，复用内置实时信令，支持 1v1 与 8 人内直连通话及屏幕共享 |
 | **音视频会议** | `official.rtc-tytalk` | TyTalk 高清在线会议 | 默认静音头像宫格、按需视频与 1080p 屏幕共享大屏、悬浮小窗，与 P2P 通过 `cap:rtc/v1` 共存切换 |
 | **知识沉淀** | `official.docs` | 多格式协同知识库 | 文档即目录多级树、6 套模板库、**Word (`.docx`)**、**Univer Excel (`.xlsx`/`.csv`)**、**PDF** 批注、跨插件关联面板、实时协同与版本回滚 |
-| **日程预约** | `official.calendar` | 团队日历与闲忙探测 | 月/日程视图、多人共同空闲时段探测、一键绑定音视频会议与议程文档、群聊 A2UI RSVP 邀请卡与 `.ics` 导出（`cap:calendar/v1`） |
+| **多维表格** | `official.base` | 多维数据表与收集表单 | 表格 / 看板 / 甘特时间线 / 表单四视图、安全公式字段自动计算、4 套业务模板、AI 数据洞察、一键转待办/约日程/发群卡片（`cap:base/v1`） |
+| **日程预约** | `official.calendar` | 团队日历与闲忙探测 | 月/日程视图、多人共同空闲时段探测、一键绑定音视频会议、议程文档与会议纪要、群聊 A2UI RSVP 邀请卡与 `.ics` 导出（`cap:calendar/v1`） |
+| **会议纪要** | `official.minutes` | 智能会议纪要 | 实时语音听写与发言人逐字稿时间轴、AI 自动提炼摘要/决议/风险、行动项一键批量派发待办、沉淀知识库文档与分享群聊（`cap:minutes/v1`） |
 | **邮件协同** | `official.mail` | 独立邮件客户端与组织邮箱 | 加密外部 IMAP/SMTP（含 SSRF 防护）+ 零配置组织内邮、AI 辅助写信与摘要、邮件一键转待办/归档知识库/转日程/分享到群聊（`cap:mail/v1`） |
-| **任务协同** | `official.tasks` | 协同待办与 Kanban 看板 | 100% 由 `a2ui/page-v1` 动态页面引擎驱动，支持群内一键派单与双向卡片同步 |
+| **任务协同** | `official.tasks` | 协同待办与 Kanban 看板 | 原生看板 / 列表双视图、子任务清单、一键同步截止日到团队日历、群内一键派单与双向卡片同步（`cap:tasks/v1`） |
 | **流程审批** | `official.oa-approval` | 行政与业务审批 | 群内实时审批卡片、支持 Hook 规则扩展与 AI 高危动作人工确认拦截 |
 | **业务自动化** | `official.automation` | 可编程自动化中枢 | Cron 定时、跨插件领域事件、HMAC Webhook、隔离 `node:vm` JS 脚本沙箱与持久化 KV、AI 节点、人工确认门禁、6 套模板与一句话 AI 生成 |
 | **AI 机器人** | `official.openclaw` | OpenClaw 频道与机器人桥接 | 提供 `/ws/openclaw` 长连接与 [OpenClaw Channel 插件](./extensions/openclaw-channel-nebulaloom/)，支持单聊与拉入群聊 |
@@ -122,7 +124,7 @@ docker compose --profile ha up -d --build
 
 ```bash
 pnpm install        # 安装工作区依赖
-pnpm build          # 构建核心包、12 个官方插件与统一 Web 客户端
+pnpm build          # 构建核心包、14 个官方插件与统一 Web 客户端
 pnpm test           # 运行 30 个安全、协同与端到端测试套件（78 项测试）
 pnpm start          # 启动组织服务器（http://127.0.0.1:3100，内置 PGlite）
 pnpm run hub        # （可选）启动中心开发者平台与插件市场 Hub（http://127.0.0.1:3200）

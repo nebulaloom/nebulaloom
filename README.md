@@ -13,7 +13,7 @@
 *One unified client for team chat, docs, meetings, tasks, approvals, and AI automation — extend with plugins anytime, never obsolete.*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.7-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.8-4F46E5?style=flat-square" /></a>
   <a href="https://test.nebulaloom.com"><img alt="Live Demo" src="https://img.shields.io/badge/live_demo-test.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -58,9 +58,11 @@ Everything in NebulaLoom is a modular plugin built on versioned capability contr
 | **Voice & Video** | `official.rtc-p2p` | **$0 Free WebRTC P2P Calls** | Zero external media server, built-in signaling, Perfect Negotiation mesh (up to 8 peers), public STUN + optional TURN |
 | **Voice & Video** | `official.rtc-tytalk` | HD Cloud Meetings (TyTalk) | Avatar grid by default, 1080p screen-share stage, auto-end lifecycle, floating mini-capsule, coexists via `cap:rtc/v1` |
 | **Knowledge** | `official.docs` | Multi-Format Knowledge Base | Nested document-as-directory tree, 6 templates, **Word (`.docx`)**, **Univer Excel (`.xlsx`/`.csv`)**, native **PDF** annotations, linked Tasks/Calendar drawer, live co-editing & version rollback |
-| **Scheduling** | `official.calendar` | Team Calendar & Availability | Month/Agenda views, multi-member free/busy slot finder, 1-click RTC video & Agenda Doc binding, IM RSVP cards, `.ics` export (`cap:calendar/v1`) |
+| **Multi-Base** | `official.base` | Multi-Dimensional Table & Forms | Grid / Kanban / Gantt Timeline / Form Collection views, safe formula fields, 4 business templates, AI insights, 1-click convert to Task / Calendar / Chat card (`cap:base/v1`) |
+| **Scheduling** | `official.calendar` | Team Calendar & Availability | Month/Agenda views, multi-member free/busy slot finder, 1-click RTC video, Agenda Doc & AI Minutes binding, IM RSVP cards, `.ics` export (`cap:calendar/v1`) |
+| **AI Minutes** | `official.minutes` | Smart Meeting Minutes | Live dictation & speaker-segmented transcript timeline, AI executive summary / decisions / risks extraction, 1-click batch dispatch Action Items to Tasks & Docs (`cap:minutes/v1`) |
 | **Email** | `official.mail` | Standalone & Org Mail Client | Real encrypted IMAP/SMTP (SSRF guarded) + instant local org mail, AI writing/summarizing, 1-click convert email to Task / Doc / Calendar / Chat (`cap:mail/v1`) |
-| **Execution** | `official.tasks` | Collaborative Tasks & Kanban | 100% rendered by the `a2ui/page-v1` dynamic page engine with bidirectional IM task cards |
+| **Execution** | `official.tasks` | Collaborative Tasks & Kanban | Native Kanban & List views, subtasks checklists, 1-click sync due dates to Team Calendar, bidirectional IM task cards & Protocol v2 links (`cap:tasks/v1`) |
 | **Workflow** | `official.oa-approval` | Organizational Approvals | Live interactive approval cards in chat, extensible hook pipelines, and AI critical-action confirmation |
 | **Automation** | `official.automation` | Programmable Workflow Hub | Cron schedules, cross-plugin domain events, HMAC Webhooks, locked-down `node:vm` JS sandbox + persistent KV, AI nodes, HITL approval gates, 6 templates & NL generator |
 | **AI Agents** | `official.openclaw` | OpenClaw Channel & Bot Bridge | Native `/ws/openclaw` stream + Bot API + [OpenClaw channel extension](./extensions/openclaw-channel-nebulaloom/) for DMs and group chats |
@@ -122,7 +124,7 @@ Verify readiness anytime via `GET /api/health` (reports version, uptime, active 
 
 ```bash
 pnpm install        # Install workspace dependencies
-pnpm build          # Build all core packages, 12 official plugins & Web client
+pnpm build          # Build all core packages, 14 official plugins & Web client
 pnpm test           # Run 30 security, interop & end-to-end test suites (78 tests)
 pnpm start          # Start Organization OS on http://127.0.0.1:3100 (embedded PGlite)
 pnpm run hub        # (Optional) Start Central Developer Hub on http://127.0.0.1:3200

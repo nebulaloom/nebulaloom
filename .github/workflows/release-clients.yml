@@ -26,15 +26,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: macos-arm64
-            label: macOS Apple Silicon
+          - id: macos-all
+            label: macOS Apple Silicon + Intel
             os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - id: macos-x64
-            label: macOS Intel
-            os: macos-latest
-            target: x86_64-apple-darwin
+            target: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
           - id: windows-x64
             label: Windows x64
@@ -170,11 +165,30 @@ jobs:
             echo "macOS Apple Developer signing secrets not set; building community ad-hoc .dmg"
           fi
 
-      - name: Build Tauri v2 desktop bundles
+      - name: Build Tauri v2 desktop bundles (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         env:
           CI: 'true'
           NO_STRIP: 'true'
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.id }}" == "macos-all" ]]; then
+            pnpm --filter @nebulaloom/desktop exec tauri build --target aarch64-apple-darwin --bundles ${{ matrix.bundles }}
+            pnpm --filter @nebulaloom/desktop exec tauri build --target x86_64-apple-darwin --bundles ${{ matrix.bundles }}
+          else
+            pnpm --filter @nebulaloom/desktop exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          fi
+
+      - name: Build Tauri v2 desktop bundles (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CI: 'true'
+          NO_STRIP: 'true'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm --filter @nebulaloom/desktop exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
@@ -189,29 +203,27 @@ jobs:
             TAG="${{ inputs.release_tag }}"
           fi
           mkdir -p release-assets
-          BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
-          if [[ ! -d "$BUNDLE_DIR" ]]; then
-            BUNDLE_DIR="apps/desktop/src-tauri/target/release/bundle"
-          fi
-          find "$BUNDLE_DIR" -maxdepth 3 -type f
 
-          if [[ "${{ matrix.id }}" == "macos-arm64" ]]; then
-            DMG=$(find "$BUNDLE_DIR/dmg" -name '*.dmg' | head -n 1)
-            cp "$DMG" "release-assets/NebulaLoom-${TAG}-macos-arm64.dmg"
-            UPD_TAR=$(find "$BUNDLE_DIR/macos" -maxdepth 2 -name '*.app.tar.gz' | head -n 1 || true)
-            if [[ -n "$UPD_TAR" && -f "${UPD_TAR}.sig" ]]; then
-              cp "$UPD_TAR" "release-assets/NebulaLoom-${TAG}-macos-arm64.app.tar.gz"
-              cp "${UPD_TAR}.sig" "release-assets/NebulaLoom-${TAG}-macos-arm64.app.tar.gz.sig"
-            fi
-          elif [[ "${{ matrix.id }}" == "macos-x64" ]]; then
-            DMG=$(find "$BUNDLE_DIR/dmg" -name '*.dmg' | head -n 1)
-            cp "$DMG" "release-assets/NebulaLoom-${TAG}-macos-x64.dmg"
-            UPD_TAR=$(find "$BUNDLE_DIR/macos" -maxdepth 2 -name '*.app.tar.gz' | head -n 1 || true)
-            if [[ -n "$UPD_TAR" && -f "${UPD_TAR}.sig" ]]; then
-              cp "$UPD_TAR" "release-assets/NebulaLoom-${TAG}-macos-x64.app.tar.gz"
-              cp "${UPD_TAR}.sig" "release-assets/NebulaLoom-${TAG}-macos-x64.app.tar.gz.sig"
-            fi
+          if [[ "${{ matrix.id }}" == "macos-all" ]]; then
+            for ARCH_PAIR in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+              TARGET="${ARCH_PAIR%%:*}"
+              SUFFIX="${ARCH_PAIR##*:}"
+              BUNDLE_DIR="apps/desktop/src-tauri/target/${TARGET}/release/bundle"
+              find "$BUNDLE_DIR" -maxdepth 3 -type f
+              DMG=$(find "$BUNDLE_DIR/dmg" -name '*.dmg' | head -n 1)
+              cp "$DMG" "release-assets/NebulaLoom-${TAG}-${SUFFIX}.dmg"
+              UPD_TAR=$(find "$BUNDLE_DIR/macos" -maxdepth 2 -name '*.app.tar.gz' | head -n 1 || true)
+              if [[ -n "$UPD_TAR" && -f "${UPD_TAR}.sig" ]]; then
+                cp "$UPD_TAR" "release-assets/NebulaLoom-${TAG}-${SUFFIX}.app.tar.gz"
+                cp "${UPD_TAR}.sig" "release-assets/NebulaLoom-${TAG}-${SUFFIX}.app.tar.gz.sig"
+              fi
+            done
           elif [[ "${{ matrix.id }}" == "linux-x64" ]]; then
+            BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+            if [[ ! -d "$BUNDLE_DIR" ]]; then
+              BUNDLE_DIR="apps/desktop/src-tauri/target/release/bundle"
+            fi
+            find "$BUNDLE_DIR" -maxdepth 3 -type f
             DEB=$(find "$BUNDLE_DIR/deb" -name '*.deb' | head -n 1)
             cp "$DEB" "release-assets/NebulaLoom-${TAG}-linux-x64.deb"
             APPIMAGE=$(find "$BUNDLE_DIR/appimage" -maxdepth 2 -name '*.AppImage' | head -n 1 || true)

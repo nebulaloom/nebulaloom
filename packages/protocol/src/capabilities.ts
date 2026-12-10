@@ -478,3 +478,87 @@ export interface AutomationCapabilityV1 {
     output?: unknown;
   }>;
 }
+
+/** cap:base/v1 — Multi-dimensional Base / structured table, views & form capability */
+export interface BaseCapabilityV1 {
+  listTables(workspaceId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      icon: string;
+      description: string;
+      recordCount: number;
+      uri: string;
+      route: string;
+    }>
+  >;
+  createRecord(input: {
+    workspaceId: string;
+    tableId: string;
+    values: Record<string, unknown>;
+    actorId: string;
+    actorName?: string;
+    sourceUri?: string;
+  }): Promise<{
+    id: string;
+    tableId: string;
+    title: string;
+    uri: string;
+    route: string;
+  }>;
+  queryRecords(input: {
+    workspaceId: string;
+    tableId: string;
+    search?: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      id: string;
+      tableId: string;
+      values: Record<string, unknown>;
+      uri: string;
+    }>
+  >;
+}
+
+/** cap:minutes/v1 — AI Meeting Minutes, transcript & action-item extraction capability */
+export interface MinutesCapabilityV1 {
+  createMinute(input: {
+    workspaceId: string;
+    title: string;
+    transcriptText?: string;
+    segments?: Array<{
+      speaker: string;
+      startSec?: number;
+      text: string;
+    }>;
+    meetingRoomId?: string;
+    calendarEventId?: string;
+    channelId?: string;
+    sourceUri?: string;
+    actorId: string;
+    actorName?: string;
+    autoSummarize?: boolean;
+  }): Promise<{
+    id: string;
+    title: string;
+    summary: string;
+    actionItemCount: number;
+    uri: string;
+    route: string;
+  }>;
+  listMinutes(input: {
+    workspaceId: string;
+    limit?: number;
+  }): Promise<
+    Array<{
+      id: string;
+      title: string;
+      status: string;
+      summary: string;
+      createdAt: string;
+      uri: string;
+      route: string;
+    }>
+  >;
+}

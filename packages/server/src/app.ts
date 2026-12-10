@@ -27,6 +27,7 @@ import {
 } from '@nebulaloom/kernel';
 import { authOrgPlugin } from '@nebulaloom/plugin-auth-org';
 import { automationPlugin } from '@nebulaloom/plugin-automation';
+import { basePlugin } from '@nebulaloom/plugin-base';
 import { calendarPlugin } from '@nebulaloom/plugin-calendar';
 import { docsPlugin } from '@nebulaloom/plugin-docs';
 import { imPlugin } from '@nebulaloom/plugin-im';
@@ -35,6 +36,7 @@ import {
   type IntegrationsCapabilityV1,
 } from '@nebulaloom/plugin-integrations';
 import { mailPlugin } from '@nebulaloom/plugin-mail';
+import { minutesPlugin } from '@nebulaloom/plugin-minutes';
 import { oaApprovalPlugin } from '@nebulaloom/plugin-oa-approval';
 import {
   openclawPlugin,
@@ -172,7 +174,9 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(oaApprovalPlugin, { origin: 'official' });
   await kernel.registerPlugin(tasksPlugin, { origin: 'official' });
   await kernel.registerPlugin(docsPlugin, { origin: 'official' });
+  await kernel.registerPlugin(basePlugin, { origin: 'official' });
   await kernel.registerPlugin(calendarPlugin, { origin: 'official' });
+  await kernel.registerPlugin(minutesPlugin, { origin: 'official' });
   await kernel.registerPlugin(mailPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcP2pPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcTytalkPlugin, { origin: 'official' });
@@ -187,7 +191,9 @@ export async function createNebulaLoomServer(
     'official.oa-approval',
     'official.tasks',
     'official.docs',
+    'official.base',
     'official.calendar',
+    'official.minutes',
     'official.mail',
     'official.rtc-p2p',
     'official.rtc-tytalk',
@@ -821,6 +827,148 @@ export async function createNebulaLoomServer(
       const limit = Number(c.req.query('limit') ?? 20);
       const results = await kernel.search.search(q, principal, limit);
       return c.json({ query: q, results });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== Global AI Workspace Copilot (Cross-Plugin RAG) ====================
+
+  app.post('/api/copilot/ask', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        question?: string;
+        modelId?: string;
+        scope?: string;
+      };
+      const question = String(body.question ?? '').trim();
+      if (!question) {
+        return c.json({ error: '请输入你想询问的问题' }, 400);
+      }
+
+      // Extract clean retrieval terms for both Chinese & English natural-language queries
+      const candidateTerms = new Set<string>();
+      candidateTerms.add(question);
+      const tokens = question
+        .replace(/[？?！!。，,、；;：:()（）【】[\]「」"'`]/g, ' ')
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      for (const tok of tokens.slice(0, 4)) candidateTerms.add(tok);
+      const domainKeywords = question.match(
+        /多维表|表格|会议|纪要|待办|任务|日程|邮件|文档|审批|项目|预算|客户|OKR|风险|决议|插件|上线|进度/g
+      );
+      for (const kw of (domainKeywords ?? []).slice(0, 4)) candidateTerms.add(kw);
+
+      const merged = new Map<
+        string,
+        { id: string; pluginId: string; entityType: string; title: string; snippet: string; route: string }
+      >();
+      for (const term of Array.from(candidateTerms).slice(0, 5)) {
+        const hits = await kernel.search.search(term, principal, 10);
+        for (const h of hits) {
+          const key = `${h.pluginId}:${h.id}`;
+          if (!merged.has(key)) {
+            merged.set(key, {
+              id: h.id,
+              pluginId: h.pluginId,
+              entityType: h.entityType,
+              title: h.title,
+              snippet: h.snippet ?? '',
+              route: h.route,
+            });
+          }
+          if (merged.size >= 10) break;
+        }
+        if (merged.size >= 10) break;
+      }
+
+      if (merged.size === 0) {
+        const recent = await kernel.search.search('', principal, 8);
+        for (const h of recent) {
+          const key = `${h.pluginId}:${h.id}`;
+          if (!merged.has(key)) {
+            merged.set(key, {
+              id: h.id,
+              pluginId: h.pluginId,
+              entityType: h.entityType,
+              title: h.title,
+              snippet: h.snippet ?? '',
+              route: h.route,
+            });
+          }
+        }
+      }
+
+      const citations = Array.from(merged.values()).map((item, idx) => ({
+        index: idx + 1,
+        ...item,
+      }));
+
+      const contextBlock =
+        citations.length > 0
+          ? citations
+              .map(
+                (item) =>
+                  `[${item.index}] (${item.pluginId} / ${item.entityType}) ${item.title}\n摘要: ${item.snippet || '（无摘要）'}`
+              )
+              .join('\n\n')
+          : '（当前工作区暂未检索到直接匹配的公开记录）';
+
+      const pickedModel = modelGateway.getModel(body.modelId);
+      let answer = '';
+      if (pickedModel.provider !== 'mock-demo') {
+        try {
+          const completion = await aiGatewayCap.completeText({
+            modelId: pickedModel.id,
+            systemPrompt:
+              '你是 NebulaLoom 全局企业知识助手 Copilot。仅根据下方带有权限校验的组织检索资料回答用户问题，并在结论中用 [1]、[2] 标注引用来源；如果资料不足请明确说明。回答简洁、结构化、可直接落地。',
+            userPrompt: `用户问题：${question}\n\n检索到的组织上下文（已严格过滤当前用户权限）：\n${contextBlock}`,
+            maxTokens: 900,
+          });
+          answer = (completion.text ?? '').trim();
+        } catch {
+          // Fall back to structured local RAG summary below
+        }
+      }
+
+      if (!answer) {
+        if (citations.length === 0) {
+          answer = `我已在当前团队的文档、多维表格、会议纪要、待办、日程、邮件与消息中执行了权限内检索，暂未找到与「${question}」直接匹配的内容。你可以尝试换一个关键词，或点击下方快捷按钮直接新建任务或文档。`;
+        } else {
+          answer = [
+            `根据你当前权限范围内检索到的 **${citations.length} 条**组织资料，关于「${question}」的要点整理如下：`,
+            '',
+            ...citations.slice(0, 6).map(
+              (c) => `- **[${c.index}] ${c.title}**：${c.snippet ? c.snippet.slice(0, 120) : '点击下方引用卡片查看详情'}`
+            ),
+            '',
+            pickedModel.provider === 'mock-demo'
+              ? '> 提示：当前使用内置本地检索引擎。在「AI 模型网关」配置 DeepSeek / OpenAI 兼容模型后，可自动生成更深度的跨源综合推理回答。'
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+      }
+
+      await kernel.audit.record({
+        workspaceId: principal.workspaceId,
+        actorId: principal.id,
+        actorType: principal.type,
+        action: 'copilot.ask',
+        resource: 'global_copilot',
+        decision: 'allow',
+        metadata: { questionLength: question.length, citationCount: citations.length, modelId: pickedModel.id },
+      });
+
+      return c.json({
+        question,
+        answer,
+        citations,
+        modelUsed: { id: pickedModel.id, name: pickedModel.name, provider: pickedModel.provider },
+      });
     } catch (err) {
       return handleError(c, err);
     }

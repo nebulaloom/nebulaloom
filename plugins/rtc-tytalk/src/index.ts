@@ -57,18 +57,25 @@ export interface TytalkCloudEntitlement {
   plan_code: string;
   plan_name: string;
   monthly_price_usd: number;
+  monthly_price_cny?: number;
   max_rooms: number;
   max_listeners: number;
   max_participants_per_room: number;
   monthly_free_minutes: number;
   monthly_used_minutes: number;
   monthly_remaining_minutes: number;
+  monthly_voice_minutes?: number;
+  monthly_music_minutes?: number;
+  monthly_video_hd_minutes?: number;
+  monthly_screen_1080p_minutes?: number;
   allow_video: boolean;
   allow_screen: boolean;
   allow_recording: boolean;
   credit_balance_usd: number;
   quota_exhausted: boolean;
   claimed: boolean;
+  verification_status?: string;
+  verified_free_minutes?: number;
 }
 
 export interface NebulaMeetingPolicy {

@@ -223,6 +223,9 @@ importers:
       '@nebulaloom/plugin-automation':
         specifier: workspace:*
         version: link:../../plugins/automation
+      '@nebulaloom/plugin-base':
+        specifier: workspace:*
+        version: link:../../plugins/base
       '@nebulaloom/plugin-calendar':
         specifier: workspace:*
         version: link:../../plugins/calendar
@@ -238,6 +241,9 @@ importers:
       '@nebulaloom/plugin-mail':
         specifier: workspace:*
         version: link:../../plugins/mail
+      '@nebulaloom/plugin-minutes':
+        specifier: workspace:*
+        version: link:../../plugins/minutes
       '@nebulaloom/plugin-oa-approval':
         specifier: workspace:*
         version: link:../../plugins/oa-approval
@@ -309,6 +315,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/security
 
+  plugins/base:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   plugins/calendar:
     dependencies:
       '@nebulaloom/protocol':
@@ -378,6 +393,15 @@ importers:
       '@types/nodemailer':
         specifier: ^6.4.17
         version: 6.4.24
+
+  plugins/minutes:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
 
   plugins/oa-approval:
     dependencies:

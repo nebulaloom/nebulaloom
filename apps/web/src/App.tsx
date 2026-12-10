@@ -16,6 +16,7 @@ import {
   Mail,
   Menu,
   MessageSquare,
+  Mic,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -30,6 +31,7 @@ import {
   Stamp,
   Sun,
   Sunset,
+  Table2,
   Users,
   Video,
   Waves,
@@ -96,9 +98,11 @@ import { NebulaLoomLogo } from './components/NebulaLoomLogo';
 import { P2pRoomPanel, type P2pJoinSession } from './components/P2pRoomPanel';
 import { ServerConnectionGate } from './components/ServerConnectionGate';
 import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoomPanel';
+import { WorkspaceCopilotDrawer } from './components/WorkspaceCopilotDrawer';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
 import { AutomationView } from './views/AutomationView';
+import { BaseView } from './views/BaseView';
 import { CalendarView } from './views/CalendarView';
 import { CustomPluginView } from './views/CustomPluginView';
 import { DocsView } from './views/DocsView';
@@ -107,6 +111,7 @@ import { HomeDashboardView } from './views/HomeDashboardView';
 import { ImView } from './views/ImView';
 import { IntegrationsView } from './views/IntegrationsView';
 import { MailView } from './views/MailView';
+import { MinutesView } from './views/MinutesView';
 import { OaView } from './views/OaView';
 import { OpenClawView } from './views/OpenClawView';
 import { OrgView } from './views/OrgView';
@@ -114,6 +119,7 @@ import { PluginsAndSecurityView } from './views/PluginsAndSecurityView';
 import { PublicSharedDocView } from './views/PublicSharedDocView';
 import { RtcP2pView } from './views/RtcP2pView';
 import { SettingsView } from './views/SettingsView';
+import { TasksView } from './views/TasksView';
 import { TytalkView } from './views/TytalkView';
 
 function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; className?: string }) {
@@ -129,6 +135,8 @@ function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; class
   if (name === 'workflow') return <Workflow className={className} />;
   if (name === 'calendar') return <Calendar className={className} />;
   if (name === 'mail') return <Mail className={className} />;
+  if (name === 'table-2') return <Table2 className={className} />;
+  if (name === 'mic') return <Mic className={className} />;
   if (name === 'sparkles') return <Sparkles className={className} />;
   return <Puzzle className={className} />;
 }
@@ -281,6 +289,7 @@ function AuthenticatedWorkspaceApp() {
   mountedTabsRef.current = mountedTabs;
   const unreadRefreshTimerRef = useRef<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -317,6 +326,9 @@ function AuthenticatedWorkspaceApp() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setCopilotOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         setRoute('/settings');
@@ -341,6 +353,7 @@ function AuthenticatedWorkspaceApp() {
         }
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
+        setCopilotOpen(false);
         setNotifOpen(false);
         setWorkspaceModalOpen(false);
         setMobileDrawerOpen(false);
@@ -578,7 +591,9 @@ function AuthenticatedWorkspaceApp() {
           ev.topic === 'rtc.p2p.started' ||
           ev.topic === 'rtc.p2p.ended' ||
           ev.topic === 'automation.run.updated' ||
+          ev.topic === 'base.updated' ||
           ev.topic === 'calendar.updated' ||
+          ev.topic === 'minutes.updated' ||
           ev.topic === 'mail.updated' ||
           ev.topic === 'openclaw.bot.status'
         ) {
@@ -723,7 +738,7 @@ function AuthenticatedWorkspaceApp() {
         } else if (ev.topic === 'tasks.updated') {
           title = locale === 'en' ? 'Task Board Updated' : '协同待办看板有更新';
           body = `${String(p.action ?? 'update')} · ${String(p.taskId ?? '')}`;
-          targetRoute = '/custom/official.tasks';
+          targetRoute = '/tasks';
         } else if (ev.topic === 'docs.comment' || ev.topic === 'docs.updated') {
           title = locale === 'en' ? 'Knowledge Base Activity' : '知识库文档协同动态';
           body = `${String(p.action ?? 'update')} · ${String(p.docId ?? '')}`;
@@ -1766,6 +1781,20 @@ function AuthenticatedWorkspaceApp() {
             </kbd>
           </button>
 
+          {/* Global AI Knowledge Copilot Trigger (⌘J) */}
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            title={l('打开全局 AI 知识助手 (⌘J)', 'Open Workspace AI Copilot (⌘J)')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600/25 to-violet-600/25 border border-indigo-500/40 hover:border-indigo-400 text-xs font-medium text-indigo-200 transition cursor-pointer shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+            <span className="hidden sm:inline">{l('AI 助手', 'Copilot')}</span>
+            <kbd className="hidden md:inline text-[10px] px-1 py-0.5 rounded bg-indigo-950/80 text-indigo-300 font-mono">
+              ⌘J
+            </kbd>
+          </button>
+
           {/* Right Quick Utility Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
             {showConnPill && (
@@ -1996,9 +2025,36 @@ function AuthenticatedWorkspaceApp() {
               onToast={showToast}
             />
           )}
+          {routePath === '/base' && (
+            <BaseView
+              key={`base-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
           {routePath === '/calendar' && (
             <CalendarView
               key={`cal-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/minutes' && (
+            <MinutesView
+              key={`min-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {(routePath === '/tasks' || (isCustomRoute && customPluginId === 'official.tasks')) && (
+            <TasksView
+              key={`tasks-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}
               onNavigate={(r) => navigateTo(r)}
@@ -2050,7 +2106,7 @@ function AuthenticatedWorkspaceApp() {
               onToast={showToast}
             />
           )}
-          {isCustomRoute && (
+          {isCustomRoute && customPluginId !== 'official.tasks' && (
             <CustomPluginView
               pluginId={customPluginId}
               realtimeTick={realtimeTick}
@@ -2083,6 +2139,13 @@ function AuthenticatedWorkspaceApp() {
           open={searchOpen}
           onClose={() => setSearchOpen(false)}
           onNavigate={(r) => navigateTo(r)}
+        />
+
+        <WorkspaceCopilotDrawer
+          open={copilotOpen}
+          onClose={() => setCopilotOpen(false)}
+          onNavigate={(r) => navigateTo(r)}
+          onToast={showToast}
         />
 
         <WorkspaceSwitcherModal
