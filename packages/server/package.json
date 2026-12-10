@@ -18,6 +18,7 @@
     "@nebulaloom/harness": "workspace:*",
     "@nebulaloom/kernel": "workspace:*",
     "@nebulaloom/plugin-auth-org": "workspace:*",
+    "@nebulaloom/plugin-automation": "workspace:*",
     "@nebulaloom/plugin-docs": "workspace:*",
     "@nebulaloom/plugin-im": "workspace:*",
     "@nebulaloom/plugin-integrations": "workspace:*",

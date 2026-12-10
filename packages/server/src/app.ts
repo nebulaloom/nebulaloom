@@ -4,7 +4,13 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { GLOBAL_WORKSPACE_ID, PluginManifestSchema, type Principal } from '@nebulaloom/protocol';
+import {
+  GLOBAL_WORKSPACE_ID,
+  PluginManifestSchema,
+  type AiGatewayCapabilityV1,
+  type AutomationCapabilityV1,
+  type Principal,
+} from '@nebulaloom/protocol';
 import { AgentHarness, ModelGateway, PluginStudio } from '@nebulaloom/harness';
 import {
   loadSandboxedPluginModule,
@@ -20,6 +26,7 @@ import {
   type StorageBackendDriver,
 } from '@nebulaloom/kernel';
 import { authOrgPlugin } from '@nebulaloom/plugin-auth-org';
+import { automationPlugin } from '@nebulaloom/plugin-automation';
 import { docsPlugin } from '@nebulaloom/plugin-docs';
 import { imPlugin } from '@nebulaloom/plugin-im';
 import {
@@ -113,6 +120,42 @@ export async function createNebulaLoomServer(
 
   const modelGateway = new ModelGateway(kernel);
   await modelGateway.init();
+  const aiGatewayCap: AiGatewayCapabilityV1 = {
+    listModels: () =>
+      modelGateway.listModels().map((m) => ({
+        id: m.id,
+        name: m.name,
+        provider: m.provider,
+        model: m.model,
+        isDefault: m.isDefault,
+        allowSensitiveData: m.allowSensitiveData,
+      })),
+    completeText: async (input) => {
+      const picked = modelGateway.getModel(input.modelId);
+      const messages = [
+        ...(input.systemPrompt ? [{ role: 'system' as const, content: input.systemPrompt }] : []),
+        { role: 'user' as const, content: input.userPrompt },
+      ];
+      const res = await modelGateway.complete({
+        modelId: picked.id,
+        messages,
+        tools: [],
+        containsSensitiveData: input.containsSensitiveData,
+        maxTokens: input.maxTokens,
+      });
+      return {
+        text: res.content,
+        reasoning: res.reasoningContent,
+        modelId: picked.id,
+        provider: picked.provider,
+        model: picked.model,
+      };
+    },
+  };
+  kernel.registerHostCapability('cap:ai-gateway/v1', aiGatewayCap, {
+    priority: 0,
+    providerKey: 'core-model-gateway',
+  });
   const agentHarness = new AgentHarness(kernel, modelGateway);
   const pluginStudio = new PluginStudio(kernel, modelGateway);
   const hubClient = new HubFederationClient(kernel, {
@@ -131,6 +174,7 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(rtcTytalkPlugin, { origin: 'official' });
   await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
   await kernel.registerPlugin(openclawPlugin, { origin: 'official' });
+  await kernel.registerPlugin(automationPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcLivekitPlugin, { origin: 'marketplace' });
 
   // Rehydrate persisted dynamic bundles & previous plugin states across restarts;
@@ -144,6 +188,7 @@ export async function createNebulaLoomServer(
     'official.rtc-tytalk',
     'official.integrations',
     'official.openclaw',
+    'official.automation',
   ];
   await kernel.rehydratePersistedPlugins(defaultAutoEnable);
   const bootPrincipal = (await kernel.resolvePrincipal()) ?? {
@@ -707,6 +752,44 @@ export async function createNebulaLoomServer(
         }
       }
       const result = await cap.handleInboundWebhook({
+        token: c.req.param('token'),
+        rawBody,
+        body: parsedBody,
+        signatureHeader: c.req.header('x-nebulaloom-signature-256'),
+        timestampHeader: c.req.header('x-nebulaloom-timestamp'),
+      });
+      return c.json(result);
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      const code =
+        typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+          ? e.statusCode
+          : 400;
+      return c.json({ error: e.message || String(err) }, code as 400);
+    }
+  });
+
+  // ==================== Automation Inbound Webhook Trigger ====================
+
+  app.post('/api/automation/hooks/:token', async (c) => {
+    try {
+      const cap = kernel.getCapability<AutomationCapabilityV1>('cap:automation/v1');
+      if (!cap) {
+        return c.json({ error: 'official.automation 插件未启用' }, 503);
+      }
+      const rawBody = await c.req.text();
+      if (Buffer.byteLength(rawBody, 'utf8') > 512 * 1024) {
+        return c.json({ error: 'Webhook payload exceeds 512KB limit' }, 413);
+      }
+      let parsedBody: Record<string, unknown> = {};
+      if (rawBody.trim()) {
+        try {
+          parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+        } catch {
+          return c.json({ error: 'Webhook body must be valid JSON' }, 400);
+        }
+      }
+      const result = await cap.handleWebhookTrigger({
         token: c.req.param('token'),
         rawBody,
         body: parsedBody,

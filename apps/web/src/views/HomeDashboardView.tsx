@@ -97,6 +97,12 @@ function appTileVisual(icon: string, route: string): {
   if (icon === 'bot' || route === '/openclaw') {
     return { Icon: Bot, gradient: 'from-indigo-500 to-cyan-500', ring: 'hover:border-cyan-500/50' };
   }
+  if (icon === 'workflow' || route === '/automation') {
+    return { Icon: Sparkles, gradient: 'from-amber-500 to-indigo-600', ring: 'hover:border-amber-500/50' };
+  }
+  if (icon === 'phone' || route === '/rtc-p2p') {
+    return { Icon: Video, gradient: 'from-emerald-500 to-cyan-600', ring: 'hover:border-emerald-500/50' };
+  }
   if (icon === 'sparkles') {
     return { Icon: Sparkles, gradient: 'from-fuchsia-500 to-violet-600', ring: 'hover:border-fuchsia-500/50' };
   }

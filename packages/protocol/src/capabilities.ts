@@ -424,3 +424,57 @@ export interface ModelConfig {
   isDefault?: boolean;
   allowSensitiveData?: boolean;
 }
+
+/** cap:ai-gateway/v1 — Host-provided neutral AI LLM completion gateway (respects Layer 5 DLP) */
+export interface AiGatewayCapabilityV1 {
+  listModels(): Array<{
+    id: string;
+    name: string;
+    provider: ModelConfig['provider'];
+    model: string;
+    isDefault?: boolean;
+    allowSensitiveData?: boolean;
+  }>;
+  completeText(input: {
+    modelId?: string;
+    systemPrompt?: string;
+    userPrompt: string;
+    containsSensitiveData?: boolean;
+    maxTokens?: number;
+  }): Promise<{
+    text: string;
+    reasoning?: string;
+    modelId: string;
+    provider: string;
+    model: string;
+  }>;
+}
+
+/** cap:automation/v1 — Programmable cross-plugin workflow & custom data-processing automation hub */
+export interface AutomationCapabilityV1 {
+  handleWebhookTrigger(input: {
+    token: string;
+    rawBody: string;
+    body: Record<string, unknown>;
+    signatureHeader?: string;
+    timestampHeader?: string;
+  }): Promise<{
+    ok: boolean;
+    flowId: string;
+    flowName: string;
+    runId: string;
+    status: string;
+    output?: unknown;
+  }>;
+  triggerFlow(input: {
+    workspaceId: string;
+    flowId: string;
+    payload?: Record<string, unknown>;
+    actorId: string;
+    actorName?: string;
+  }): Promise<{
+    runId: string;
+    status: string;
+    output?: unknown;
+  }>;
+}

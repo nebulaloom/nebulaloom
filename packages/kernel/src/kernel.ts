@@ -1215,6 +1215,18 @@ export class NebulaLoomKernel {
     });
   }
 
+  /** Register a host-provided core capability (e.g. cap:ai-gateway/v1) before plugins boot */
+  registerHostCapability<T>(
+    capability: string,
+    implementation: T,
+    options?: { priority?: number; providerKey?: string }
+  ): () => void {
+    return this.registerCapabilityEntry(capability, 'core', implementation, {
+      priority: options?.priority ?? -50,
+      providerKey: options?.providerKey ?? 'core',
+    });
+  }
+
   private registerCapabilityEntry<T>(
     capability: string,
     pluginId: string,

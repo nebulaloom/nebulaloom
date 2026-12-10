@@ -33,6 +33,7 @@ import {
   Waves,
   Webhook,
   WifiOff,
+  Workflow,
   X,
 } from 'lucide-react';
 import {
@@ -95,6 +96,7 @@ import { ServerConnectionGate } from './components/ServerConnectionGate';
 import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoomPanel';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
+import { AutomationView } from './views/AutomationView';
 import { CustomPluginView } from './views/CustomPluginView';
 import { DocsView } from './views/DocsView';
 import { HarnessAndStudioView } from './views/HarnessAndStudioView';
@@ -120,6 +122,7 @@ function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; class
   if (name === 'book-open') return <BookOpen className={className} />;
   if (name === 'webhook') return <Webhook className={className} />;
   if (name === 'bot') return <Bot className={className} />;
+  if (name === 'workflow') return <Workflow className={className} />;
   if (name === 'sparkles') return <Sparkles className={className} />;
   return <Puzzle className={className} />;
 }
@@ -146,6 +149,7 @@ function detectInitialRoute(): string {
     '/rtc-p2p',
     '/tytalk',
     '/openclaw',
+    '/automation',
     '/org',
     '/integrations',
     '/harness',
@@ -565,6 +569,7 @@ function AuthenticatedWorkspaceApp() {
           ev.topic === 'rtc.tytalk.ended' ||
           ev.topic === 'rtc.p2p.started' ||
           ev.topic === 'rtc.p2p.ended' ||
+          ev.topic === 'automation.run.updated' ||
           ev.topic === 'openclaw.bot.status'
         ) {
           setRealtimeTick((t) => t + 1);
@@ -1970,6 +1975,14 @@ function AuthenticatedWorkspaceApp() {
               key={`claw-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               realtimeTick={realtimeTick}
               onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
+          {routePath === '/automation' && (
+            <AutomationView
+              key={`auto-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              bootstrap={bootstrap}
+              realtimeTick={realtimeTick}
               onToast={showToast}
             />
           )}

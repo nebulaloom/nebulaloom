@@ -13,6 +13,7 @@ const NAV_LABELS_EN: Record<string, string> = {
   'tytalk-rtc': 'TyTalk Meetings',
   'integrations-hub': 'Bots & Webhooks',
   'openclaw-channel': 'OpenClaw Channel',
+  'automation-hub': 'Automation Flows',
   'org-directory': 'Org & RBAC',
   'rtc-livekit': 'LiveKit Meetings',
   hub_announcements_nav: 'Announcements',

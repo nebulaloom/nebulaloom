@@ -35,6 +35,7 @@ NebulaLoom 是一个面向个人与企业的源码开放微内核协同与业务
   - `official.rtc-tytalk`：原生对接 TyTalk 实时音视频引擎的在线会议室（默认静音头像宫格、按需视频/1080p 屏幕共享大屏、创建者结束 + 全员离会自动结束、右下角小窗悬浮）；
   - `official.integrations`：开放自定义群机器人（`/api/webhooks/in/:token` + HMAC-SHA256 验签 + 推送 A2UI 卡片）与出站事件签名 Webhook 引擎（内置 SSRF 防火墙与投递日志）。
   - `official.openclaw`：原生 **OpenClaw 频道与对话机器人桥接**（提供 `/ws/openclaw` 长连接流 + `/api/openclaw/v1/*` 协议及开箱即用的 [OpenClaw Channel 插件](./extensions/openclaw-channel-nebulaloom/)，支持单聊 OpenClaw 机器人与拉入任意群聊协同，详见 [接入指南](./docs/OPENCLAW_CHANNEL.md)）。
+  - `official.automation`：**可编程自动化与自定义业务/数据处理中枢**（支持定时 Cron、跨插件领域事件、HMAC Webhook `/api/automation/hooks/:token` 与手动/AI 触发，内置安全 `node:vm` 自定义 JS 脚本沙箱与持久化状态 KV、AI 智能节点、SSRF 防护 HTTP、人工确认门禁、6 套官方模板与自然语言一键生成）。
 - **七层纵深安全与企业高可用底座**：默认仅绑定 `127.0.0.1`、User ∩ Plugin 权限交集、出站 SSRF 防火墙、每插件独立 PostgreSQL Schema 与真 DB Role 隔离、`worker_threads` 独立线程沙箱与看门狗强杀、Redis 多节点实时事件总线、AES-256-GCM Secret Vault、Ed25519 插件签名与离线商业 License 验签、AI 高危动作人工确认拦截、SHA-256 哈希链防篡改审计与 Safe Mode 安全模式。
 - **内置 AI Harness & Plugin Studio + 中心开发者平台 Hub**：模型中立（DeepSeek V4 Pro / Flash、OpenAI 兼容、Anthropic、Ollama、内置演示模式），自动发现所有已授权插件工具，并支持在沙箱中用自然语言生成输出 `a2ui/page-v1` 完整界面的新插件、一键热安装或发布至独立部署的 Central Hub 开源/私有/商业市场。
 

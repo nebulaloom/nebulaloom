@@ -220,6 +220,9 @@ importers:
       '@nebulaloom/plugin-auth-org':
         specifier: workspace:*
         version: link:../../plugins/auth-org
+      '@nebulaloom/plugin-automation':
+        specifier: workspace:*
+        version: link:../../plugins/automation
       '@nebulaloom/plugin-docs':
         specifier: workspace:*
         version: link:../../plugins/docs
@@ -287,6 +290,18 @@ importers:
       zod:
         specifier: ^3.24.1
         version: 3.24.1
+
+  plugins/automation:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@nebulaloom/security':
+        specifier: workspace:*
+        version: link:../../packages/security
 
   plugins/docs:
     dependencies:
