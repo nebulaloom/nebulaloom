@@ -131,7 +131,7 @@ export function HomeDashboardView({
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const [cRes, tRes, aRes, dRes, mRes] = await Promise.all([
+      const [cRes, tRes, aRes, dRes, mRes, p2pRes] = await Promise.all([
         isEnabled('official.im')
           ? invokePluginAction<{ channels: ChannelLite[] }>('official.im', 'list_channels').catch(() => null)
           : Promise.resolve(null),
@@ -147,12 +147,19 @@ export function HomeDashboardView({
         isEnabled('official.rtc-tytalk')
           ? invokePluginAction<{ meetings: MeetingLite[] }>('official.rtc-tytalk', 'list_meetings').catch(() => null)
           : Promise.resolve(null),
+        isEnabled('official.rtc-p2p')
+          ? invokePluginAction<{ meetings: MeetingLite[] }>('official.rtc-p2p', 'list_meetings').catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (cRes?.result.channels) setChannels(cRes.result.channels);
       if (tRes?.result.tasks) setTasks(tRes.result.tasks);
       if (aRes?.result.approvals) setApprovals(aRes.result.approvals);
       if (dRes?.result.docs) setDocs(dRes.result.docs);
-      if (mRes?.result.meetings) setMeetings(mRes.result.meetings);
+      const combinedMeetings = [
+        ...(p2pRes?.result.meetings ?? []),
+        ...(mRes?.result.meetings ?? []),
+      ];
+      if (mRes || p2pRes) setMeetings(combinedMeetings);
     } finally {
       setLoading(false);
     }
@@ -202,7 +209,7 @@ export function HomeDashboardView({
           ? effectiveUnread
           : item.route === '/oa'
             ? pendingApprovals.length
-            : item.route === '/tytalk'
+            : item.route === '/tytalk' || item.route === '/rtc-p2p'
               ? activeMeetings.length
               : item.route === '/custom/official.tasks'
                 ? openTasks.length
@@ -253,14 +260,14 @@ export function HomeDashboardView({
                 {l('团队消息', 'Chat')}
               </button>
             )}
-            {isEnabled('official.rtc-tytalk') && (
+            {(isEnabled('official.rtc-p2p') || isEnabled('official.rtc-tytalk')) && (
               <button
                 type="button"
-                onClick={() => onNavigate('/tytalk')}
+                onClick={() => onNavigate(isEnabled('official.rtc-p2p') ? '/rtc-p2p' : '/tytalk')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 cursor-pointer"
               >
                 <Video className="w-3.5 h-3.5" />
-                {l('发起会议', 'Meet')}
+                {isEnabled('official.rtc-p2p') ? l('免费音视频', 'Free Call') : l('发起会议', 'Meet')}
               </button>
             )}
             <button

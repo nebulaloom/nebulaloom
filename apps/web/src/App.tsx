@@ -17,6 +17,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Phone,
   Puzzle,
   RefreshCw,
   Search,
@@ -89,6 +90,7 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
 import { NebulaLoomLogo } from './components/NebulaLoomLogo';
+import { P2pRoomPanel, type P2pJoinSession } from './components/P2pRoomPanel';
 import { ServerConnectionGate } from './components/ServerConnectionGate';
 import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoomPanel';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
@@ -104,6 +106,7 @@ import { OpenClawView } from './views/OpenClawView';
 import { OrgView } from './views/OrgView';
 import { PluginsAndSecurityView } from './views/PluginsAndSecurityView';
 import { PublicSharedDocView } from './views/PublicSharedDocView';
+import { RtcP2pView } from './views/RtcP2pView';
 import { SettingsView } from './views/SettingsView';
 import { TytalkView } from './views/TytalkView';
 
@@ -112,6 +115,7 @@ function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; class
   if (name === 'stamp') return <Stamp className={className} />;
   if (name === 'users') return <Users className={className} />;
   if (name === 'video') return <Video className={className} />;
+  if (name === 'phone') return <Phone className={className} />;
   if (name === 'check-square') return <CheckSquare className={className} />;
   if (name === 'book-open') return <BookOpen className={className} />;
   if (name === 'webhook') return <Webhook className={className} />;
@@ -127,7 +131,7 @@ function ThemeModeIcon({ theme }: { theme: string }) {
   return <Moon className="w-3.5 h-3.5 text-indigo-400" />;
 }
 
-const PINNED_PRIMARY_ROUTES = new Set(['/im', '/docs', '/tytalk']);
+const PINNED_PRIMARY_ROUTES = new Set(['/im', '/docs', '/rtc-p2p', '/tytalk']);
 
 function detectInitialRoute(): string {
   if (typeof window === 'undefined') return '/home';
@@ -139,6 +143,7 @@ function detectInitialRoute(): string {
     '/im',
     '/docs',
     '/oa',
+    '/rtc-p2p',
     '/tytalk',
     '/openclaw',
     '/org',
@@ -269,6 +274,7 @@ function AuthenticatedWorkspaceApp() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [imUnreadTotal, setImUnreadTotal] = useState(0);
   const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
+  const [activeP2pSession, setActiveP2pSession] = useState<P2pJoinSession | null>(null);
   const [incomingCall, setIncomingCall] = useState<IncomingCallInvite | null>(null);
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -372,18 +378,26 @@ function AuthenticatedWorkspaceApp() {
     }, 1200);
   };
 
-  const refreshPendingIncomingCalls = async () => {
-    try {
-      const res = await invokePluginAction<{ invites?: IncomingCallInvite[] }>(
-        'official.rtc-tytalk',
-        'list_pending_incoming_calls'
-      );
-      const first = res.result.invites?.[0] ?? null;
-      if (first) {
-        setIncomingCall((cur) => cur ?? first);
+  const refreshPendingIncomingCalls = async (enabledIds?: Set<string>) => {
+    const pluginsToCheck = ['official.rtc-p2p', 'official.rtc-tytalk'].filter(
+      (id) => !enabledIds || enabledIds.has(id)
+    );
+    for (const pid of pluginsToCheck) {
+      try {
+        const res = await invokePluginAction<{ invites?: IncomingCallInvite[] }>(
+          pid,
+          'list_pending_incoming_calls'
+        );
+        const first = res.result.invites?.[0] ?? null;
+        if (first) {
+          setIncomingCall((cur) =>
+            cur ?? { ...first, providerPluginId: first.providerPluginId || pid }
+          );
+          return;
+        }
+      } catch {
+        // RTC plugin may be disabled
       }
-    } catch {
-      // RTC plugin may be disabled
     }
   };
 
@@ -417,10 +431,11 @@ function AuthenticatedWorkspaceApp() {
         if (data.plugins.some((p) => p.manifest.id === 'official.im' && p.status === 'enabled')) {
           void refreshImUnreadTotal();
         }
-        if (
-          data.plugins.some((p) => p.manifest.id === 'official.rtc-tytalk' && p.status === 'enabled')
-        ) {
-          void refreshPendingIncomingCalls();
+        const enabledSet = new Set(
+          data.plugins.filter((p) => p.status === 'enabled').map((p) => p.manifest.id)
+        );
+        if (enabledSet.has('official.rtc-p2p') || enabledSet.has('official.rtc-tytalk')) {
+          void refreshPendingIncomingCalls(enabledSet);
         }
       }
     } catch (err) {
@@ -440,6 +455,7 @@ function AuthenticatedWorkspaceApp() {
     setImUnreadTotal(0);
     setLastRealtimeEvent(null);
     setActiveTytalkSession(null);
+    setActiveP2pSession(null);
     setIncomingCall(null);
     setMountedTabs({ '/home': true });
     setRoute('/home');
@@ -477,10 +493,11 @@ function AuthenticatedWorkspaceApp() {
         return;
       }
       if (action.type === 'answer_call' && action.invite?.inviteId) {
-        const inv = action.invite;
+        const inv = action.invite as IncomingCallInvite;
+        const targetPlugin = inv.providerPluginId || 'official.rtc-tytalk';
         setIncomingCall(null);
-        void invokePluginAction<{ accepted: boolean; session?: TytalkJoinSession }>(
-          'official.rtc-tytalk',
+        void invokePluginAction<{ accepted: boolean; session?: TytalkJoinSession | P2pJoinSession }>(
+          targetPlugin,
           'respond_call',
           {
             inviteId: inv.inviteId,
@@ -490,12 +507,21 @@ function AuthenticatedWorkspaceApp() {
         )
           .then((res) => {
             if (res.result.accepted && res.result.session) {
-              setActiveTytalkSession({
-                ...res.result.session,
-                joinSource: 'callee_accept',
-                initialMic: 'on',
-                initialCamera: inv.callType === 'video' && inv.mode !== 'meeting' ? 'on' : 'off',
-              });
+              if (targetPlugin === 'official.rtc-p2p') {
+                setActiveP2pSession({
+                  ...(res.result.session as P2pJoinSession),
+                  joinSource: 'callee_accept',
+                  initialMic: 'on',
+                  initialCamera: inv.callType === 'video' && inv.mode !== 'meeting' ? 'on' : 'off',
+                });
+              } else {
+                setActiveTytalkSession({
+                  ...(res.result.session as TytalkJoinSession),
+                  joinSource: 'callee_accept',
+                  initialMic: 'on',
+                  initialCamera: inv.callType === 'video' && inv.mode !== 'meeting' ? 'on' : 'off',
+                });
+              }
             }
           })
           .catch((err) => {
@@ -537,6 +563,8 @@ function AuthenticatedWorkspaceApp() {
           ev.topic === 'docs.updated' ||
           ev.topic === 'rtc.tytalk.started' ||
           ev.topic === 'rtc.tytalk.ended' ||
+          ev.topic === 'rtc.p2p.started' ||
+          ev.topic === 'rtc.p2p.ended' ||
           ev.topic === 'openclaw.bot.status'
         ) {
           setRealtimeTick((t) => t + 1);
@@ -563,40 +591,51 @@ function AuthenticatedWorkspaceApp() {
         setIncomingCall((cur) =>
           cur && (cur.inviteId === p.inviteId || cur.meetingId === p.meetingId) ? null : cur
         );
-      } else if (ev.topic === 'rtc.tytalk.ended') {
-        setIncomingCall((cur) => (cur && cur.meetingId === p.id ? null : cur));
-        setActiveTytalkSession((cur) => {
-          if (cur && (cur.meetingId === p.id || cur.roomId === p.roomId)) {
-            const reason = typeof p.endReason === 'string' ? p.endReason : undefined;
-            const msg =
-              reason === 'peer_left'
+      } else if (ev.topic === 'rtc.tytalk.ended' || ev.topic === 'rtc.p2p.ended') {
+        const endedMeetingId = p.id ?? p.meetingId;
+        setIncomingCall((cur) => (cur && cur.meetingId === endedMeetingId ? null : cur));
+        const reason = typeof p.endReason === 'string' ? p.endReason : undefined;
+        const endMsg =
+          reason === 'peer_left'
+            ? locale === 'en'
+              ? 'Peer left — call ended'
+              : '对方已离开，通话已结束'
+            : reason === 'call_declined'
+              ? locale === 'en'
+                ? 'Call declined'
+                : '对方已拒绝接听'
+              : reason === 'call_missed'
                 ? locale === 'en'
-                  ? 'Peer left — call ended'
-                  : '对方已离开，通话已结束'
-                : reason === 'call_declined'
+                  ? 'No answer — call ended'
+                  : '对方暂未接听，通话已结束'
+                : reason === 'all_left'
                   ? locale === 'en'
-                    ? 'Call declined'
-                    : '对方已拒绝接听'
-                  : reason === 'call_missed'
+                    ? 'All participants left — meeting ended'
+                    : '所有成员已离开，会议已自动结束'
+                  : reason === 'creator_ended'
                     ? locale === 'en'
-                      ? 'No answer — call ended'
-                      : '对方暂未接听，通话已结束'
-                    : reason === 'all_left'
-                      ? locale === 'en'
-                        ? 'All participants left — meeting ended'
-                        : '所有成员已离开，会议已自动结束'
-                      : reason === 'creator_ended'
-                        ? locale === 'en'
-                          ? 'Host ended the meeting'
-                          : '主持人已结束会议'
-                        : locale === 'en'
-                          ? 'Call / meeting ended'
-                          : '通话或会议已结束';
-            showToast(msg);
-            return null;
-          }
-          return cur;
-        });
+                      ? 'Host ended the meeting'
+                      : '主持人已结束会议'
+                    : locale === 'en'
+                      ? 'Call / meeting ended'
+                      : '通话或会议已结束';
+        if (ev.topic === 'rtc.p2p.ended') {
+          setActiveP2pSession((cur) => {
+            if (cur && (cur.meetingId === endedMeetingId || cur.roomId === p.roomId)) {
+              showToast(endMsg);
+              return null;
+            }
+            return cur;
+          });
+        } else {
+          setActiveTytalkSession((cur) => {
+            if (cur && (cur.meetingId === endedMeetingId || cur.roomId === p.roomId)) {
+              showToast(endMsg);
+              return null;
+            }
+            return cur;
+          });
+        }
       } else if (ev.topic === 'ws.reconnected') {
         void refreshPendingIncomingCalls();
         scheduleUnreadRefresh();
@@ -622,6 +661,12 @@ function AuthenticatedWorkspaceApp() {
         ev.topic !== 'rtc.tytalk.roster' &&
         ev.topic !== 'rtc.tytalk.media_state' &&
         ev.topic !== 'rtc.tytalk.network' &&
+        ev.topic !== 'rtc.p2p.signal' &&
+        ev.topic !== 'rtc.p2p.peer_joined' &&
+        ev.topic !== 'rtc.p2p.peer_left' &&
+        ev.topic !== 'rtc.p2p.roster' &&
+        ev.topic !== 'rtc.p2p.media_state' &&
+        ev.topic !== 'rtc.p2p.network' &&
         ev.topic !== 'rtc.meeting.file_shared' &&
         ev.topic !== 'rtc.meeting.file_removed' &&
         ev.topic !== 'rtc.meeting.stage_doc_changed' &&
@@ -648,10 +693,14 @@ function AuthenticatedWorkspaceApp() {
           title = locale === 'en' ? 'Incoming Call' : '收到语音/视频通话呼叫';
           body = `${String(p.inviterName ?? '')} · ${String(p.roomName ?? '')}`;
           targetRoute = p.channelId ? '/im' : '/tytalk';
-        } else if (ev.topic === 'rtc.tytalk.ended') {
+        } else if (ev.topic === 'rtc.tytalk.ended' || ev.topic === 'rtc.p2p.ended') {
           title = locale === 'en' ? 'Call / Meeting Ended' : '通话或会议已结束';
           body = String(p.roomName ?? '');
-          targetRoute = p.channelId ? '/im' : '/tytalk';
+          targetRoute = p.channelId
+            ? '/im'
+            : ev.topic === 'rtc.p2p.ended'
+              ? '/rtc-p2p'
+              : '/tytalk';
         } else if (ev.topic === 'oa.approval') {
           title = locale === 'en' ? 'Approval Workflow Update' : 'OA 审批状态更新';
           body = String(p.title ?? p.approvalId ?? '');
@@ -758,6 +807,7 @@ function AuthenticatedWorkspaceApp() {
           setNotifications([]);
           setImUnreadTotal(0);
           setActiveTytalkSession(null);
+          setActiveP2pSession(null);
           setIncomingCall(null);
           setServerGateOpen(false);
           setServerGeneration((g) => g + 1);
@@ -1816,6 +1866,16 @@ function AuthenticatedWorkspaceApp() {
             onToast={showToast}
           />
         )}
+        {activeP2pSession && (
+          <P2pRoomPanel
+            session={activeP2pSession}
+            onClose={() => {
+              setActiveP2pSession(null);
+              setRealtimeTick((t) => t + 1);
+            }}
+            onToast={showToast}
+          />
+        )}
 
         {/* Active View Canvas (Keep-Alive for Primary Views: /home, /im, /docs -> 0ms instant tab switches!) */}
         <div className="flex-1 min-h-0 overflow-hidden relative">
@@ -1841,6 +1901,7 @@ function AuthenticatedWorkspaceApp() {
                 realtimeTick={realtimeTick}
                 lastRealtimeEvent={lastRealtimeEvent}
                 onJoinTytalkSession={(s) => setActiveTytalkSession(s)}
+                onJoinP2pSession={(s) => setActiveP2pSession(s)}
                 onUnreadTotalChange={(n) => setImUnreadTotal(n)}
                 onNavigate={(r) => navigateTo(r)}
                 onToast={showToast}
@@ -1866,6 +1927,18 @@ function AuthenticatedWorkspaceApp() {
                 onToast={showToast}
               />
             </div>
+          )}
+          {routePath === '/rtc-p2p' && (
+            <RtcP2pView
+              key={`p2p-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              canConfigure={Boolean(
+                (bootstrap.principal?.permissions ?? []).includes('*') ||
+                  (bootstrap.principal?.permissions ?? []).includes('rtc.p2p.configure')
+              )}
+              realtimeTick={realtimeTick}
+              onJoinSession={(s) => setActiveP2pSession(s)}
+              onToast={showToast}
+            />
           )}
           {routePath === '/tytalk' && (
             <TytalkView
@@ -1945,6 +2018,11 @@ function AuthenticatedWorkspaceApp() {
             dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
             setIncomingCall(null);
             setActiveTytalkSession(session);
+          }}
+          onAcceptP2p={(session) => {
+            dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
+            setIncomingCall(null);
+            setActiveP2pSession(session);
           }}
           onDismiss={() => {
             dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);

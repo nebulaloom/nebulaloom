@@ -9,7 +9,8 @@ const NAV_LABELS_EN: Record<string, string> = {
   'oa-approvals': 'Approvals',
   'tasks-board': 'Tasks & Kanban',
   'docs-wiki': 'Knowledge Base',
-  'tytalk-rtc': 'Video Meetings',
+  'rtc-p2p': 'Free P2P Calls',
+  'tytalk-rtc': 'TyTalk Meetings',
   'integrations-hub': 'Bots & Webhooks',
   'openclaw-channel': 'OpenClaw Channel',
   'org-directory': 'Org & RBAC',
@@ -19,6 +20,7 @@ const NAV_LABELS_EN: Record<string, string> = {
 };
 
 const SLOT_LABELS_EN: Record<string, string> = {
+  p2p_start_meeting_in_chat: 'Free P2P Room',
   tytalk_start_call_in_chat: 'Start Meeting',
   rtc_start_call_in_chat: 'Start Call',
   oa_send_approval_card: 'Approval Card',

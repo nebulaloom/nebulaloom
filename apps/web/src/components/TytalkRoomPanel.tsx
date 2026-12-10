@@ -2537,25 +2537,26 @@ export function TytalkRoomPanel({
         )}
       </div>
 
-      {/* Centered Bottom Meeting Control Dock (overflow-visible so Host Leave/End Popover is never clipped!) */}
-      <footer className="min-h-20 py-2.5 safe-pb px-2 sm:px-6 border-t border-slate-800/80 bg-slate-950/90 backdrop-blur flex items-center justify-center gap-2 sm:gap-5 shrink-0 relative overflow-visible z-20">
+      {/* Centered Bottom Meeting Control Dock (grid-cols-7 on mobile so all 7 controls fit 320px–430px phones without clipping; centered flex on sm+) */}
+      <footer className="min-h-[76px] sm:min-h-20 py-2 sm:py-2.5 safe-pb px-1.5 sm:px-6 border-t border-slate-800/80 bg-slate-950/90 backdrop-blur grid grid-cols-7 gap-0.5 sm:flex sm:items-center sm:justify-center sm:gap-5 shrink-0 relative overflow-visible z-20">
         {/* 1. Unified Mic Toggle */}
         <button
           disabled={status !== 'connected' || busyAction !== null}
           onClick={() => void handleToggleMic()}
-          className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-40"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer disabled:opacity-40"
         >
           <span
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               isMicOn
                 ? 'bg-slate-800 group-hover:bg-slate-700 text-emerald-400 border border-emerald-500/30'
                 : 'bg-rose-500/20 group-hover:bg-rose-500/30 text-rose-300 border border-rose-500/40'
             }`}
           >
-            {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+            {isMicOn ? <Mic className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <MicOff className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
           </span>
-          <span className="text-[11px] text-slate-300">
-            {isMicOn ? l('静音', 'Mute') : l('解除静音', 'Unmute')}
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            <span className="sm:hidden">{isMicOn ? l('静音', 'Mute') : l('开麦', 'Unmute')}</span>
+            <span className="hidden sm:inline">{isMicOn ? l('静音', 'Mute') : l('解除静音', 'Unmute')}</span>
           </span>
         </button>
 
@@ -2563,19 +2564,20 @@ export function TytalkRoomPanel({
         <button
           disabled={status !== 'connected' || busyAction !== null}
           onClick={() => void handleToggleCamera()}
-          className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-40"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer disabled:opacity-40"
         >
           <span
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               cameraActive
                 ? 'bg-indigo-600 group-hover:bg-indigo-500 text-white'
                 : 'bg-slate-800 group-hover:bg-slate-700 text-slate-200 border border-slate-700'
             }`}
           >
-            {cameraActive ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
+            {cameraActive ? <Video className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <VideoOff className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
           </span>
-          <span className="text-[11px] text-slate-300">
-            {cameraActive ? l('关闭视频', 'Stop Video') : l('开启视频', 'Start Video')}
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            <span className="sm:hidden">{cameraActive ? l('关视频', 'Stop') : l('视频', 'Video')}</span>
+            <span className="hidden sm:inline">{cameraActive ? l('关闭视频', 'Stop Video') : l('开启视频', 'Start Video')}</span>
           </span>
         </button>
 
@@ -2583,23 +2585,26 @@ export function TytalkRoomPanel({
         <button
           disabled={status !== 'connected' || busyAction !== null}
           onClick={() => void handleToggleScreen()}
-          className="flex flex-col items-center gap-1 group cursor-pointer disabled:opacity-40"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer disabled:opacity-40"
         >
           <span
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               screenActive
                 ? 'bg-emerald-600 group-hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/30'
                 : 'bg-slate-800 group-hover:bg-slate-700 text-emerald-300 border border-slate-700'
             }`}
           >
-            {screenActive ? <MonitorOff className="w-5 h-5" /> : <MonitorUp className="w-5 h-5" />}
+            {screenActive ? <MonitorOff className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <MonitorUp className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
           </span>
-          <span className="text-[11px] text-slate-300">
-            {screenActive
-              ? screenAudioActive
-                ? l('停止共享(含声)', 'Stop(Audio)')
-                : l('停止共享', 'Stop Share')
-              : l('共享屏幕', 'Share Screen')}
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            <span className="sm:hidden">{screenActive ? l('停共享', 'Stop') : l('共享', 'Share')}</span>
+            <span className="hidden sm:inline">
+              {screenActive
+                ? screenAudioActive
+                  ? l('停止共享(含声)', 'Stop(Audio)')
+                  : l('停止共享', 'Stop Share')
+                : l('共享屏幕', 'Share Screen')}
+            </span>
           </span>
         </button>
 
@@ -2611,24 +2616,25 @@ export function TytalkRoomPanel({
             setFilesDrawerPresentDefault(false);
             setShowFilesDrawer((v) => !v);
           }}
-          className="flex flex-col items-center gap-1 group cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
         >
           <span
-            className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               showFilesDrawer || activeStageDoc
                 ? 'bg-emerald-600 group-hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25'
                 : 'bg-slate-800 group-hover:bg-slate-700 text-indigo-300 border border-slate-700'
             }`}
           >
-            {activeStageDoc ? <Presentation className="w-5 h-5" /> : <FolderOpen className="w-5 h-5" />}
+            {activeStageDoc ? <Presentation className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <FolderOpen className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
             {meetingFiles.length > 0 && (
               <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-indigo-500 text-[10px] font-bold text-white">
                 {meetingFiles.length}
               </span>
             )}
           </span>
-          <span className="text-[11px] text-slate-300">
-            {activeStageDoc ? l('文档演示', 'Doc Live') : l('文件共享', 'Files')}
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            <span className="sm:hidden">{activeStageDoc ? l('演示', 'Live') : l('文件', 'Files')}</span>
+            <span className="hidden sm:inline">{activeStageDoc ? l('文档演示', 'Doc Live') : l('文件共享', 'Files')}</span>
           </span>
         </button>
 
@@ -2640,21 +2646,24 @@ export function TytalkRoomPanel({
             void loadInviteCandidates();
             void loadCallInvites();
           }}
-          className="flex flex-col items-center gap-1 group cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
         >
           <span
-            className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               showInviteModal
                 ? 'bg-emerald-600 text-white'
                 : 'bg-slate-800 group-hover:bg-slate-700 text-emerald-300 border border-slate-700'
             }`}
           >
-            <PhoneForwarded className="w-5 h-5" />
+            <PhoneForwarded className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             {callInvites.filter((i) => i.status === 'ringing').length > 0 && (
               <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-400 animate-ping" />
             )}
           </span>
-          <span className="text-[11px] text-slate-300">{l('呼叫成员', 'Invite')}</span>
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            <span className="sm:hidden">{l('呼叫', 'Call')}</span>
+            <span className="hidden sm:inline">{l('呼叫成员', 'Invite')}</span>
+          </span>
         </button>
 
         {/* 5. Participants Toggle */}
@@ -2663,27 +2672,29 @@ export function TytalkRoomPanel({
             setShowFilesDrawer(false);
             setShowParticipants((v) => !v);
           }}
-          className="flex flex-col items-center gap-1 group cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
         >
           <span
-            className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition ${
+            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
               showParticipants
                 ? 'bg-indigo-600 text-white'
                 : 'bg-slate-800 group-hover:bg-slate-700 text-slate-200 border border-slate-700'
             }`}
           >
-            <Users className="w-5 h-5" />
+            <Users className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-indigo-500 text-[10px] font-bold text-white">
               {participants.length}
             </span>
           </span>
-          <span className="text-[11px] text-slate-300">{l('参会人', 'People')}</span>
+          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+            {l('参会人', 'People')}
+          </span>
         </button>
 
-        <div className="h-8 w-px bg-slate-800 mx-1" />
+        <div className="hidden sm:block h-8 w-px bg-slate-800 mx-1" />
 
         {/* 6. Leave / End Meeting (1-Tap Hangup for 1-on-1 Calls; Clean Top-Level Sheet for Group Meetings) */}
-        <div className="relative">
+        <div className="relative min-w-0 flex items-center justify-center">
           <button
             type="button"
             onClick={() => {
@@ -2699,17 +2710,22 @@ export function TytalkRoomPanel({
                 handleLeave();
               }
             }}
-            className="flex flex-col items-center gap-1 group cursor-pointer"
+            className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
           >
-            <span className="w-14 h-11 rounded-2xl bg-rose-600 group-hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/30 transition">
-              <PhoneOff className="w-5 h-5" />
+            <span className="w-10 h-10 sm:w-14 sm:h-11 rounded-xl sm:rounded-2xl bg-rose-600 group-hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/30 transition">
+              <PhoneOff className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             </span>
-            <span className="text-[11px] text-rose-300 font-medium">
-              {isDirectOneOnOneCall
-                ? l('挂断', 'Hang Up')
-                : session.role === 'moderator'
-                  ? l('结束/离开', 'End / Leave')
-                  : l('离开会议', 'Leave')}
+            <span className="text-[10px] sm:text-[11px] leading-tight text-rose-300 font-medium whitespace-nowrap max-w-full truncate">
+              <span className="sm:hidden">
+                {isDirectOneOnOneCall ? l('挂断', 'End') : l('离开', 'Leave')}
+              </span>
+              <span className="hidden sm:inline">
+                {isDirectOneOnOneCall
+                  ? l('挂断', 'Hang Up')
+                  : session.role === 'moderator'
+                    ? l('结束/离开', 'End / Leave')
+                    : l('离开会议', 'Leave')}
+              </span>
             </span>
           </button>
         </div>

@@ -116,6 +116,12 @@ export interface BootstrapData {
   declaredPermissions: PermissionDecl[];
   plugins: InstalledPlugin[];
   capabilities: string[];
+  rtcProviders?: Array<{
+    capability: string;
+    pluginId: string;
+    providerKey: string;
+    priority: number;
+  }>;
   models: Array<{
     id: string;
     name: string;

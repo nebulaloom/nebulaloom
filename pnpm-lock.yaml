@@ -235,6 +235,9 @@ importers:
       '@nebulaloom/plugin-openclaw':
         specifier: workspace:*
         version: link:../../plugins/openclaw
+      '@nebulaloom/plugin-rtc-p2p':
+        specifier: workspace:*
+        version: link:../../plugins/rtc-p2p
       '@nebulaloom/plugin-rtc-tytalk':
         specifier: workspace:*
         version: link:../../plugins/rtc-tytalk
@@ -350,6 +353,15 @@ importers:
       '@nebulaloom/security':
         specifier: workspace:*
         version: link:../../packages/security
+
+  plugins/rtc-p2p:
+    dependencies:
+      '@nebulaloom/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@nebulaloom/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
 
   plugins/rtc-tytalk:
     dependencies:

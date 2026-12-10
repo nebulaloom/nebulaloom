@@ -31,6 +31,7 @@ import {
   openclawPlugin,
   type OpenClawChannelCapabilityV1,
 } from '@nebulaloom/plugin-openclaw';
+import { rtcP2pPlugin } from '@nebulaloom/plugin-rtc-p2p';
 import { rtcTytalkPlugin } from '@nebulaloom/plugin-rtc-tytalk';
 import { tasksPlugin } from '@nebulaloom/plugin-tasks';
 import { issueOfflineLicense, scanPluginSource } from '@nebulaloom/security';
@@ -126,6 +127,7 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(oaApprovalPlugin, { origin: 'official' });
   await kernel.registerPlugin(tasksPlugin, { origin: 'official' });
   await kernel.registerPlugin(docsPlugin, { origin: 'official' });
+  await kernel.registerPlugin(rtcP2pPlugin, { origin: 'official' });
   await kernel.registerPlugin(rtcTytalkPlugin, { origin: 'official' });
   await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
   await kernel.registerPlugin(openclawPlugin, { origin: 'official' });
@@ -138,6 +140,7 @@ export async function createNebulaLoomServer(
     'official.oa-approval',
     'official.tasks',
     'official.docs',
+    'official.rtc-p2p',
     'official.rtc-tytalk',
     'official.integrations',
     'official.openclaw',
@@ -849,6 +852,7 @@ export async function createNebulaLoomServer(
       return c.json({
         ...bootstrap,
         capabilities: kernel.listCapabilities(),
+        rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(),
         pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
         tools: principal

@@ -12,6 +12,7 @@ import {
   startGestureMicCapture,
   stopStreamTracks,
 } from '../lib/media-permissions';
+import type { P2pJoinSession } from './P2pRoomPanel';
 import type { TytalkJoinSession } from './TytalkRoomPanel';
 
 export interface IncomingCallInvite {
@@ -22,6 +23,7 @@ export interface IncomingCallInvite {
   channelId?: string | null;
   callType: 'audio' | 'video';
   mode?: 'call' | 'meeting';
+  providerPluginId?: 'official.rtc-p2p' | 'official.rtc-tytalk' | string;
   inviterId: string;
   inviterName: string;
   calleeId: string;
@@ -33,11 +35,13 @@ export interface IncomingCallInvite {
 export function IncomingCallModal({
   invite,
   onAccept,
+  onAcceptP2p,
   onDismiss,
   onToast,
 }: {
   invite: IncomingCallInvite | null;
   onAccept: (session: TytalkJoinSession) => void;
+  onAcceptP2p?: (session: P2pJoinSession) => void;
   onDismiss: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
@@ -84,21 +88,30 @@ export function IncomingCallModal({
       unlockAudioGesture();
     }
     setBusy(decision);
+    const providerPluginId = invite.providerPluginId || 'official.rtc-tytalk';
     try {
       const res = await invokePluginAction<{
         accepted: boolean;
-        session?: TytalkJoinSession;
-      }>('official.rtc-tytalk', 'respond_call', {
+        session?: TytalkJoinSession | P2pJoinSession;
+      }>(providerPluginId, 'respond_call', {
         inviteId: invite.inviteId,
         meetingId: invite.meetingId,
         decision,
       });
       if (decision === 'accept' && res.result.session) {
-        onAccept({
-          ...res.result.session,
-          preAcquiredMicPromise: preMicPromise,
-          preAcquiredCamPromise: preCamPromise,
-        });
+        if (providerPluginId === 'official.rtc-p2p') {
+          onAcceptP2p?.({
+            ...(res.result.session as P2pJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        } else {
+          onAccept({
+            ...(res.result.session as TytalkJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        }
       } else {
         void preMicPromise?.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
@@ -128,7 +141,13 @@ export function IncomingCallModal({
 
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 text-xs font-medium">
           <PhoneIncoming className="w-3.5 h-3.5 animate-bounce" />
-          {isVideo ? l('视频通话邀请', 'Incoming Video Call') : l('语音通话邀请', 'Incoming Voice Call')}
+          {invite.providerPluginId === 'official.rtc-p2p'
+            ? isVideo
+              ? l('免费 P2P 视频通话邀请', 'Incoming Free P2P Video Call')
+              : l('免费 P2P 语音通话邀请', 'Incoming Free P2P Voice Call')
+            : isVideo
+              ? l('视频通话邀请', 'Incoming Video Call')
+              : l('语音通话邀请', 'Incoming Voice Call')}
         </div>
 
         <div className="flex flex-col items-center gap-3">

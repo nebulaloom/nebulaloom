@@ -56,6 +56,7 @@ import {
   type ProfileCardAnchor,
   type UserProfileCardData,
 } from '../components/UserProfileCard';
+import type { P2pJoinSession } from '../components/P2pRoomPanel';
 import type { TytalkJoinSession } from '../components/TytalkRoomPanel';
 import {
   startGestureCameraCapture,
@@ -267,6 +268,7 @@ export function ImView({
   realtimeTick,
   lastRealtimeEvent,
   onJoinTytalkSession,
+  onJoinP2pSession,
   onUnreadTotalChange,
   onNavigate,
   onToast,
@@ -277,6 +279,7 @@ export function ImView({
   realtimeTick: number;
   lastRealtimeEvent?: { topic: string; payload: unknown; seq: number } | null;
   onJoinTytalkSession?: (session: TytalkJoinSession) => void;
+  onJoinP2pSession?: (session: P2pJoinSession) => void;
   onUnreadTotalChange?: (total: number) => void;
   onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
@@ -288,9 +291,45 @@ export function ImView({
       bootstrap.principal?.permissions.includes('im.settings.manage') ||
       bootstrap.principal?.permissions.includes('core.plugins.manage')
   );
+  const p2pEnabled = bootstrap.plugins.some(
+    (p) => p.manifest.id === 'official.rtc-p2p' && p.status === 'enabled'
+  );
   const tytalkEnabled = bootstrap.plugins.some(
     (p) => p.manifest.id === 'official.rtc-tytalk' && p.status === 'enabled'
   );
+  const anyRtcEnabled = p2pEnabled || tytalkEnabled;
+  const [preferredRtcPlugin, setPreferredRtcPlugin] = useState<'official.rtc-p2p' | 'official.rtc-tytalk'>(() => {
+    try {
+      const saved = window.localStorage.getItem('nebulaloom_preferred_rtc');
+      if (saved === 'official.rtc-tytalk' || saved === 'official.rtc-p2p') return saved;
+    } catch {
+      // ignore
+    }
+    return 'official.rtc-p2p';
+  });
+  const activeRtcPlugin: 'official.rtc-p2p' | 'official.rtc-tytalk' =
+    preferredRtcPlugin === 'official.rtc-p2p'
+      ? p2pEnabled
+        ? 'official.rtc-p2p'
+        : 'official.rtc-tytalk'
+      : tytalkEnabled
+        ? 'official.rtc-tytalk'
+        : 'official.rtc-p2p';
+  const togglePreferredRtcPlugin = () => {
+    const next =
+      activeRtcPlugin === 'official.rtc-p2p' ? 'official.rtc-tytalk' : 'official.rtc-p2p';
+    setPreferredRtcPlugin(next);
+    try {
+      window.localStorage.setItem('nebulaloom_preferred_rtc', next);
+    } catch {
+      // ignore
+    }
+    onToast(
+      next === 'official.rtc-p2p'
+        ? l('已切换为 WebRTC P2P 免费直连通话', 'Switched to Free WebRTC P2P calls')
+        : l('已切换为 TyTalk 云端引擎通话', 'Switched to TyTalk RTC engine')
+    );
+  };
 
   // Frame-0 synchronous hydration from L1/localStorage cache (zero blank flash on open or tab switch!)
   const [channels, setChannels] = useState<Channel[]>(
@@ -1105,9 +1144,9 @@ export function ImView({
           ? `与 ${activeChannel.name} 的${callType === 'audio' ? '语音' : '视频'}通话`
           : `${activeChannel.name} · ${callType === 'audio' ? '群语音通话' : '群视频通话'}`;
       const res = await invokePluginAction<{
-        session?: TytalkJoinSession;
+        session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
-      }>('official.rtc-tytalk', 'start_call', {
+      }>(activeRtcPlugin, 'start_call', {
         channelId: activeChannel.id,
         calleeIds,
         callType,
@@ -1116,11 +1155,19 @@ export function ImView({
       setCallPickerType(null);
       setCallSelectedIds([]);
       if (res.result.session) {
-        onJoinTytalkSession?.({
-          ...res.result.session,
-          preAcquiredMicPromise: preMicPromise,
-          preAcquiredCamPromise: preCamPromise,
-        });
+        if (activeRtcPlugin === 'official.rtc-p2p') {
+          onJoinP2pSession?.({
+            ...(res.result.session as P2pJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        } else {
+          onJoinTytalkSession?.({
+            ...(res.result.session as TytalkJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        }
       } else {
         void preMicPromise.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
@@ -1746,7 +1793,7 @@ export function ImView({
     try {
       const res = await invokePluginAction<{
         meeting?: ActiveMeeting;
-        session?: TytalkJoinSession;
+        session?: TytalkJoinSession | P2pJoinSession;
       }>(slot.pluginId, slot.action, {
         channelId: activeChannelId,
         title: activeChannel?.type === 'direct'
@@ -1754,8 +1801,10 @@ export function ImView({
           : `来自「${activeChannel?.name ?? '群聊'}」的 ${slot.label}`,
         details: '通过 IM 扩展插槽快捷创建',
       });
-      if (slot.pluginId === 'official.rtc-tytalk' && res.result.session) {
-        onJoinTytalkSession?.(res.result.session);
+      if (slot.pluginId === 'official.rtc-p2p' && res.result.session) {
+        onJoinP2pSession?.(res.result.session as P2pJoinSession);
+      } else if (slot.pluginId === 'official.rtc-tytalk' && res.result.session) {
+        onJoinTytalkSession?.(res.result.session as TytalkJoinSession);
       } else if (slot.pluginId === 'official.rtc-livekit' && res.result.meeting) {
         setActiveMeeting(res.result.meeting);
       }
@@ -1911,20 +1960,28 @@ export function ImView({
         callType === 'audio' ? '语音' : '视频'
       }通话`;
       const callRes = await invokePluginAction<{
-        session?: TytalkJoinSession;
+        session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
-      }>('official.rtc-tytalk', 'start_call', {
+      }>(activeRtcPlugin, 'start_call', {
         channelId: dmChannel.id,
         calleeIds: [targetUserId],
         callType,
         roomName,
       });
       if (callRes.result.session) {
-        onJoinTytalkSession?.({
-          ...callRes.result.session,
-          preAcquiredMicPromise: preMicPromise,
-          preAcquiredCamPromise: preCamPromise,
-        });
+        if (activeRtcPlugin === 'official.rtc-p2p') {
+          onJoinP2pSession?.({
+            ...(callRes.result.session as P2pJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        } else {
+          onJoinTytalkSession?.({
+            ...(callRes.result.session as TytalkJoinSession),
+            preAcquiredMicPromise: preMicPromise,
+            preAcquiredCamPromise: preCamPromise,
+          });
+        }
       } else {
         void preMicPromise.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
@@ -1987,9 +2044,14 @@ export function ImView({
     onOpenContextMenu: (e, msg, cleanText, canRecall, isSelf, quotedMessageId) =>
       openMessageContextMenu(e, msg, cleanText, canRecall, isSelf, quotedMessageId),
     onCardActionDone: (result) => {
-      const resObj = result as { session?: TytalkJoinSession; openRoute?: string } | undefined;
-      if (resObj?.session?.provider === 'tytalk') {
-        onJoinTytalkSession?.(resObj.session);
+      const resObj = result as {
+        session?: (TytalkJoinSession & { providerPluginId?: string }) | P2pJoinSession;
+        openRoute?: string;
+      } | undefined;
+      if (resObj?.session && (resObj.session as P2pJoinSession).providerPluginId === 'official.rtc-p2p') {
+        onJoinP2pSession?.(resObj.session as P2pJoinSession);
+      } else if (resObj?.session && (resObj.session as TytalkJoinSession).provider === 'tytalk') {
+        onJoinTytalkSession?.(resObj.session as TytalkJoinSession);
       }
       if (resObj?.openRoute) {
         onNavigate?.(resObj.openRoute);
@@ -2528,13 +2590,31 @@ export function ImView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {tytalkEnabled && activeChannel && !activeChannel.peerUser?.isBot && (
+            {anyRtcEnabled && activeChannel && !activeChannel.peerUser?.isBot && (
               <>
+                {p2pEnabled && tytalkEnabled && (
+                  <button
+                    type="button"
+                    onClick={togglePreferredRtcPlugin}
+                    title={
+                      activeRtcPlugin === 'official.rtc-p2p'
+                        ? l('当前呼叫引擎：WebRTC P2P 免费直连（点击切换 TyTalk）', 'Engine: Free P2P (click to switch to TyTalk)')
+                        : l('当前呼叫引擎：TyTalk 会议引擎（点击切换免费 P2P）', 'Engine: TyTalk (click to switch to Free P2P)')
+                    }
+                    className="hidden md:inline-flex items-center px-2 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-[10px] font-medium text-slate-300 cursor-pointer whitespace-nowrap"
+                  >
+                    {activeRtcPlugin === 'official.rtc-p2p' ? l('P2P 免费', 'P2P Free') : 'TyTalk'}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={startingCall}
                   onClick={() => handleTriggerChannelCall('audio')}
-                  title={l('发起语音呼叫', 'Start Voice Call')}
+                  title={
+                    activeRtcPlugin === 'official.rtc-p2p'
+                      ? l('发起免费 P2P 语音呼叫', 'Start Free P2P Voice Call')
+                      : l('发起语音呼叫', 'Start Voice Call')
+                  }
                   className="inline-flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-400 text-xs font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Phone className="w-3.5 h-3.5 shrink-0" />
@@ -2544,7 +2624,11 @@ export function ImView({
                   type="button"
                   disabled={startingCall}
                   onClick={() => handleTriggerChannelCall('video')}
-                  title={l('发起视频呼叫', 'Start Video Call')}
+                  title={
+                    activeRtcPlugin === 'official.rtc-p2p'
+                      ? l('发起免费 P2P 视频呼叫', 'Start Free P2P Video Call')
+                      : l('发起视频呼叫', 'Start Video Call')
+                  }
                   className="inline-flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 rounded-lg bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/35 text-indigo-300 text-xs font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Video className="w-3.5 h-3.5 shrink-0" />
@@ -2566,7 +2650,10 @@ export function ImView({
               </button>
             )}
             {headerSlots
-              .filter((slot) => !(tytalkEnabled && slot.pluginId === 'official.rtc-tytalk'))
+              .filter(
+                (slot) =>
+                  !(anyRtcEnabled && (slot.pluginId === 'official.rtc-tytalk' || slot.pluginId === 'official.rtc-p2p'))
+              )
               .map((slot) => (
                 <button
                   key={`${slot.pluginId}:${slot.id}`}

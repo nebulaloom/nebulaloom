@@ -27,6 +27,9 @@ const EPHEMERAL_TOPICS = new Set<string>([
   'im.bot.status',
   'rtc.tytalk.participants',
   'rtc.tytalk.network',
+  'rtc.p2p.signal',
+  'rtc.p2p.media_state',
+  'rtc.p2p.network',
 ]);
 
 /**

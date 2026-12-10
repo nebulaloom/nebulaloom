@@ -31,6 +31,7 @@ NebulaLoom 是一个面向个人与企业的源码开放微内核协同与业务
   - `official.oa-approval`：行政审批（群内一键审批 + Hook 规则扩展 + AI 高危动作拦截）；
   - `official.tasks`：协同待办与 Kanban 看板（100% 由 `a2ui/page-v1` 驱动，支持群聊一键派单与双向卡片同步）；
   - `official.docs`：多格式协同知识库（文档即目录多级树与拖拽重组、富文本与 **Word `.docx` 双向导入导出**、**Univer Sheets 在线 Excel `.xlsx/.csv` 真公式引擎**、**PDF 原生阅读与页码批注**、WebSocket 实时多人在线协同、不可变历史版本一键回滚）；
+  - `official.rtc-p2p`：**零外部依赖、零服务费的 WebRTC P2P 直连音视频与屏幕共享**（复用本机实时信令总线、Perfect Negotiation 抗冲突协商、支持 1v1 与 8 人内小型团队直连、内置公网 STUN 与可选加密自建 TURN、自带 NAT 探测，并与 TyTalk 通过 `cap:rtc/v1` 一键切换共存）；
   - `official.rtc-tytalk`：原生对接 TyTalk 实时音视频引擎的在线会议室（默认静音头像宫格、按需视频/1080p 屏幕共享大屏、创建者结束 + 全员离会自动结束、右下角小窗悬浮）；
   - `official.integrations`：开放自定义群机器人（`/api/webhooks/in/:token` + HMAC-SHA256 验签 + 推送 A2UI 卡片）与出站事件签名 Webhook 引擎（内置 SSRF 防火墙与投递日志）。
   - `official.openclaw`：原生 **OpenClaw 频道与对话机器人桥接**（提供 `/ws/openclaw` 长连接流 + `/api/openclaw/v1/*` 协议及开箱即用的 [OpenClaw Channel 插件](./extensions/openclaw-channel-nebulaloom/)，支持单聊 OpenClaw 机器人与拉入任意群聊协同，详见 [接入指南](./docs/OPENCLAW_CHANNEL.md)）。

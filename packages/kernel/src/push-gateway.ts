@@ -390,15 +390,17 @@ export class PushGatewayService {
       const callType = String(p.callType ?? p.mediaType ?? 'video');
       const mediaLabel = callType === 'audio' ? '语音通话' : '视频通话';
       const roomName = String(p.roomName ?? mediaLabel);
+      const providerPluginId = String(p.providerPluginId ?? 'official.rtc-tytalk');
       envelope = {
         kind: 'call_incoming',
         priority: 'high',
         ttlSeconds: 35,
         title: `${inviterName} 邀请你加入${mediaLabel}`,
         body: roomName,
-        route: p.channelId ? '/im' : '/tytalk',
+        route: p.channelId ? '/im' : providerPluginId === 'official.rtc-p2p' ? '/rtc-p2p' : '/tytalk',
         data: {
           type: 'call_incoming',
+          providerPluginId,
           inviteId: String(p.inviteId ?? ''),
           meetingId: String(p.meetingId ?? ''),
           roomId: String(p.roomId ?? ''),
@@ -415,7 +417,8 @@ export class PushGatewayService {
       event.topic === 'rtc.call.missed' ||
       event.topic === 'rtc.call.answered' ||
       event.topic === 'rtc.call.declined' ||
-      event.topic === 'rtc.tytalk.ended'
+      event.topic === 'rtc.tytalk.ended' ||
+      event.topic === 'rtc.p2p.ended'
     ) {
       const explicitTargets = Array.isArray(event.targetUserIds) ? event.targetUserIds : [];
       if (explicitTargets.length === 0 && typeof p.calleeId === 'string') {

@@ -31,6 +31,7 @@ NebulaLoom is a self-hosted, plugin-first collaboration and business operating s
   - `official.oa-approval` — Approval workflows with live IM cards, extension hooks, and critical AI tool confirmation.
   - `official.tasks` — Collaborative tasks & Kanban board (100% rendered via `a2ui/page-v1`, bidirectional IM card sync).
   - `official.docs` — Multi-format collaborative knowledge base: nested document-as-directory trees, rich text with **Word (`.docx`) import/export**, **Univer Sheets (Apache-2.0) online Excel (`.xlsx`/`.csv`)** with real formula calculation, native **PDF viewer with page-anchored annotations**, WebSocket real-time co-editing, and immutable revision history with 1-click rollback.
+  - `official.rtc-p2p` — **Zero-dependency, $0 free WebRTC P2P** audio/video & screen-sharing calls (built-in unicast signaling over NebulaLoom's realtime bus, Perfect Negotiation mesh up to 8 peers, preloaded public STUN + optional encrypted self-hosted TURN, live NAT/STUN diagnostic probe, and `cap:rtc/v1` coexistence with TyTalk).
   - `official.rtc-tytalk` — Audio/video & 1080p screen-sharing meetings powered by TyTalk RTC (avatar grid by default, on-demand video/screen stage, creator-only manual end + auto-end when all participants leave, floating mini-capsule).
   - `official.integrations` — Custom inbound group bots (`/api/webhooks/in/:token` with HMAC-SHA256 verification & A2UI cards) + outbound HMAC-signed event webhooks with SSRF firewall and delivery logs.
   - `official.openclaw` — Native **OpenClaw Channel & Bot Bridge** (`/ws/openclaw` WebSocket stream + `/api/openclaw/v1/*` Bot API + Direct Gateway mode) with ready-to-install [OpenClaw channel extension](./extensions/openclaw-channel-nebulaloom/) so OpenClaw bots work in both 1-on-1 DMs and team group chats.
@@ -113,6 +114,7 @@ plugins/
   oa-approval/    # OA Approvals (Interactive IM Cards + Hook Extension Pipeline)
   tasks/          # Collaborative Tasks & Kanban Board (A2UI Page Driven + IM Bidirectional Sync)
   docs/           # Multi-Format Collaborative Knowledge Base (Nested Trees, Word .docx, Univer Excel .xlsx, PDF)
+  rtc-p2p/        # Zero-Dependency Free WebRTC P2P Voice/Video/Screen-Share Mesh
   rtc-tytalk/     # TyTalk Real-Time Audio/Video & Screen-Share Meetings
   integrations/   # Custom Group Bots & HMAC-SHA256 Signed Outbound Event Webhooks
 apps/

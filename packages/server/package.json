@@ -23,6 +23,7 @@
     "@nebulaloom/plugin-integrations": "workspace:*",
     "@nebulaloom/plugin-oa-approval": "workspace:*",
     "@nebulaloom/plugin-openclaw": "workspace:*",
+    "@nebulaloom/plugin-rtc-p2p": "workspace:*",
     "@nebulaloom/plugin-rtc-tytalk": "workspace:*",
     "@nebulaloom/plugin-tasks": "workspace:*",
     "@nebulaloom/protocol": "workspace:*",
