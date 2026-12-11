@@ -317,9 +317,15 @@ function AuthenticatedWorkspaceApp() {
   const hasDesktopUpdateBadge =
     desktopUpdater.supported &&
     (desktopUpdater.status === 'available' || desktopUpdater.status === 'ready-to-relaunch');
-  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(() =>
-    requiresServerOnboarding() ? null : normalizeBootstrapData(readHotCache<BootstrapData>('bootstrap'))
-  );
+  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(() => {
+    if (requiresServerOnboarding()) return null;
+    const cached = normalizeBootstrapData(readHotCache<BootstrapData>('bootstrap'));
+    // Never flash a stale logged-out AuthGate from hot cache before live /api/bootstrap validates the session
+    if (cached && cached.authMode === 'multi-user' && !cached.principal) {
+      return null;
+    }
+    return cached;
+  });
   const {
     pinnedItems: pinnedNavItems,
     moreWorkspaceItems,
@@ -603,12 +609,17 @@ function AuthenticatedWorkspaceApp() {
           )
         );
       }
-      if (data.principal?.workspaceId) {
-        setActiveCacheWorkspaceId(data.principal.workspaceId);
-      }
       setServerClientUpdateBaseUrl(data.clientUpdateBaseUrl ?? null);
-      setBootstrap(data);
-      writeHotCache('bootstrap', data);
+      if (data.authMode === 'multi-user' && !data.principal) {
+        clearClientCache();
+        setBootstrap(data);
+      } else {
+        if (data.principal?.workspaceId) {
+          setActiveCacheWorkspaceId(data.principal.workspaceId);
+        }
+        setBootstrap(data);
+        writeHotCache('bootstrap', data);
+      }
       setRoute((cur) => {
         const base = cur.split('?')[0] ?? cur;
         if (base === '/home' || base === '/harness' || base === '/plugins' || base === '/settings') {

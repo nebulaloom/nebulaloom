@@ -13,6 +13,7 @@ import { getActiveServerUrl } from './server-connection';
 const IDB_NAME = 'nebulaloom_client_cache_v1';
 const IDB_STORE = 'kv';
 const HOT_PREFIX = 'nebulaloom_hot_cache_v1::';
+const ACTIVE_WS_PREFIX = 'nebulaloom_active_cache_ws_v1::';
 const MAX_L1_ENTRIES = 160;
 const MAX_HOT_BYTES = 180_000;
 
@@ -23,26 +24,49 @@ interface CacheEnvelope<T = unknown> {
 
 const l1 = new Map<string, CacheEnvelope>();
 const pendingIdbTimers = new Map<string, number>();
+const activeWorkspaceByOrigin = new Map<string, string>();
 let idbPromise: Promise<IDBDatabase | null> | null = null;
-let activeCacheWorkspaceId = 'ws_default';
+
+function getCacheOrigin(): string {
+  return (typeof window !== 'undefined' ? getActiveServerUrl() || window.location.origin : 'ssr')
+    .trim()
+    .toLowerCase();
+}
 
 export function setActiveCacheWorkspaceId(workspaceId?: string | null): void {
+  const origin = getCacheOrigin();
   const next = (workspaceId || 'ws_default').trim() || 'ws_default';
-  if (next !== activeCacheWorkspaceId) {
-    activeCacheWorkspaceId = next;
+  activeWorkspaceByOrigin.set(origin, next);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(ACTIVE_WS_PREFIX + origin, next);
+    } catch {
+      // ignore storage quota errors
+    }
   }
 }
 
 export function getActiveCacheWorkspaceId(): string {
-  return activeCacheWorkspaceId;
+  const origin = getCacheOrigin();
+  const mem = activeWorkspaceByOrigin.get(origin);
+  if (mem) return mem;
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = window.localStorage.getItem(ACTIVE_WS_PREFIX + origin)?.trim();
+      if (stored) {
+        activeWorkspaceByOrigin.set(origin, stored);
+        return stored;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return 'ws_default';
 }
 
 function getScopePrefix(userId?: string): string {
-  const origin =
-    (typeof window !== 'undefined' ? getActiveServerUrl() || window.location.origin : 'ssr')
-      .trim()
-      .toLowerCase();
-  return `${origin}::${activeCacheWorkspaceId}::${(userId || 'anon').trim()}::`;
+  const origin = getCacheOrigin();
+  return `${origin}::${getActiveCacheWorkspaceId()}::${(userId || 'anon').trim()}::`;
 }
 
 function l1Set(fullKey: string, env: CacheEnvelope): void {
@@ -155,6 +179,17 @@ export function writeHotCache<T>(key: string, value: T, userId?: string): void {
   }
 }
 
+export function removeHotCache(key: string, userId?: string): void {
+  const fullKey = getScopePrefix(userId) + key;
+  l1.delete(fullKey);
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(HOT_PREFIX + fullKey);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
  * Instant synchronous L1 read (0ms) for larger per-channel / per-doc entries.
  */
@@ -198,6 +233,7 @@ export function writePersistentCache<T>(key: string, value: T, userId?: string):
  */
 export function clearClientCache(): void {
   l1.clear();
+  activeWorkspaceByOrigin.clear();
   for (const t of pendingIdbTimers.values()) {
     window.clearTimeout(t);
   }
@@ -207,7 +243,9 @@ export function clearClientCache(): void {
       const toRemove: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (k && k.startsWith(HOT_PREFIX)) toRemove.push(k);
+        if (k && (k.startsWith(HOT_PREFIX) || k.startsWith(ACTIVE_WS_PREFIX))) {
+          toRemove.push(k);
+        }
       }
       for (const k of toRemove) window.localStorage.removeItem(k);
     } catch {
