@@ -979,7 +979,8 @@ function AuthenticatedWorkspaceApp() {
     if (routeVal === '/docs') return l('文档', 'Docs');
     if (routeVal === '/tasks') return l('待办', 'Tasks');
     if (routeVal === '/calendar') return l('日历', 'Cal');
-    if (routeVal === '/tytalk' || routeVal === '/rtc-p2p') return l('会议', 'Meet');
+    if (routeVal === '/tytalk') return 'TyTalk';
+    if (routeVal === '/rtc-p2p') return 'P2P';
     if (routeVal === '/base') return l('表格', 'Base');
     if (routeVal === '/minutes') return l('纪要', 'Notes');
     if (routeVal === '/oa') return l('审批', 'OA');
@@ -989,6 +990,9 @@ function AuthenticatedWorkspaceApp() {
   };
 
   const displaySidebarLabel = (item: { id: string; route: string; label: string }) => {
+    if (item.route === '/tytalk') {
+      return localizeNavLabel(item.id, item.label);
+    }
     if (item.route === activeRtcRoute && isNavPinned(item.route)) {
       return l('会议', 'Meetings');
     }

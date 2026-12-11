@@ -15,7 +15,7 @@ export function getPreferredRtcPlugin(): PreferredRtcPlugin {
   } catch {
     // ignore storage errors
   }
-  return 'official.rtc-p2p';
+  return 'official.rtc-tytalk';
 }
 
 export function setPreferredRtcPlugin(next: PreferredRtcPlugin): void {

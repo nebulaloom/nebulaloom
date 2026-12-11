@@ -857,6 +857,49 @@ export const rtcTytalkPlugin = definePlugin({
       };
     };
 
+    const isSharedSiteSandboxMode = (): boolean =>
+      process.env.NEBULALOOM_TYTALK_SHARED_SITE_TENANT === 'true' ||
+      (process.env.NEBULALOOM_TYTALK_SHARED_SITE_TENANT !== 'false' &&
+        (process.env.NEBULALOOM_PUBLIC_SIGNUP === 'true' ||
+          process.env.NEBULALOOM_GUEST_QUICK_TRY === 'true'));
+
+    const findReusableSiteProvisionedConfig = async (
+      legacy: Awaited<ReturnType<typeof getLegacyGlobalConfig>>
+    ): Promise<ResolvedTytalkConfig | null> => {
+      const rows = await ctx.db.query<WorkspaceTytalkConfigRow>(
+        `SELECT * FROM workspace_tytalk_configs
+         WHERE app_id <> ''
+         ORDER BY (CASE WHEN workspace_id = 'ws_default' THEN 0 ELSE 1 END), provisioned_at ASC NULLS LAST, updated_at DESC
+         LIMIT 10`
+      );
+      for (const row of rows) {
+        const secret = ((await ctx.secrets.get(`app_secret:${row.workspace_id}`)) ?? '').trim();
+        if (!secret) continue;
+        const cachedEnt =
+          entitlementCache.get(row.workspace_id)?.ent ?? parseEntitlementJson(row.entitlement_json);
+        return {
+          mode: row.mode === 'custom' ? 'custom' : 'auto_cloud',
+          baseUrl: (row.base_url || DEFAULT_CLOUD_API_URL).replace(/\/+$/, ''),
+          appId: row.app_id,
+          appSecret: secret,
+          defaultProfile: legacy.defaultProfile,
+          defaultSlotCount: legacy.defaultSlotCount,
+          tenantId: row.tenant_id || '',
+          ns: row.ns || '',
+          claimUrl: row.claim_url || '',
+          consoleUrl: row.console_url || DEFAULT_CONSOLE_URL,
+          upgradeUrl: row.upgrade_url || `${DEFAULT_CONSOLE_URL}/#billing`,
+          planCode: cachedEnt?.plan_code || row.plan_code || 'free',
+          planName: cachedEnt?.plan_name || row.plan_name || 'Free Starter',
+          groupLimitEnabled: Boolean(row.group_limit_enabled),
+          groupLimitThreshold: Number(row.group_limit_threshold) || 2,
+          groupLimitMinutes: Number(row.group_limit_minutes) || 45,
+          entitlement: cachedEnt,
+        };
+      }
+      return null;
+    };
+
     const getConfigValues = async (
       workspaceId = 'ws_default',
       principal?: Parameters<typeof ctx.security.assertPermission>[0],
@@ -916,6 +959,17 @@ export const rtcTytalkPlugin = definePlugin({
         };
       }
 
+      // In public multi-tenant sandbox mode (e.g. test.nebulaloom.com), reuse one shared site-level
+      // TyTalk Cloud tenant across all disposable guest/signup workspaces to guarantee instant readiness
+      // and avoid exhausting TyTalk Cloud's per-IP daily auto-provisioning quota (3 orgs/24h).
+      const sharedSandboxMode = isSharedSiteSandboxMode();
+      if (sharedSandboxMode) {
+        const existingSiteCfg = await findReusableSiteProvisionedConfig(legacy);
+        if (existingSiteCfg) {
+          return existingSiteCfg;
+        }
+      }
+
       // Zero-touch auto-provisioning on TyTalk Cloud (api.tytalk.cc) when no custom config exists!
       const isVitestUnmocked =
         Boolean(process.env.VITEST) &&
@@ -927,16 +981,25 @@ export const rtcTytalkPlugin = definePlugin({
         isVitestUnmocked;
 
       if (!autoDisabled) {
+        const provisionTargetWs = sharedSandboxMode ? 'ws_default' : workspaceId;
         try {
-          let inflight = provisioningPromises.get(workspaceId);
+          let inflight = provisioningPromises.get(provisionTargetWs);
           if (!inflight) {
-            inflight = provisionWorkspaceOnCloud(workspaceId, principal).finally(() => {
-              provisioningPromises.delete(workspaceId);
+            inflight = provisionWorkspaceOnCloud(provisionTargetWs, principal).finally(() => {
+              provisioningPromises.delete(provisionTargetWs);
             });
-            provisioningPromises.set(workspaceId, inflight);
+            provisioningPromises.set(provisionTargetWs, inflight);
           }
           return await inflight;
         } catch (err) {
+          const fallbackSiteCfg = await findReusableSiteProvisionedConfig(legacy);
+          if (fallbackSiteCfg) {
+            ctx.logger.info(
+              'TyTalk Cloud auto-provisioning hit rate/transient limit; reusing existing site-provisioned tenant',
+              { workspaceId, tenantId: fallbackSiteCfg.tenantId }
+            );
+            return fallbackSiteCfg;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           ctx.logger.warn('Auto-provisioning TyTalk Cloud failed; falling back to unconfigured state', {
             workspaceId,
@@ -1901,11 +1964,16 @@ export const rtcTytalkPlugin = definePlugin({
         principal.workspaceId === 'ws_default'
           ? 'chn_general'
           : `chn_general_${principal.workspaceId}`;
-      const channelId = payload.channelId ? String(payload.channelId) : defaultChannel;
+      const channelId =
+        payload.channelId === null || payload.channelId === ''
+          ? null
+          : payload.channelId
+            ? String(payload.channelId)
+            : defaultChannel;
       const callType: 'audio' | 'video' = payload.callType === 'audio' ? 'audio' : 'video';
       const mode: 'call' | 'meeting' = payload.mode === 'call' ? 'call' : 'meeting';
       const rawName = String(payload.roomName ?? '').trim();
-      const apiRoomName = buildTytalkApiRoomName(rawName, channelId, mode);
+      const apiRoomName = buildTytalkApiRoomName(rawName, channelId ?? 'private', mode);
       const displayRoomName = rawName || apiRoomName;
       const profile = String(payload.profile ?? cfg.defaultProfile);
       const slotCount = Number(payload.slotCount ?? cfg.defaultSlotCount) || 8;
@@ -1941,7 +2009,7 @@ export const rtcTytalkPlugin = definePlugin({
       );
 
       const id = `tymtg_${randomUUID().slice(0, 8)}`;
-      const cardId = `card_${id}`;
+      const cardId = channelId ? `card_${id}` : null;
       const rows = await ctx.db.query<TytalkMeetingRow>(
         `INSERT INTO meetings
          (id, workspace_id, channel_id, tytalk_room_id, room_name, profile, slot_count, base_url, host_id, host_name, status, card_id, call_type, mode)
@@ -3181,7 +3249,7 @@ export const rtcTytalkPlugin = definePlugin({
         subtitle: `发起人：${m.host_name} · 房间 ${m.tytalk_room_id}`,
         badge: m.status === 'active' ? '进行中' : '已结束',
         icon: '🎥',
-        route: '/rtc',
+        route: '/tytalk',
       };
     });
 
@@ -3189,6 +3257,20 @@ export const rtcTytalkPlugin = definePlugin({
     ctx.tools.register('start_tytalk_meeting', async (args, { principal }) =>
       startMeetingFn(args, principal)
     );
+
+    // Non-blocking boot warm-up for public sandbox so TyTalk Cloud is immediately ready on first visit
+    if (
+      !process.env.VITEST &&
+      process.env.NEBULALOOM_TYTALK_AUTO_PROVISION !== 'false' &&
+      isSharedSiteSandboxMode()
+    ) {
+      const warmupTimer = setTimeout(() => {
+        if (!disposed) {
+          void getConfigValues('ws_default').catch(() => {});
+        }
+      }, 1500);
+      warmupTimer.unref?.();
+    }
 
     ctx.events.subscribe('kernel.shutdown', () => {
       disposed = true;

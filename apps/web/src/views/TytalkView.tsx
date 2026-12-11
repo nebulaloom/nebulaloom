@@ -248,13 +248,17 @@ export function TytalkView({
         'start_meeting',
         {
           roomName: roomName.trim() || undefined,
-          channelId: selectedChannelId || undefined,
+          channelId: selectedChannelId || null,
         }
       );
       setRoomName('');
       await loadAll();
       onJoinSession(res.result.session);
-      onToast(l('会议已发起，入会邀请卡片已同步发送至群聊', 'Meeting started and invite card sent to chat'));
+      onToast(
+        selectedChannelId
+          ? l('会议已发起，入会邀请卡片已同步发送至群聊', 'Meeting started and invite card sent to chat')
+          : l('TyTalk 会议已创建，可复制房间号邀请成员加入', 'TyTalk meeting created — share the room ID to invite others')
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {

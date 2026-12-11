@@ -238,6 +238,9 @@ export function HomeDashboardView({
   };
 
   const labelForItem = (item: NavItem) => {
+    if (item.route === '/tytalk') {
+      return localizeNavLabel(item.id, item.label);
+    }
     if (item.route === activeRtcRoute && isPinned(item.route)) {
       return l('会议', 'Meetings');
     }
@@ -327,7 +330,9 @@ export function HomeDashboardView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 cursor-pointer"
                 >
                   <Video className="w-3.5 h-3.5" />
-                  {l('开会议', 'Meet')}
+                  {activeRtcRoute === '/tytalk'
+                    ? l('TyTalk 会议', 'TyTalk Meet')
+                    : l('开会议', 'Meet')}
                 </button>
               )}
               <button

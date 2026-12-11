@@ -730,6 +730,38 @@ export function SettingsView({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="button"
+              disabled={!tytalkEnabled}
+              onClick={() => {
+                setPreferredRtc('official.rtc-tytalk');
+                onToast(l('默认通话引擎已切换为 TyTalk 云端引擎', 'Default engine set to TyTalk Cloud RTC'));
+              }}
+              className={`text-left rounded-xl border p-3.5 transition cursor-pointer disabled:opacity-45 ${
+                activeRtcPlugin === 'official.rtc-tytalk'
+                  ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40'
+                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-indigo-400" />
+                  {l('TyTalk 云端音视频引擎（推荐）', 'TyTalk Cloud RTC (Recommended)')}
+                </span>
+                {activeRtcPlugin === 'official.rtc-tytalk' && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
+                    {l('当前默认', 'Active')}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                {l(
+                  '零配置自动开通 TyTalk Cloud（免费试用 2,000 分钟，认领后享 10,000 分钟/月）；云端 SFU 抗弱网转发，支持 48kHz 语音、Simulcast 高清视频与 1080p 屏幕共享。',
+                  'Zero-touch TyTalk Cloud auto-provisioning (2,000 free trial min; 10,000 min/mo once claimed) with global SFU relay, 48kHz audio, Simulcast HD video & 1080p screen share.'
+                )}
+              </p>
+            </button>
+
+            <button
+              type="button"
               disabled={!p2pEnabled}
               onClick={() => {
                 setPreferredRtc('official.rtc-p2p');
@@ -756,38 +788,6 @@ export function SettingsView({
                 {l(
                   '零第三方费用，复用本机信令直连，适合 1v1 及 8 人以内团队；跨 4G/5G 或企业对称 NAT 建议在 P2P 页配置 TURN 中继。',
                   'Zero third-party server bills for 1-on-1 & small teams (up to 8 peers). Configure TURN in P2P settings for symmetric NAT / cellular networks.'
-                )}
-              </p>
-            </button>
-
-            <button
-              type="button"
-              disabled={!tytalkEnabled}
-              onClick={() => {
-                setPreferredRtc('official.rtc-tytalk');
-                onToast(l('默认通话引擎已切换为 TyTalk 云端引擎', 'Default engine set to TyTalk Cloud RTC'));
-              }}
-              className={`text-left rounded-xl border p-3.5 transition cursor-pointer disabled:opacity-45 ${
-                activeRtcPlugin === 'official.rtc-tytalk'
-                  ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40'
-                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
-                  <Video className="w-3.5 h-3.5 text-indigo-400" />
-                  {l('TyTalk 云端音视频引擎', 'TyTalk Cloud RTC Engine')}
-                </span>
-                {activeRtcPlugin === 'official.rtc-tytalk' && (
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
-                    {l('当前默认', 'Active')}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
-                {l(
-                  '云端 SFU 媒体转发，支持复杂跨网环境、弱网抗丢包与更大规模多人视频会议（需确保 TyTalk 服务可达）。',
-                  'Cloud SFU media relay for complex cross-network topologies and larger multi-party video rooms (requires reachable TyTalk endpoint).'
                 )}
               </p>
             </button>

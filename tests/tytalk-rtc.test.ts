@@ -587,4 +587,146 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       bundle.kernel.invokeAction('official.rtc-tytalk', 'start_meeting', { channelId: 'chn_general', roomName: '超额会议' }, owner)
     ).rejects.toThrow(/本月 TyTalk Cloud 免费音视频额度已用完/);
   });
+
+  it('Shares one auto-provisioned TyTalk Cloud tenant across sandbox workspaces & supports private meetings without channel notification', async () => {
+    const prevPublicSignup = process.env.NEBULALOOM_PUBLIC_SIGNUP;
+    process.env.NEBULALOOM_PUBLIC_SIGNUP = 'true';
+    let provisionCalls = 0;
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      if (url === 'https://api.tytalk.cc/api/v1/cloud/provision') {
+        provisionCalls++;
+        return new Response(
+          JSON.stringify({
+            created: true,
+            tenant_id: 'tn_shared_sandbox',
+            ns: 'nl_shared_sandbox',
+            app_id: 'app_shared_sandbox',
+            app_secret: 'sec_shared_sandbox',
+            base_url: 'https://api.tytalk.cc',
+            console_url: 'https://console.tytalk.cc',
+            entitlement: {
+              tenant_id: 'tn_shared_sandbox',
+              ns: 'nl_shared_sandbox',
+              tenant_name: 'Sandbox Shared',
+              status: 'active',
+              source_product: 'nebulaloom',
+              plan_code: 'free',
+              plan_name: 'Free Starter',
+              monthly_price_usd: 0,
+              max_rooms: 10,
+              max_listeners: 60,
+              max_participants_per_room: 20,
+              monthly_free_minutes: 2000,
+              monthly_used_minutes: 0,
+              monthly_remaining_minutes: 2000,
+              allow_video: true,
+              allow_screen: true,
+              allow_recording: false,
+              credit_balance_usd: 0,
+              quota_exhausted: false,
+              claimed: false,
+            },
+          }),
+          { status: 201 }
+        );
+      }
+      if (url === 'https://api.tytalk.cc/api/v1/sdk/entitlement') {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url === 'https://api.tytalk.cc/api/v1/sdk/rooms') {
+        return new Response(
+          JSON.stringify({
+            room: {
+              id: 'rm_private_1',
+              app_id: 'app_shared_sandbox',
+              room_name: String(body?.room_name ?? 'room'),
+              profile: 'av_meeting',
+              slot_count: 8,
+              status: 'open',
+              room_epoch: 1,
+            },
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.includes('/api/v1/sdk/rooms/rm_private_1/token')) {
+        return new Response(
+          JSON.stringify({
+            room_token: `tok_${String(body?.uid)}`,
+            uid: String(body?.uid),
+            role: String(body?.role),
+            room: { id: 'rm_private_1', room_name: 'Private', slot_count: 8 },
+            ice_servers: [],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    try {
+      const bundle = await createNebulaLoomServer();
+      servers.push(bundle);
+      const owner = (await bundle.kernel.resolvePrincipal())!;
+      const guest1 = { ...owner, id: 'usr_g1', workspaceId: 'ws_guest_1', username: 'guest1', displayName: 'Guest 1' };
+      const guest2 = { ...owner, id: 'usr_g2', workspaceId: 'ws_guest_2', username: 'guest2', displayName: 'Guest 2' };
+
+      const c1 = await bundle.kernel.invokeAction<{ appId: string; hasAppSecret: boolean }>(
+        'official.rtc-tytalk',
+        'get_config',
+        {},
+        guest1
+      );
+      const c2 = await bundle.kernel.invokeAction<{ appId: string; hasAppSecret: boolean }>(
+        'official.rtc-tytalk',
+        'get_config',
+        {},
+        guest2
+      );
+      const cDefault = await bundle.kernel.invokeAction<{ appId: string; hasAppSecret: boolean }>(
+        'official.rtc-tytalk',
+        'get_config',
+        {},
+        owner
+      );
+
+      expect(provisionCalls).toBe(1);
+      expect(c1.appId).toBe('app_shared_sandbox');
+      expect(c2.appId).toBe('app_shared_sandbox');
+      expect(cDefault.appId).toBe('app_shared_sandbox');
+      expect(c1.hasAppSecret && c2.hasAppSecret && cDefault.hasAppSecret).toBe(true);
+
+      // Private meeting (channelId: null) creates meeting WITHOUT posting an IM card to chn_general
+      const msgsBefore = await bundle.kernel.invokeAction<{ messages: Array<{ id: string }> }>(
+        'official.im',
+        'list_messages',
+        { channelId: 'chn_general' },
+        owner
+      );
+      const started = await bundle.kernel.invokeAction<{
+        meeting: { id: string; channelId: string | null; cardId: string | null };
+      }>(
+        'official.rtc-tytalk',
+        'start_meeting',
+        { roomName: '私密会议', channelId: null },
+        owner
+      );
+      expect(started.meeting.channelId).toBeNull();
+      expect(started.meeting.cardId).toBeNull();
+      const msgsAfter = await bundle.kernel.invokeAction<{ messages: Array<{ id: string }> }>(
+        'official.im',
+        'list_messages',
+        { channelId: 'chn_general' },
+        owner
+      );
+      expect(msgsAfter.messages.length).toBe(msgsBefore.messages.length);
+    } finally {
+      if (prevPublicSignup === undefined) delete process.env.NEBULALOOM_PUBLIC_SIGNUP;
+      else process.env.NEBULALOOM_PUBLIC_SIGNUP = prevPublicSignup;
+    }
+  });
 });
