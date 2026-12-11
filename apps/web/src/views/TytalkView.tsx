@@ -6,6 +6,7 @@ import {
   Hash,
   LogIn,
   Play,
+  QrCode,
   Radio,
   RefreshCw,
   Settings2,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { invokePluginAction } from '../api';
 import { MediaDiagnosticsPanel } from '../components/MediaDiagnosticsPanel';
+import { MeetingShareModal } from '../components/MeetingShareModal';
 import type { TytalkJoinSession } from '../components/TytalkRoomPanel';
 import { useI18n } from '../i18n';
 
@@ -72,6 +74,8 @@ interface TytalkMeetingRecord {
   status: 'active' | 'ended';
   activeCount?: number;
   canEnd?: boolean;
+  shareToken?: string | null;
+  publicJoinEnabled?: boolean;
   createdAt: string;
 }
 
@@ -103,6 +107,7 @@ export function TytalkView({
   const [appSecretInput, setAppSecretInput] = useState('');
   const [showConfigDrawer, setShowConfigDrawer] = useState(false);
   const [showMediaDiag, setShowMediaDiag] = useState(false);
+  const [sharingMeeting, setSharingMeeting] = useState<TytalkMeetingRecord | null>(null);
   const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>([]);
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedChannelId, setSelectedChannelId] = useState('');
@@ -790,6 +795,15 @@ export function TytalkView({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    type="button"
+                    onClick={() => setSharingMeeting(m)}
+                    title={l('分享 Chrome Web 链接与二维码', 'Share Chrome link & QR code')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-emerald-300 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{l('分享', 'Share')}</span>
+                  </button>
+                  <button
                     disabled={busy}
                     onClick={() => void handleJoinExisting(m)}
                     className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
@@ -847,6 +861,41 @@ export function TytalkView({
         onClose={() => setShowMediaDiag(false)}
         onToast={onToast}
       />
+      {sharingMeeting && (
+        <MeetingShareModal
+          open={Boolean(sharingMeeting)}
+          meetingId={sharingMeeting.id}
+          roomId={sharingMeeting.roomId}
+          roomName={sharingMeeting.roomName}
+          hostName={sharingMeeting.hostName}
+          initialShareToken={sharingMeeting.shareToken}
+          initialPublicJoinEnabled={sharingMeeting.publicJoinEnabled !== false}
+          onShareUpdated={(info) => {
+            setMeetings((prev) =>
+              prev.map((item) =>
+                item.id === info.meetingId
+                  ? {
+                      ...item,
+                      shareToken: info.shareToken,
+                      publicJoinEnabled: info.publicJoinEnabled,
+                    }
+                  : item
+              )
+            );
+            setSharingMeeting((cur) =>
+              cur && cur.id === info.meetingId
+                ? {
+                    ...cur,
+                    shareToken: info.shareToken,
+                    publicJoinEnabled: info.publicJoinEnabled,
+                  }
+                : cur
+            );
+          }}
+          onClose={() => setSharingMeeting(null)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

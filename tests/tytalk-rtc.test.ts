@@ -729,4 +729,174 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       else process.env.NEBULALOOM_PUBLIC_SIGNUP = prevPublicSignup;
     }
   });
+
+  it('Supports public web share link (/api/meet/public/:token) for unauthenticated Chrome guests, toggle disable, and token reset', async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      if (url.endsWith('/api/v1/sdk/rooms')) {
+        return new Response(
+          JSON.stringify({
+            room: {
+              id: 'rm_share_1',
+              app_id: 'app_share',
+              room_name: String(body?.room_name ?? 'room'),
+              profile: 'av_meeting',
+              slot_count: 8,
+              status: 'open',
+              room_epoch: 1,
+            },
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.includes('/api/v1/sdk/rooms/rm_share_1/token')) {
+        return new Response(
+          JSON.stringify({
+            room_token: `tok_${String(body?.uid)}_${String(body?.role)}`,
+            uid: String(body?.uid),
+            role: String(body?.role),
+            room: { id: 'rm_share_1', room_name: 'Public Demo', slot_count: 8 },
+            ice_servers: [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/v1/sdk/rooms/rm_share_1/close')) {
+        return new Response(JSON.stringify({ room: { id: 'rm_share_1', status: 'closed' } }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const bundle = await createNebulaLoomServer();
+    servers.push(bundle);
+    const owner = (await bundle.kernel.resolvePrincipal())!;
+
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'save_config',
+      { baseUrl: 'https://api.tytalk.cc', appId: 'app_share', appSecret: 'sec_share' },
+      owner
+    );
+
+    const started = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string; shareToken: string; publicJoinEnabled: boolean };
+      session: { shareToken?: string; publicJoinEnabled?: boolean };
+    }>('official.rtc-tytalk', 'start_meeting', { roomName: '客户产品演示会', channelId: null }, owner);
+
+    const token1 = started.meeting.shareToken;
+    expect(token1).toMatch(/^[a-zA-Z0-9_-]{8,32}$/);
+    expect(started.meeting.publicJoinEnabled).toBe(true);
+    expect(started.session.shareToken).toBe(token1);
+
+    // 1. Unauthenticated Chrome guest inspects meeting metadata
+    const infoRes = await bundle.app.request(`/api/meet/public/${token1}`);
+    expect(infoRes.status).toBe(200);
+    const infoJson = (await infoRes.json()) as {
+      meeting: { roomName: string; status: string; activeCount: number; publicJoinEnabled: boolean };
+    };
+    expect(infoJson.meeting.roomName).toBe('客户产品演示会');
+    expect(infoJson.meeting.status).toBe('active');
+    expect(infoJson.meeting.activeCount).toBe(1);
+    expect(infoJson.meeting.publicJoinEnabled).toBe(true);
+
+    // 2. Unauthenticated guest joins directly via Chrome
+    const joinRes = await bundle.app.request(`/api/meet/public/${token1}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: '外部访客张三', initialMic: 'on' }),
+    });
+    expect(joinRes.status).toBe(200);
+    const joinJson = (await joinRes.json()) as {
+      guestId: string;
+      displayName: string;
+      session: { uid: string; role: string; roomToken: string; initialMic: string };
+    };
+    expect(joinJson.guestId).toMatch(/^gst_/);
+    expect(joinJson.displayName).toBe('外部访客张三');
+    expect(joinJson.session.role).toBe('speaker');
+    expect(joinJson.session.roomToken).toContain('_speaker');
+    expect(joinJson.session.initialMic).toBe('on');
+
+    // 3. Guest media state & heartbeat appear in room roster
+    const mediaRes = await bundle.app.request(`/api/meet/public/${token1}/media-state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        guestId: joinJson.guestId,
+        uid: joinJson.session.uid,
+        displayName: '外部访客张三',
+        speaking: false,
+        micMuted: true,
+        network: { level: 'excellent', rttMs: 28, lossPct: 0 },
+      }),
+    });
+    expect(mediaRes.status).toBe(200);
+
+    const hbRes = await bundle.app.request(`/api/meet/public/${token1}/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestId: joinJson.guestId, uid: joinJson.session.uid }),
+    });
+    const hbJson = (await hbRes.json()) as {
+      ended: boolean;
+      activeCount: number;
+      mediaStates: Array<{ userId: string; displayName: string; micMuted: boolean; network?: { level: string } }>;
+    };
+    expect(hbJson.ended).toBe(false);
+    expect(hbJson.activeCount).toBe(2);
+    const guestEntry = hbJson.mediaStates.find((m) => m.userId === joinJson.guestId);
+    expect(guestEntry?.displayName).toBe('外部访客张三');
+    expect(guestEntry?.micMuted).toBe(true);
+    expect(guestEntry?.network?.level).toBe('excellent');
+
+    // 4. Host disables public link -> new guest join gets 403
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'update_share_settings',
+      { meetingId: started.meeting.id, publicJoinEnabled: false },
+      owner
+    );
+    const blockedJoin = await bundle.app.request(`/api/meet/public/${token1}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'Blocked' }),
+    });
+    expect(blockedJoin.status).toBe(403);
+
+    // 5. Host re-enables and rotates share token -> old token 404, new token 200
+    const rotated = await bundle.kernel.invokeAction<{ shareToken: string; publicJoinEnabled: boolean }>(
+      'official.rtc-tytalk',
+      'update_share_settings',
+      { meetingId: started.meeting.id, publicJoinEnabled: true, resetToken: true },
+      owner
+    );
+    expect(rotated.shareToken).not.toBe(token1);
+    expect((await bundle.app.request(`/api/meet/public/${token1}`)).status).toBe(404);
+    expect((await bundle.app.request(`/api/meet/public/${rotated.shareToken}`)).status).toBe(200);
+
+    // 6. Guest leaves cleanly & host ends meeting -> heartbeat reports ended
+    const leaveRes = await bundle.app.request(`/api/meet/public/${rotated.shareToken}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestId: joinJson.guestId }),
+    });
+    expect(leaveRes.status).toBe(200);
+
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: started.meeting.id, roomId: started.meeting.roomId },
+      owner
+    );
+    const endedHb = (await (
+      await bundle.app.request(`/api/meet/public/${rotated.shareToken}/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestId: joinJson.guestId }),
+      })
+    ).json()) as { ended: boolean };
+    expect(endedHb.ended).toBe(true);
+  });
 });

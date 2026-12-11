@@ -1,4 +1,4 @@
-import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import {
   buildResourceUri,
   type InteractiveCard,
@@ -141,7 +141,13 @@ interface TytalkMeetingRow extends Record<string, unknown> {
   card_id: string | null;
   call_type?: 'audio' | 'video' | null;
   mode?: 'call' | 'meeting' | null;
+  share_token?: string | null;
+  public_join_enabled?: boolean | null;
   created_at: Date | string;
+}
+
+function generateMeetingShareToken(): string {
+  return randomBytes(9).toString('base64url');
 }
 
 interface CallInviteRow extends Record<string, unknown> {
@@ -206,6 +212,10 @@ export interface TytalkJoinSession {
   initialParticipants?: ParticipantMediaState[];
   /** Business-layer office meeting policy (Free 45m group countdown / Pro unlimited + monthly quota) */
   meetingPolicy?: NebulaMeetingPolicy;
+  /** Short URL-safe token for public web link / QR code sharing (/meet/:shareToken) */
+  shareToken?: string | null;
+  /** Whether unauthenticated browser guests may join via the public share link */
+  publicJoinEnabled?: boolean;
 }
 
 export interface ParticipantNetworkQuality {
@@ -539,6 +549,10 @@ export const rtcTytalkPlugin = definePlugin({
 
       ALTER TABLE meetings ADD COLUMN IF NOT EXISTS call_type TEXT NOT NULL DEFAULT 'video';
       ALTER TABLE meetings ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'meeting';
+      ALTER TABLE meetings ADD COLUMN IF NOT EXISTS share_token TEXT;
+      ALTER TABLE meetings ADD COLUMN IF NOT EXISTS public_join_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_meetings_share_token
+        ON meetings(share_token) WHERE share_token IS NOT NULL;
 
       CREATE TABLE IF NOT EXISTS call_invites (
         id TEXT PRIMARY KEY,
@@ -1507,24 +1521,52 @@ export const rtcTytalkPlugin = definePlugin({
       }
     };
 
-    const serializeMeeting = async (r: TytalkMeetingRow, viewerId?: string) => ({
-      id: r.id,
-      channelId: r.channel_id,
-      roomId: r.tytalk_room_id,
-      roomName: r.room_name,
-      profile: r.profile,
-      slotCount: Number(r.slot_count),
-      baseUrl: r.base_url,
-      hostId: r.host_id,
-      hostName: r.host_name,
-      status: r.status,
-      cardId: r.card_id,
-      callType: (r.call_type === 'audio' ? 'audio' : 'video') as 'audio' | 'video',
-      mode: (r.mode === 'call' ? 'call' : 'meeting') as 'call' | 'meeting',
-      activeCount: r.status === 'active' ? await getActiveCount(r.id) : 0,
-      canEnd: viewerId ? r.host_id === viewerId : false,
-      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
-    });
+    const ensureMeetingShareToken = async (row: TytalkMeetingRow): Promise<string> => {
+      if (row.share_token && row.share_token.trim()) {
+        return row.share_token.trim();
+      }
+      const next = generateMeetingShareToken();
+      await ctx.db.query(
+        `UPDATE meetings SET share_token = $2 WHERE id = $1 AND (share_token IS NULL OR share_token = '')`,
+        [row.id, next]
+      );
+      const reread = await ctx.db.query<Pick<TytalkMeetingRow, 'share_token'>>(
+        'SELECT share_token FROM meetings WHERE id = $1 LIMIT 1',
+        [row.id]
+      );
+      const token = reread[0]?.share_token?.trim() || next;
+      row.share_token = token;
+      return token;
+    };
+
+    const serializeMeeting = async (r: TytalkMeetingRow, viewerId?: string) => {
+      const shareToken =
+        r.share_token && r.share_token.trim()
+          ? r.share_token.trim()
+          : r.status === 'active'
+            ? await ensureMeetingShareToken(r)
+            : null;
+      return {
+        id: r.id,
+        channelId: r.channel_id,
+        roomId: r.tytalk_room_id,
+        roomName: r.room_name,
+        profile: r.profile,
+        slotCount: Number(r.slot_count),
+        baseUrl: r.base_url,
+        hostId: r.host_id,
+        hostName: r.host_name,
+        status: r.status,
+        cardId: r.card_id,
+        callType: (r.call_type === 'audio' ? 'audio' : 'video') as 'audio' | 'video',
+        mode: (r.mode === 'call' ? 'call' : 'meeting') as 'call' | 'meeting',
+        activeCount: r.status === 'active' ? await getActiveCount(r.id) : 0,
+        canEnd: viewerId ? r.host_id === viewerId : false,
+        shareToken,
+        publicJoinEnabled: r.public_join_enabled !== false,
+        createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+      };
+    };
 
     type EndMeetingReason =
       | 'creator_ended'
@@ -2010,10 +2052,11 @@ export const rtcTytalkPlugin = definePlugin({
 
       const id = `tymtg_${randomUUID().slice(0, 8)}`;
       const cardId = channelId ? `card_${id}` : null;
+      const shareToken = generateMeetingShareToken();
       const rows = await ctx.db.query<TytalkMeetingRow>(
         `INSERT INTO meetings
-         (id, workspace_id, channel_id, tytalk_room_id, room_name, profile, slot_count, base_url, host_id, host_name, status, card_id, call_type, mode)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13)
+         (id, workspace_id, channel_id, tytalk_room_id, room_name, profile, slot_count, base_url, host_id, host_name, status, card_id, call_type, mode, share_token, public_join_enabled)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13,$14,TRUE)
          RETURNING *`,
         [
           id,
@@ -2029,6 +2072,7 @@ export const rtcTytalkPlugin = definePlugin({
           cardId,
           callType,
           mode,
+          shareToken,
         ]
       );
       const saved = rows[0]!;
@@ -2099,6 +2143,8 @@ export const rtcTytalkPlugin = definePlugin({
         initialCamera,
         initialParticipants,
         meetingPolicy: initialMeetingPolicy,
+        shareToken,
+        publicJoinEnabled: true,
       };
       const serialized = await serializeMeeting(saved, principal.id);
       ctx.events.publish('rtc.tytalk.started', serialized);
@@ -2211,9 +2257,11 @@ export const rtcTytalkPlugin = definePlugin({
       }
 
       let joinPolicy: NebulaMeetingPolicy | undefined;
+      let rowShareToken: string | null = null;
       if (row) {
         const activeCount = await getActiveCount(row.id);
         joinPolicy = (await evaluateMeetingDurationPolicy(row, activeCount)).policy;
+        rowShareToken = await ensureMeetingShareToken(row);
       }
       const session: TytalkJoinSession = {
         provider: 'tytalk',
@@ -2233,6 +2281,8 @@ export const rtcTytalkPlugin = definePlugin({
         initialMic,
         initialCamera,
         initialParticipants,
+        shareToken: rowShareToken,
+        publicJoinEnabled: row ? row.public_join_enabled !== false : true,
         ...(joinPolicy ? { meetingPolicy: joinPolicy } : {}),
       };
       return { session, meeting: row };
@@ -2273,6 +2323,74 @@ export const rtcTytalkPlugin = definePlugin({
         : [];
 
       return { ...started, invites };
+    });
+
+    ctx.actions.register('get_share_info', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) throw new Error('缺少 meetingId');
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1',
+        [meetingId, principal.workspaceId]
+      );
+      const row = rows[0];
+      if (!row) throw new Error('未找到该会议');
+      const shareToken = await ensureMeetingShareToken(row);
+      return {
+        meetingId: row.id,
+        roomId: row.tytalk_room_id,
+        roomName: row.room_name,
+        hostName: row.host_name,
+        status: row.status,
+        shareToken,
+        publicJoinEnabled: row.public_join_enabled !== false,
+        canManageShare:
+          row.host_id === principal.id ||
+          principal.roles.includes('owner') ||
+          principal.roles.includes('admin'),
+      };
+    });
+
+    ctx.actions.register('update_share_settings', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) throw new Error('缺少 meetingId');
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1',
+        [meetingId, principal.workspaceId]
+      );
+      const row = rows[0];
+      if (!row) throw new Error('未找到该会议');
+      const isManager =
+        row.host_id === principal.id ||
+        principal.roles.includes('owner') ||
+        principal.roles.includes('admin');
+      if (!isManager) {
+        const err = new Error('仅会议主持人或管理员可以修改外部访客分享设置');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const nextEnabled =
+        payload.publicJoinEnabled !== undefined
+          ? Boolean(payload.publicJoinEnabled)
+          : row.public_join_enabled !== false;
+      const nextToken = payload.resetToken
+        ? generateMeetingShareToken()
+        : await ensureMeetingShareToken(row);
+      await ctx.db.query(
+        'UPDATE meetings SET public_join_enabled = $2, share_token = $3 WHERE id = $1',
+        [row.id, nextEnabled, nextToken]
+      );
+      return {
+        meetingId: row.id,
+        roomId: row.tytalk_room_id,
+        roomName: row.room_name,
+        hostName: row.host_name,
+        status: row.status,
+        shareToken: nextToken,
+        publicJoinEnabled: nextEnabled,
+        canManageShare: true,
+      };
     });
 
     ctx.actions.register('invite_to_call', async (payload, { principal }) => {
@@ -3140,6 +3258,36 @@ export const rtcTytalkPlugin = definePlugin({
       return { stopped: true, stage: null };
     });
 
+    const httpError = (statusCode: number, message: string): Error & { statusCode: number } => {
+      const err = new Error(message) as Error & { statusCode: number };
+      err.statusCode = statusCode;
+      return err;
+    };
+
+    const loadPublicMeetingByToken = async (rawToken: string): Promise<TytalkMeetingRow | null> => {
+      const token = String(rawToken ?? '').trim();
+      if (!/^[a-zA-Z0-9_-]{6,64}$/.test(token)) return null;
+      const rows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE share_token = $1 LIMIT 1',
+        [token]
+      );
+      return rows[0] ?? null;
+    };
+
+    const sanitizeGuestDisplayName = (raw: unknown): string => {
+      const cleaned = String(raw ?? '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 32);
+      return cleaned || '访客';
+    };
+
+    const normalizeGuestId = (raw: unknown): string => {
+      const s = String(raw ?? '').trim();
+      if (/^gst_[a-zA-Z0-9_-]{6,32}$/.test(s)) return s;
+      return `gst_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    };
+
     // Register standard cap:rtc/v1 capability (supports multi-provider coexistence with WebRTC P2P / custom RTC engines)
     const rtcCapability: RtcCapabilityV1 & {
       provider: string;
@@ -3149,12 +3297,317 @@ export const rtcTytalkPlugin = definePlugin({
         hostName: string;
         workspaceId?: string;
       }) => Promise<unknown>;
+      getPublicMeetingInfo: (shareToken: string) => Promise<Record<string, unknown> | null>;
+      joinPublicMeeting: (
+        shareToken: string,
+        input: {
+          displayName?: string;
+          guestId?: string;
+          initialMic?: 'on' | 'off';
+          initialCamera?: 'on' | 'off';
+        }
+      ) => Promise<{ guestId: string; displayName: string; session: TytalkJoinSession }>;
+      heartbeatPublicMeeting: (
+        shareToken: string,
+        input: { guestId: string; uid?: string; displayName?: string }
+      ) => Promise<Record<string, unknown>>;
+      updatePublicMediaState: (
+        shareToken: string,
+        input: {
+          guestId: string;
+          uid: string;
+          displayName?: string;
+          speaking?: boolean;
+          micMuted?: boolean;
+          network?: {
+            level?: string;
+            rttMs?: number | null;
+            lossPct?: number;
+            upKbps?: number;
+            downKbps?: number;
+          };
+        }
+      ) => Promise<Record<string, unknown>>;
+      leavePublicMeeting: (
+        shareToken: string,
+        input: { guestId: string }
+      ) => Promise<Record<string, unknown>>;
     } = {
       provider: 'tytalk',
       providerId: 'official.rtc-tytalk',
       providerName: 'TyTalk Cloud RTC',
       supportsP2P: false,
       supportsScreenShare: true,
+      getPublicMeetingInfo: async (shareToken) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) return null;
+        const activeCount = row.status === 'active' ? await getActiveCount(row.id) : 0;
+        return {
+          meetingId: row.id,
+          roomId: row.tytalk_room_id,
+          roomName: row.room_name,
+          hostName: row.host_name,
+          status: row.status,
+          callType: row.call_type === 'audio' ? 'audio' : 'video',
+          mode: row.mode === 'call' ? 'call' : 'meeting',
+          activeCount,
+          publicJoinEnabled: row.public_join_enabled !== false,
+          shareToken: row.share_token || shareToken,
+          endReason: row.status === 'ended' ? endedReasons.get(row.id) ?? 'ended' : undefined,
+          createdAt: typeof row.created_at === 'string' ? row.created_at : row.created_at.toISOString(),
+        };
+      },
+      joinPublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) throw httpError(404, '会议分享链接无效或已重置');
+        if (row.public_join_enabled === false) {
+          throw httpError(403, '主持人已关闭外部浏览器链接入会');
+        }
+        if (row.status === 'ended') {
+          throw httpError(410, '该会议已结束');
+        }
+        const cfg = await getConfigValues(row.workspace_id, undefined, { skipAutoProvision: true });
+        const displayName = sanitizeGuestDisplayName(input.displayName);
+        const guestId = normalizeGuestId(input.guestId);
+        const uid = buildTytalkUid('guest', guestId);
+        const baseUrl = row.base_url || cfg.baseUrl;
+        const minted = await tytalkApiFetch<TytalkTokenResponse>(
+          baseUrl,
+          `/api/v1/sdk/rooms/${encodeURIComponent(row.tytalk_room_id)}/token`,
+          cfg.appId,
+          cfg.appSecret,
+          {
+            uid,
+            role: 'speaker',
+            ttl_sec: 14400,
+          }
+        );
+
+        const initialMic: 'on' | 'off' = input.initialMic === 'on' ? 'on' : 'off';
+        const initialCamera: 'on' | 'off' = input.initialCamera === 'on' ? 'on' : 'off';
+        const activeCount = await markParticipantActive(row.id, guestId);
+        const nowMs = Date.now();
+        const joinerState = upsertParticipantMediaState(row.id, {
+          uid: minted.uid,
+          userId: guestId,
+          displayName,
+          role: 'speaker',
+          speaking: initialMic === 'on',
+          micMuted: initialMic !== 'on',
+          joinedAt: nowMs,
+          updatedAt: nowMs,
+        });
+        const initialParticipants = listMeetingMediaStates(row.id);
+        ctx.events.publish('rtc.tytalk.participants', {
+          meetingId: row.id,
+          activeCount,
+        });
+        ctx.events.publish('rtc.tytalk.media_state', {
+          meetingId: row.id,
+          state: joinerState,
+        });
+        ctx.events.publish('rtc.tytalk.roster', {
+          meetingId: row.id,
+          participants: initialParticipants,
+        });
+
+        const joinPolicy = (await evaluateMeetingDurationPolicy(row, activeCount)).policy;
+        const session: TytalkJoinSession = {
+          provider: 'tytalk',
+          meetingId: row.id,
+          baseUrl,
+          roomId: row.tytalk_room_id,
+          roomName: row.room_name,
+          roomToken: minted.room_token,
+          uid: minted.uid,
+          role: 'speaker',
+          slotCount: minted.room?.slot_count ?? row.slot_count ?? cfg.defaultSlotCount,
+          iceServers: minted.ice_servers ?? [],
+          channelId: null,
+          callType: row.call_type === 'audio' ? 'audio' : 'video',
+          mode: row.mode === 'call' ? 'call' : 'meeting',
+          joinSource: 'manual_join',
+          initialMic,
+          initialCamera,
+          initialParticipants,
+          meetingPolicy: joinPolicy,
+          shareToken: row.share_token || shareToken,
+          publicJoinEnabled: true,
+        };
+        return { guestId, displayName, session };
+      },
+      heartbeatPublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) {
+          return { activeCount: 0, ended: true, endReason: 'invalid_link', mediaStates: [] };
+        }
+        if (row.status === 'ended') {
+          await clearParticipants(row.id);
+          return {
+            activeCount: 0,
+            ended: true,
+            endReason: endedReasons.get(row.id) ?? 'ended',
+            mediaStates: [],
+          };
+        }
+        const guestId = normalizeGuestId(input.guestId);
+        const count = await markParticipantActive(row.id, guestId);
+        const existingMap = participantMediaStates.get(row.id);
+        let foundSelf = false;
+        if (existingMap) {
+          for (const st of existingMap.values()) {
+            if (st.userId === guestId) {
+              st.updatedAt = Date.now();
+              foundSelf = true;
+            }
+          }
+        }
+        if (!foundSelf && input.uid) {
+          const nowMs = Date.now();
+          upsertParticipantMediaState(row.id, {
+            uid: String(input.uid).trim(),
+            userId: guestId,
+            displayName: sanitizeGuestDisplayName(input.displayName),
+            role: 'speaker',
+            speaking: false,
+            micMuted: true,
+            joinedAt: nowMs,
+            updatedAt: nowMs,
+          });
+          ctx.events.publish('rtc.tytalk.roster', {
+            meetingId: row.id,
+            participants: listMeetingMediaStates(row.id),
+          });
+        }
+        const policyResult = await evaluateMeetingDurationPolicy(row, count);
+        if (policyResult.expired) {
+          const guestActor = {
+            id: guestId,
+            workspaceId: row.workspace_id,
+            type: 'user' as const,
+            username: guestId,
+            displayName: sanitizeGuestDisplayName(input.displayName),
+            roles: ['guest'],
+            permissions: [],
+          };
+          await finalizeMeeting(row, { actor: guestActor, reason: 'free_tier_duration_limit' });
+          return {
+            activeCount: 0,
+            ended: true,
+            endReason: 'free_tier_duration_limit',
+            mediaStates: [],
+            meetingPolicy: policyResult.policy,
+          };
+        }
+        return {
+          activeCount: count,
+          ended: false,
+          mediaStates: listMeetingMediaStates(row.id),
+          meetingPolicy: policyResult.policy,
+        };
+      },
+      updatePublicMediaState: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status === 'ended') return { ok: false };
+        const guestId = normalizeGuestId(input.guestId);
+        const uid = String(input.uid ?? '').trim();
+        if (!uid) return { ok: false };
+        const existingPrev = participantMediaStates.get(row.id)?.get(uid);
+        const displayName = input.displayName
+          ? sanitizeGuestDisplayName(input.displayName)
+          : existingPrev?.displayName || '访客';
+
+        let network = existingPrev?.network;
+        if (input.network && typeof input.network === 'object') {
+          const rawLevel = String(input.network.level ?? 'good');
+          const level: ParticipantNetworkQuality['level'] =
+            rawLevel === 'excellent' || rawLevel === 'good' || rawLevel === 'fair' || rawLevel === 'poor'
+              ? rawLevel
+              : 'good';
+          network = {
+            level,
+            rttMs:
+              typeof input.network.rttMs === 'number' && Number.isFinite(input.network.rttMs)
+                ? Math.max(0, Math.round(input.network.rttMs))
+                : null,
+            lossPct:
+              typeof input.network.lossPct === 'number' && Number.isFinite(input.network.lossPct)
+                ? Math.max(0, Math.min(100, Math.round(input.network.lossPct * 10) / 10))
+                : 0,
+            upKbps:
+              typeof input.network.upKbps === 'number' && Number.isFinite(input.network.upKbps)
+                ? Math.max(0, Math.round(input.network.upKbps))
+                : undefined,
+            downKbps:
+              typeof input.network.downKbps === 'number' && Number.isFinite(input.network.downKbps)
+                ? Math.max(0, Math.round(input.network.downKbps))
+                : undefined,
+            updatedAt: Date.now(),
+          };
+          ctx.events.publish('rtc.tytalk.network', {
+            meetingId: row.id,
+            uid,
+            userId: guestId,
+            displayName,
+            network,
+          });
+        }
+
+        const speaking =
+          input.speaking !== undefined ? Boolean(input.speaking) : existingPrev?.speaking ?? false;
+        const micMuted =
+          input.micMuted !== undefined
+            ? !speaking || Boolean(input.micMuted)
+            : input.speaking !== undefined
+              ? !speaking
+              : existingPrev?.micMuted ?? true;
+
+        const state = upsertParticipantMediaState(row.id, {
+          uid,
+          userId: guestId,
+          displayName,
+          role: 'speaker',
+          speaking,
+          micMuted,
+          network,
+          joinedAt: existingPrev?.joinedAt ?? Date.now(),
+          updatedAt: Date.now(),
+        });
+        const mediaStates = listMeetingMediaStates(row.id);
+        ctx.events.publish('rtc.tytalk.media_state', { meetingId: row.id, state });
+        ctx.events.publish('rtc.tytalk.roster', { meetingId: row.id, participants: mediaStates });
+        return { ok: true, state, mediaStates };
+      },
+      leavePublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status === 'ended') {
+          return { left: true, remainingCount: 0, autoEnded: false };
+        }
+        const guestId = normalizeGuestId(input.guestId);
+        const remaining = await removeParticipant(row.id, guestId);
+        if (remaining === 0) {
+          const guestActor = {
+            id: guestId,
+            workspaceId: row.workspace_id,
+            type: 'user' as const,
+            username: guestId,
+            displayName: '访客',
+            roles: ['guest'],
+            permissions: [],
+          };
+          await finalizeMeeting(row, { actor: guestActor, reason: 'all_left' });
+          return { left: true, remainingCount: 0, autoEnded: true };
+        }
+        ctx.events.publish('rtc.tytalk.participants', {
+          meetingId: row.id,
+          activeCount: remaining,
+        });
+        ctx.events.publish('rtc.tytalk.roster', {
+          meetingId: row.id,
+          participants: listMeetingMediaStates(row.id),
+        });
+        return { left: true, remainingCount: remaining, autoEnded: false };
+      },
       startMeeting: async (input) => {
         const fakePrincipal = {
           id: input.hostId,

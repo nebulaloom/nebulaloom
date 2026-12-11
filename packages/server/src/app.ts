@@ -781,6 +781,109 @@ export async function createNebulaLoomServer(
     }
   });
 
+  // ==================== Public Web Meeting Guest Join Endpoints (/meet/:token) ====================
+
+  const getPublicMeetingCapability = () =>
+    kernel.getCapabilityByProvider<{
+      getPublicMeetingInfo?: (token: string) => Promise<Record<string, unknown> | null>;
+      joinPublicMeeting?: (
+        token: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      heartbeatPublicMeeting?: (
+        token: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      updatePublicMediaState?: (
+        token: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      leavePublicMeeting?: (
+        token: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+    }>('cap:rtc/v1', 'official.rtc-tytalk');
+
+  app.get('/api/meet/public/:token', async (c) => {
+    try {
+      const cap = getPublicMeetingCapability();
+      if (!cap?.getPublicMeetingInfo) {
+        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      }
+      const meeting = await cap.getPublicMeetingInfo(c.req.param('token'));
+      if (!meeting) {
+        return c.json({ error: '会议分享链接无效或已重置' }, 404);
+      }
+      return c.json({ meeting });
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      if (typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
+        return c.json({ error: e.message }, e.statusCode as 400);
+      }
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/join', async (c) => {
+    try {
+      const cap = getPublicMeetingCapability();
+      if (!cap?.joinPublicMeeting) {
+        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.joinPublicMeeting(c.req.param('token'), body);
+      return c.json(result);
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      if (typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
+        return c.json({ error: e.message }, e.statusCode as 400);
+      }
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/heartbeat', async (c) => {
+    try {
+      const cap = getPublicMeetingCapability();
+      if (!cap?.heartbeatPublicMeeting) {
+        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.heartbeatPublicMeeting(c.req.param('token'), body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/media-state', async (c) => {
+    try {
+      const cap = getPublicMeetingCapability();
+      if (!cap?.updatePublicMediaState) {
+        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.updatePublicMediaState(c.req.param('token'), body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/leave', async (c) => {
+    try {
+      const cap = getPublicMeetingCapability();
+      if (!cap?.leavePublicMeeting) {
+        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.leavePublicMeeting(c.req.param('token'), body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   // ==================== Inbound Group Bot Webhook Gateway ====================
 
   app.post('/api/webhooks/in/:token', async (c) => {

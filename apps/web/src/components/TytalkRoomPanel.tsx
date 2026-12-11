@@ -21,6 +21,7 @@ import {
   Pin,
   PinOff,
   Presentation,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
@@ -69,6 +70,7 @@ import {
   type MeetingSharedFile,
   type MeetingStagePresentation,
 } from './MeetingFilesDrawer';
+import { MeetingShareModal } from './MeetingShareModal';
 import { MeetingStageDocViewer } from './MeetingStageDocViewer';
 import {
   classifyMediaError,
@@ -119,6 +121,8 @@ export interface TytalkJoinSession {
   initialCamera?: 'on' | 'off';
   initialParticipants?: RemoteMediaState[];
   meetingPolicy?: NebulaMeetingPolicyView;
+  shareToken?: string | null;
+  publicJoinEnabled?: boolean;
   /** In-memory only: pre-acquired media promises started synchronously inside the user's click gesture */
   preAcquiredMicPromise?: Promise<PreCapturedMediaResult>;
   preAcquiredCamPromise?: Promise<PreCapturedMediaResult>;
@@ -364,16 +368,19 @@ export function TytalkRoomPanel({
   session,
   lastRealtimeEvent,
   currentUserId,
+  guestAccess,
   onClose,
   onToast,
 }: {
   session: TytalkJoinSession;
   lastRealtimeEvent?: { topic: string; payload: unknown; seq: number } | null;
   currentUserId?: string;
+  guestAccess?: { shareToken: string; guestId: string; displayName: string };
   onClose: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l, localizeText } = useI18n();
+  const isGuest = Boolean(guestAccess);
   const macDesktop = isMacDesktop();
   const roomRef = useRef<TytalkRoom | null>(null);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
@@ -402,6 +409,13 @@ export function TytalkRoomPanel({
   const [invitingBusy, setInvitingBusy] = useState(false);
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [showLeaveMenu, setShowLeaveMenu] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [activeShareToken, setActiveShareToken] = useState<string | null>(
+    guestAccess?.shareToken ?? session.shareToken ?? null
+  );
+  const [activePublicJoinEnabled, setActivePublicJoinEnabled] = useState<boolean>(
+    session.publicJoinEnabled !== false
+  );
   const [copiedId, setCopiedId] = useState(false);
 
   // Media state
@@ -527,16 +541,32 @@ export function TytalkRoomPanel({
     const key = `${actualSpeaking ? 1 : 0}:${actualMuted ? 1 : 0}`;
     if (forceReport || lastReportedMicRef.current !== key) {
       lastReportedMicRef.current = key;
-      void invokePluginAction<{ mediaStates?: RemoteMediaState[] }>(
-        'official.rtc-tytalk',
-        'update_media_state',
-        {
-          meetingId: session.meetingId,
-          uid: session.uid,
-          speaking: actualSpeaking,
-          micMuted: actualMuted,
-        }
-      )
+      const reportPromise = guestAccess
+        ? fetch(
+            resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/media-state`),
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                guestId: guestAccess.guestId,
+                uid: session.uid,
+                displayName: guestAccess.displayName,
+                speaking: actualSpeaking,
+                micMuted: actualMuted,
+              }),
+            }
+          ).then(async (r) => ({ result: (await r.json().catch(() => ({}))) as { mediaStates?: RemoteMediaState[] } }))
+        : invokePluginAction<{ mediaStates?: RemoteMediaState[] }>(
+            'official.rtc-tytalk',
+            'update_media_state',
+            {
+              meetingId: session.meetingId,
+              uid: session.uid,
+              speaking: actualSpeaking,
+              micMuted: actualMuted,
+            }
+          );
+      void reportPromise
         .then((res) => {
           const list = res.result.mediaStates;
           if (Array.isArray(list)) {
@@ -591,6 +621,17 @@ export function TytalkRoomPanel({
     if (leftReportedRef.current) return;
     leftReportedRef.current = true;
     try {
+      if (guestAccess) {
+        await fetch(
+          resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/leave`),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guestId: guestAccess.guestId }),
+          }
+        );
+        return;
+      }
       const res = await invokePluginAction<{ autoEnded?: boolean }>(
         'official.rtc-tytalk',
         'leave_meeting',
@@ -690,9 +731,10 @@ export function TytalkRoomPanel({
   };
 
   useEffect(() => {
+    if (isGuest) return;
     void loadCallInvites();
     void loadMeetingFiles();
-  }, [session.meetingId]);
+  }, [session.meetingId, isGuest]);
 
   void lastRealtimeEvent;
   const handleRealtimeRef = useRef<(ev: { topic: string; payload: unknown }) => void>(() => {});
@@ -865,8 +907,9 @@ export function TytalkRoomPanel({
   };
 
   useEffect(() => {
+    if (isGuest) return;
     return subscribeRealtimeEvent((ev) => handleRealtimeRef.current(ev));
-  }, []);
+  }, [isGuest]);
 
   const handleDispatchCallInvites = async () => {
     if (selectedInviteIds.length === 0) return;
@@ -919,16 +962,38 @@ export function TytalkRoomPanel({
     // Keep server-side participant presence alive & detect remote end even if mobile WebSocket slept
     const beat = () => {
       if (remoteClosedRef.current) return;
-      void invokePluginAction<{
-        activeCount: number;
-        ended: boolean;
-        endReason?: string;
-        mediaStates?: RemoteMediaState[];
-        meetingPolicy?: NebulaMeetingPolicyView;
-      }>('official.rtc-tytalk', 'meeting_heartbeat', {
-        meetingId: session.meetingId,
-        uid: session.uid,
-      })
+      const hbPromise = guestAccess
+        ? fetch(
+            resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/heartbeat`),
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                guestId: guestAccess.guestId,
+                uid: session.uid,
+                displayName: guestAccess.displayName,
+              }),
+            }
+          ).then(async (r) => ({
+            result: (await r.json().catch(() => ({}))) as {
+              activeCount: number;
+              ended: boolean;
+              endReason?: string;
+              mediaStates?: RemoteMediaState[];
+              meetingPolicy?: NebulaMeetingPolicyView;
+            },
+          }))
+        : invokePluginAction<{
+            activeCount: number;
+            ended: boolean;
+            endReason?: string;
+            mediaStates?: RemoteMediaState[];
+            meetingPolicy?: NebulaMeetingPolicyView;
+          }>('official.rtc-tytalk', 'meeting_heartbeat', {
+            meetingId: session.meetingId,
+            uid: session.uid,
+          });
+      void hbPromise
         .then((res) => {
           if (res.result.meetingPolicy) {
             const mp = res.result.meetingPolicy;
@@ -977,13 +1042,25 @@ export function TytalkRoomPanel({
     const onUnload = () => {
       if (!leftReportedRef.current) {
         leftReportedRef.current = true;
-        void fetch(resolveApiUrl('/api/plugins/official.rtc-tytalk/actions/leave_meeting'), {
-          method: 'POST',
-          keepalive: true,
-          credentials: 'include',
-          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ meetingId: session.meetingId, roomId: session.roomId }),
-        }).catch(() => {});
+        if (guestAccess) {
+          void fetch(
+            resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/leave`),
+            {
+              method: 'POST',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ guestId: guestAccess.guestId }),
+            }
+          ).catch(() => {});
+        } else {
+          void fetch(resolveApiUrl('/api/plugins/official.rtc-tytalk/actions/leave_meeting'), {
+            method: 'POST',
+            keepalive: true,
+            credentials: 'include',
+            headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ meetingId: session.meetingId, roomId: session.roomId }),
+          }).catch(() => {});
+        }
       }
     };
     window.addEventListener('beforeunload', onUnload);
@@ -1507,6 +1584,28 @@ export function TytalkRoomPanel({
     const levelChanged = prev.level !== selfNetwork.level;
     if (!levelChanged && now - prev.at < 8000) return;
     lastNetReportRef.current = { level: selfNetwork.level, at: now };
+    if (guestAccess) {
+      void fetch(
+        resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/media-state`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            guestId: guestAccess.guestId,
+            uid: session.uid,
+            displayName: guestAccess.displayName,
+            network: {
+              level: selfNetwork.level,
+              rttMs: selfNetwork.rttMs ?? null,
+              lossPct: selfNetwork.lossPct ?? 0,
+              upKbps: selfNetwork.upKbps ?? 0,
+              downKbps: selfNetwork.downKbps ?? 0,
+            },
+          }),
+        }
+      ).catch(() => {});
+      return;
+    }
     void invokePluginAction('official.rtc-tytalk', 'update_network_quality', {
       meetingId: session.meetingId,
       uid: session.uid,
@@ -1529,7 +1628,7 @@ export function TytalkRoomPanel({
     const selfMicLive = speaking && !micMuted;
     map.set(session.uid, {
       uid: session.uid,
-      displayName: cleanDisplayName(session.uid),
+      displayName: guestAccess?.displayName || cleanDisplayName(session.uid),
       isSelf: true,
       isHost: session.role === 'moderator',
       audioActive: selfMicLive,
@@ -2141,6 +2240,18 @@ export function TytalkRoomPanel({
             {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
             {session.roomId}
           </button>
+
+          {(activeShareToken || !isGuest) && (
+            <button
+              type="button"
+              onClick={() => setShowShareModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] font-medium text-emerald-300 cursor-pointer shrink-0"
+              title={l('分享 Web 入会链接与二维码（Chrome 免登录入会）', 'Share Chrome Web link & QR code')}
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{l('分享 / 二维码', 'Share / QR')}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -2662,8 +2773,12 @@ export function TytalkRoomPanel({
         )}
       </div>
 
-      {/* Centered Bottom Meeting Control Dock (grid-cols-7 on mobile so all 7 controls fit 320px–430px phones without clipping; centered flex on sm+) */}
-      <footer className="min-h-[76px] sm:min-h-20 py-2 sm:py-2.5 safe-pb px-1.5 sm:px-6 border-t border-slate-800/80 bg-slate-950/90 backdrop-blur grid grid-cols-7 gap-0.5 sm:flex sm:items-center sm:justify-center sm:gap-5 shrink-0 relative overflow-visible z-20">
+      {/* Centered Bottom Meeting Control Dock */}
+      <footer
+        className={`min-h-[76px] sm:min-h-20 py-2 sm:py-2.5 safe-pb px-1.5 sm:px-6 border-t border-slate-800/80 bg-slate-950/90 backdrop-blur grid ${
+          isGuest ? 'grid-cols-5' : 'grid-cols-7'
+        } gap-0.5 sm:flex sm:items-center sm:justify-center sm:gap-5 shrink-0 relative overflow-visible z-20`}
+      >
         {/* 1. Unified Mic Toggle */}
         <button
           disabled={status !== 'connected' || busyAction !== null}
@@ -2733,63 +2848,67 @@ export function TytalkRoomPanel({
           </span>
         </button>
 
-        {/* 3.5 In-Meeting File Sharing & Document Presentation */}
-        <button
-          type="button"
-          onClick={() => {
-            setShowParticipants(false);
-            setFilesDrawerPresentDefault(false);
-            setShowFilesDrawer((v) => !v);
-          }}
-          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
-        >
-          <span
-            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
-              showFilesDrawer || activeStageDoc
-                ? 'bg-emerald-600 group-hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25'
-                : 'bg-slate-800 group-hover:bg-slate-700 text-indigo-300 border border-slate-700'
-            }`}
+        {/* 3.5 In-Meeting File Sharing & Document Presentation (workspace members only) */}
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowParticipants(false);
+              setFilesDrawerPresentDefault(false);
+              setShowFilesDrawer((v) => !v);
+            }}
+            className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
           >
-            {activeStageDoc ? <Presentation className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <FolderOpen className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
-            {meetingFiles.length > 0 && (
-              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-indigo-500 text-[10px] font-bold text-white">
-                {meetingFiles.length}
-              </span>
-            )}
-          </span>
-          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
-            <span className="sm:hidden">{activeStageDoc ? l('演示', 'Live') : l('文件', 'Files')}</span>
-            <span className="hidden sm:inline">{activeStageDoc ? l('文档演示', 'Doc Live') : l('文件共享', 'Files')}</span>
-          </span>
-        </button>
+            <span
+              className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
+                showFilesDrawer || activeStageDoc
+                  ? 'bg-emerald-600 group-hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25'
+                  : 'bg-slate-800 group-hover:bg-slate-700 text-indigo-300 border border-slate-700'
+              }`}
+            >
+              {activeStageDoc ? <Presentation className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <FolderOpen className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
+              {meetingFiles.length > 0 && (
+                <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-indigo-500 text-[10px] font-bold text-white">
+                  {meetingFiles.length}
+                </span>
+              )}
+            </span>
+            <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+              <span className="sm:hidden">{activeStageDoc ? l('演示', 'Live') : l('文件', 'Files')}</span>
+              <span className="hidden sm:inline">{activeStageDoc ? l('文档演示', 'Doc Live') : l('文件共享', 'Files')}</span>
+            </span>
+          </button>
+        )}
 
-        {/* 4. Invite / Ring More Members Mid-Call */}
-        <button
-          type="button"
-          onClick={() => {
-            setShowInviteModal((v) => !v);
-            void loadInviteCandidates();
-            void loadCallInvites();
-          }}
-          className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
-        >
-          <span
-            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
-              showInviteModal
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-800 group-hover:bg-slate-700 text-emerald-300 border border-slate-700'
-            }`}
+        {/* 4. Invite / Ring More Members Mid-Call (workspace members only) */}
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowInviteModal((v) => !v);
+              void loadInviteCandidates();
+              void loadCallInvites();
+            }}
+            className="min-w-0 flex flex-col items-center justify-center gap-1 group cursor-pointer"
           >
-            <PhoneForwarded className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
-            {callInvites.filter((i) => i.status === 'ringing').length > 0 && (
-              <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-400 animate-ping" />
-            )}
-          </span>
-          <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
-            <span className="sm:hidden">{l('呼叫', 'Call')}</span>
-            <span className="hidden sm:inline">{l('呼叫成员', 'Invite')}</span>
-          </span>
-        </button>
+            <span
+              className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl flex items-center justify-center transition ${
+                showInviteModal
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-800 group-hover:bg-slate-700 text-emerald-300 border border-slate-700'
+              }`}
+            >
+              <PhoneForwarded className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+              {callInvites.filter((i) => i.status === 'ringing').length > 0 && (
+                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-400 animate-ping" />
+              )}
+            </span>
+            <span className="text-[10px] sm:text-[11px] leading-tight text-slate-300 whitespace-nowrap max-w-full truncate">
+              <span className="sm:hidden">{l('呼叫', 'Call')}</span>
+              <span className="hidden sm:inline">{l('呼叫成员', 'Invite')}</span>
+            </span>
+          </button>
+        )}
 
         {/* 5. Participants Toggle */}
         <button
@@ -3028,6 +3147,23 @@ export function TytalkRoomPanel({
           setFilesDrawerPresentDefault(true);
           setShowFilesDrawer(true);
         }}
+      />
+
+      {/* Web Link & QR Code Share Modal */}
+      <MeetingShareModal
+        open={showShareModal}
+        meetingId={session.meetingId}
+        roomId={session.roomId}
+        roomName={session.roomName}
+        initialShareToken={activeShareToken}
+        initialPublicJoinEnabled={activePublicJoinEnabled}
+        isGuestViewer={isGuest}
+        onShareUpdated={(info) => {
+          setActiveShareToken(info.shareToken);
+          setActivePublicJoinEnabled(info.publicJoinEnabled);
+        }}
+        onClose={() => setShowShareModal(false)}
+        onToast={onToast}
       />
     </div>
   );

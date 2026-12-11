@@ -126,6 +126,7 @@ import { OaView } from './views/OaView';
 import { OpenClawView } from './views/OpenClawView';
 import { OrgView } from './views/OrgView';
 import { PluginsAndSecurityView } from './views/PluginsAndSecurityView';
+import { PublicMeetingJoinView } from './views/PublicMeetingJoinView';
 import { PublicSharedDocView } from './views/PublicSharedDocView';
 import { RtcP2pView } from './views/RtcP2pView';
 import { SettingsView } from './views/SettingsView';
@@ -193,6 +194,12 @@ function detectPublicShareToken(): string | null {
   return m?.[1] ? decodeURIComponent(m[1]) : null;
 }
 
+function detectPublicMeetingToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const m = /^\/meet\/([^/?#]+)/.exec(window.location.pathname);
+  return m?.[1] ? decodeURIComponent(m[1]) : null;
+}
+
 export function App() {
   useEffect(() => {
     const cleanupShell = initNativeDesktopShell();
@@ -223,6 +230,11 @@ export function App() {
         <DesktopUpdateBanner />
       </>
     );
+  }
+
+  const publicMeetingToken = detectPublicMeetingToken();
+  if (publicMeetingToken) {
+    return <PublicMeetingJoinView token={publicMeetingToken} />;
   }
 
   return (
