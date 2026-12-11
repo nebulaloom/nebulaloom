@@ -44,7 +44,27 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/@univerjs/')) {
+          if (
+            id.includes('vite/preload-helper') ||
+            id.includes('commonjsHelpers') ||
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (!id.includes('node_modules')) return;
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'ui-icons';
+          }
+          if (id.includes('/node_modules/qrcode/')) {
+            return 'qrcode-vendor';
+          }
+          if (
+            id.includes('/node_modules/@univerjs/') ||
+            id.includes('/node_modules/@wendellhu/') ||
+            id.includes('/node_modules/rxjs/')
+          ) {
             return 'univer-sheets';
           }
         },

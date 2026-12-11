@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData } from '../api';
+import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { useI18n } from '../i18n';
 
 interface TaskSubtask {
@@ -59,14 +60,17 @@ export function TasksView({
   realtimeTick,
   onNavigate,
   onToast,
+  autoOpenCreate = false,
 }: {
   bootstrap: BootstrapData;
   realtimeTick: number;
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
+  autoOpenCreate?: boolean;
 }) {
   const { l, localizeText } = useI18n();
   const meId = bootstrap.principal?.id ?? '';
+  const cachedTasks = readHotCache<TaskItem[]>('tasks:list', meId);
 
   const priorityLabel = (priority: string) => {
     if (priority === 'p0') return l('P0 紧急', 'P0 Urgent');
@@ -81,20 +85,20 @@ export function TasksView({
     { key: 'done', label: l('已完成', 'Done'), dot: 'bg-emerald-400' },
   ];
 
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>(() => cachedTasks ?? []);
   const [members, setMembers] = useState<Array<{ id: string; displayName: string }>>([]);
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [scope, setScope] = useState<'all' | 'mine'>('all');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedTasks);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedLinks, setSelectedLinks] = useState<LinkedEntity[]>([]);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
 
   // Create modal
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(autoOpenCreate);
   const [formTitle, setFormTitle] = useState('');
   const [formDesc, setFormDesc] = useState('');
   const [formPriority, setFormPriority] = useState<TaskItem['priority']>('p2');
@@ -102,11 +106,19 @@ export function TasksView({
   const [formDue, setFormDue] = useState('');
   const [formChannel, setFormChannel] = useState('');
 
-  const loadTasks = async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (autoOpenCreate) setCreateOpen(true);
+  }, [autoOpenCreate]);
+
+  const loadTasks = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await invokePluginAction<{ tasks: TaskItem[] }>('official.tasks', 'list_tasks', { search });
-      setTasks(res.result.tasks ?? []);
+      const list = res.result.tasks ?? [];
+      setTasks(list);
+      if (!search.trim()) {
+        writeHotCache('tasks:list', list, meId);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : l('加载任务失败', 'Failed to load tasks'), 'error');
     } finally {
@@ -115,7 +127,6 @@ export function TasksView({
   };
 
   useEffect(() => {
-    void loadTasks();
     void invokePluginAction<{ users: Array<{ id: string; displayName: string }> }>('official.auth-org', 'list_users', {})
       .then((r) => setMembers(r.result.users ?? []))
       .catch(() => {});
@@ -125,8 +136,8 @@ export function TasksView({
   }, [bootstrap.principal?.workspaceId]);
 
   useEffect(() => {
-    void loadTasks();
-  }, [realtimeTick]);
+    void loadTasks(tasks.length > 0);
+  }, [bootstrap.principal?.workspaceId, realtimeTick]);
 
   const selectedTask = useMemo(
     () => tasks.find((t) => t.id === selectedTaskId) ?? null,

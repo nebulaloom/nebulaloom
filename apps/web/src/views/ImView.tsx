@@ -371,6 +371,18 @@ export function ImView({
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
 
+  // Native Android back gesture: return from chat room to channel list instead of exiting app
+  useEffect(() => {
+    const onAndroidBack = (ev: Event) => {
+      if (isActive && mobileView === 'chat') {
+        ev.preventDefault();
+        setMobileView('list');
+      }
+    };
+    window.addEventListener('nebulaloom:android-back', onAndroidBack);
+    return () => window.removeEventListener('nebulaloom:android-back', onAndroidBack);
+  }, [isActive, mobileView]);
+
   // Composer state
   const [text, setText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);

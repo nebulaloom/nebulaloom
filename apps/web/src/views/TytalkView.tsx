@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction } from '../api';
+import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { MediaDiagnosticsPanel } from '../components/MediaDiagnosticsPanel';
 import { MeetingShareModal } from '../components/MeetingShareModal';
 import type { TytalkJoinSession } from '../components/TytalkRoomPanel';
@@ -93,23 +94,33 @@ export function TytalkView({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l, localizeText } = useI18n();
-  const [config, setConfig] = useState<TytalkConfigState>({
-    mode: 'auto_cloud',
-    baseUrl: 'https://api.tytalk.cc',
-    appId: '',
-    hasAppSecret: false,
-    defaultProfile: 'av_meeting',
-    defaultSlotCount: 8,
-    groupLimitEnabled: true,
-    groupLimitThreshold: 2,
-    groupLimitMinutes: 45,
-  });
+  const cachedTytalk = readHotCache<{
+    config: TytalkConfigState;
+    meetings: TytalkMeetingRecord[];
+    channels: Array<{ id: string; name: string }>;
+  }>('tytalk:view');
+  const [config, setConfig] = useState<TytalkConfigState>(
+    () =>
+      cachedTytalk?.config ?? {
+        mode: 'auto_cloud',
+        baseUrl: 'https://api.tytalk.cc',
+        appId: '',
+        hasAppSecret: false,
+        defaultProfile: 'av_meeting',
+        defaultSlotCount: 8,
+        groupLimitEnabled: true,
+        groupLimitThreshold: 2,
+        groupLimitMinutes: 45,
+      }
+  );
   const [appSecretInput, setAppSecretInput] = useState('');
   const [showConfigDrawer, setShowConfigDrawer] = useState(false);
   const [showMediaDiag, setShowMediaDiag] = useState(false);
   const [sharingMeeting, setSharingMeeting] = useState<TytalkMeetingRecord | null>(null);
-  const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>([]);
-  const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
+  const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>(() => cachedTytalk?.meetings ?? []);
+  const [channels, setChannels] = useState<Array<{ id: string; name: string }>>(
+    () => cachedTytalk?.channels ?? []
+  );
   const [selectedChannelId, setSelectedChannelId] = useState('');
   const [roomName, setRoomName] = useState('');
   const [joinRoomIdInput, setJoinRoomIdInput] = useState('');
@@ -133,9 +144,15 @@ export function TytalkView({
       ]);
       setConfig(cfgRes.result);
       setMeetings(mtgRes.result.meetings);
+      const nextChannels = chRes?.result.channels?.length ? chRes.result.channels : channels;
       if (chRes?.result.channels?.length) {
-        setChannels(chRes.result.channels);
+        setChannels(nextChannels);
       }
+      writeHotCache('tytalk:view', {
+        config: cfgRes.result,
+        meetings: mtgRes.result.meetings,
+        channels: nextChannels,
+      });
       // Auto-expand config ONLY if admin hasn't configured credentials yet
       if (canConfigure && (!cfgRes.result.appId || !cfgRes.result.hasAppSecret)) {
         setShowConfigDrawer(true);

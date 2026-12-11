@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -24,6 +24,7 @@ import {
   Phone,
   Pin,
   PinOff,
+  Plus,
   Puzzle,
   RefreshCw,
   Search,
@@ -106,33 +107,53 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
 import { NebulaLoomLogo } from './components/NebulaLoomLogo';
-import { P2pRoomPanel, type P2pJoinSession } from './components/P2pRoomPanel';
+import type { P2pJoinSession } from './components/P2pRoomPanel';
 import { ServerConnectionGate } from './components/ServerConnectionGate';
-import { TytalkRoomPanel, type TytalkJoinSession } from './components/TytalkRoomPanel';
-import { WorkspaceCopilotDrawer } from './components/WorkspaceCopilotDrawer';
+import type { TytalkJoinSession } from './components/TytalkRoomPanel';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
-import { AutomationView } from './views/AutomationView';
-import { BaseView } from './views/BaseView';
-import { CalendarView } from './views/CalendarView';
-import { CustomPluginView } from './views/CustomPluginView';
-import { DocsView } from './views/DocsView';
-import { HarnessAndStudioView } from './views/HarnessAndStudioView';
 import { HomeDashboardView } from './views/HomeDashboardView';
-import { ImView } from './views/ImView';
-import { IntegrationsView } from './views/IntegrationsView';
-import { MailView } from './views/MailView';
-import { MinutesView } from './views/MinutesView';
-import { OaView } from './views/OaView';
-import { OpenClawView } from './views/OpenClawView';
-import { OrgView } from './views/OrgView';
-import { PluginsAndSecurityView } from './views/PluginsAndSecurityView';
-import { PublicMeetingJoinView } from './views/PublicMeetingJoinView';
-import { PublicSharedDocView } from './views/PublicSharedDocView';
-import { RtcP2pView } from './views/RtcP2pView';
-import { SettingsView } from './views/SettingsView';
-import { TasksView } from './views/TasksView';
-import { TytalkView } from './views/TytalkView';
+
+// Route-level code-splitting: keep cold boot ultra-fast (<500KB) and never pull 11MB Univer Sheets on startup!
+const loadImView = () => import('./views/ImView').then((m) => ({ default: m.ImView }));
+const loadDocsView = () => import('./views/DocsView').then((m) => ({ default: m.DocsView }));
+const loadTasksView = () => import('./views/TasksView').then((m) => ({ default: m.TasksView }));
+const loadTytalkView = () => import('./views/TytalkView').then((m) => ({ default: m.TytalkView }));
+
+const ImView = lazy(loadImView);
+const DocsView = lazy(loadDocsView);
+const TasksView = lazy(loadTasksView);
+const TytalkView = lazy(loadTytalkView);
+const AutomationView = lazy(() => import('./views/AutomationView').then((m) => ({ default: m.AutomationView })));
+const BaseView = lazy(() => import('./views/BaseView').then((m) => ({ default: m.BaseView })));
+const CalendarView = lazy(() => import('./views/CalendarView').then((m) => ({ default: m.CalendarView })));
+const CustomPluginView = lazy(() => import('./views/CustomPluginView').then((m) => ({ default: m.CustomPluginView })));
+const HarnessAndStudioView = lazy(() => import('./views/HarnessAndStudioView').then((m) => ({ default: m.HarnessAndStudioView })));
+const IntegrationsView = lazy(() => import('./views/IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
+const MailView = lazy(() => import('./views/MailView').then((m) => ({ default: m.MailView })));
+const MinutesView = lazy(() => import('./views/MinutesView').then((m) => ({ default: m.MinutesView })));
+const OaView = lazy(() => import('./views/OaView').then((m) => ({ default: m.OaView })));
+const OpenClawView = lazy(() => import('./views/OpenClawView').then((m) => ({ default: m.OpenClawView })));
+const OrgView = lazy(() => import('./views/OrgView').then((m) => ({ default: m.OrgView })));
+const PluginsAndSecurityView = lazy(() => import('./views/PluginsAndSecurityView').then((m) => ({ default: m.PluginsAndSecurityView })));
+const PublicMeetingJoinView = lazy(() => import('./views/PublicMeetingJoinView').then((m) => ({ default: m.PublicMeetingJoinView })));
+const PublicSharedDocView = lazy(() => import('./views/PublicSharedDocView').then((m) => ({ default: m.PublicSharedDocView })));
+const RtcP2pView = lazy(() => import('./views/RtcP2pView').then((m) => ({ default: m.RtcP2pView })));
+const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const TytalkRoomPanel = lazy(() => import('./components/TytalkRoomPanel').then((m) => ({ default: m.TytalkRoomPanel })));
+const P2pRoomPanel = lazy(() => import('./components/P2pRoomPanel').then((m) => ({ default: m.P2pRoomPanel })));
+const WorkspaceCopilotDrawer = lazy(() => import('./components/WorkspaceCopilotDrawer').then((m) => ({ default: m.WorkspaceCopilotDrawer })));
+
+function ViewLoadingFallback() {
+  return (
+    <div className="h-full w-full flex items-center justify-center p-8 text-slate-400 text-xs">
+      <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-800/80">
+        <RefreshCw className="w-3.5 h-3.5 text-indigo-400 animate-spin" />
+        <span>Loading...</span>
+      </div>
+    </div>
+  );
+}
 
 function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; className?: string }) {
   if (name === 'message-square') return <MessageSquare className={className} />;
@@ -227,7 +248,9 @@ export function App() {
   if (publicShareToken) {
     return (
       <>
-        <PublicSharedDocView token={publicShareToken} />
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <PublicSharedDocView token={publicShareToken} />
+        </Suspense>
         <DesktopUpdateBanner />
       </>
     );
@@ -235,7 +258,11 @@ export function App() {
 
   const publicMeetingToken = detectPublicMeetingToken();
   if (publicMeetingToken) {
-    return <PublicMeetingJoinView token={publicMeetingToken} />;
+    return (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <PublicMeetingJoinView token={publicMeetingToken} />
+      </Suspense>
+    );
   }
 
   return (
@@ -336,6 +363,14 @@ function AuthenticatedWorkspaceApp() {
     seq: number;
   } | null>(null);
   const realtimeSeqRef = useRef(0);
+  const realtimeTickTimerRef = useRef<number | null>(null);
+  const scheduleCoarseRealtimeTick = () => {
+    if (realtimeTickTimerRef.current !== null) return;
+    realtimeTickTimerRef.current = window.setTimeout(() => {
+      realtimeTickTimerRef.current = null;
+      setRealtimeTick((t) => t + 1);
+    }, 240);
+  };
   const mountedTabsRef = useRef(mountedTabs);
   mountedTabsRef.current = mountedTabs;
   const unreadRefreshTimerRef = useRef<number | null>(null);
@@ -354,6 +389,33 @@ function AuthenticatedWorkspaceApp() {
   const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() => getRealtimeStatus());
   const [showConnPill, setShowConnPill] = useState(false);
   const [connDiagOpen, setConnDiagOpen] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [startingQuickMeeting, setStartingQuickMeeting] = useState(false);
+  const lastAndroidBackPressRef = useRef(0);
+
+  const handleQuickStartTytalkMeeting = async () => {
+    if (startingQuickMeeting) return;
+    setQuickCreateOpen(false);
+    setStartingQuickMeeting(true);
+    try {
+      const res = await invokePluginAction<{ session: TytalkJoinSession }>(
+        'official.rtc-tytalk',
+        'start_meeting',
+        { channelId: null }
+      );
+      if (res.result?.session) {
+        setActiveTytalkSession(res.result.session);
+        showToast(
+          l('TyTalk 会议已创建，点击顶部「分享 / 二维码」即可邀请外部 Chrome 入会', 'TyTalk meeting started — tap Share / QR to invite guests')
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+      navigateTo('/tytalk');
+    } finally {
+      setStartingQuickMeeting(false);
+    }
+  };
 
   const handleConnPillClick = () => {
     setConnDiagOpen(true);
@@ -425,6 +487,8 @@ function AuthenticatedWorkspaceApp() {
         setMobileDrawerOpen(false);
         setAppsLauncherOpen(false);
         setProfileMenuOpen(false);
+        setQuickCreateOpen(false);
+        setConnDiagOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -669,7 +733,7 @@ function AuthenticatedWorkspaceApp() {
           ev.topic === 'mail.updated' ||
           ev.topic === 'openclaw.bot.status'
         ) {
-          setRealtimeTick((t) => t + 1);
+          scheduleCoarseRealtimeTick();
         }
       }
 
@@ -867,6 +931,105 @@ function AuthenticatedWorkspaceApp() {
     }, { userId: currentUserId });
     return disconnect;
   }, [bootstrap?.principal?.id, locale, serverGeneration]);
+
+  // Idle-prefetch the 4 core daily-driver route chunks right after first paint so tab switching feels 0ms-instant!
+  useEffect(() => {
+    if (!bootstrap?.principal) return;
+    const warm = () => {
+      void loadImView();
+      void loadTytalkView();
+      void loadTasksView();
+      void loadDocsView();
+    };
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof ric === 'function') {
+      const id = ric(warm, { timeout: 2000 });
+      return () => {
+        (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id);
+      };
+    }
+    const t = window.setTimeout(warm, 900);
+    return () => window.clearTimeout(t);
+  }, [bootstrap?.principal?.id]);
+
+  // Native Android hardware/gesture Back Button handler: closes overlays -> pops mobile chat -> returns Home -> double-back minimize
+  const androidBackHandlerRef = useRef<() => void>(() => {});
+  androidBackHandlerRef.current = () => {
+    if (quickCreateOpen) { setQuickCreateOpen(false); return; }
+    if (connDiagOpen) { setConnDiagOpen(false); return; }
+    if (searchOpen) { setSearchOpen(false); return; }
+    if (copilotOpen) { setCopilotOpen(false); return; }
+    if (notifOpen) { setNotifOpen(false); return; }
+    if (workspaceModalOpen) { setWorkspaceModalOpen(false); return; }
+    if (mobileDrawerOpen) { setMobileDrawerOpen(false); return; }
+    if (appsLauncherOpen) { setAppsLauncherOpen(false); return; }
+    if (profileMenuOpen) { setProfileMenuOpen(false); return; }
+
+    const backEv = new CustomEvent('nebulaloom:android-back', { cancelable: true });
+    window.dispatchEvent(backEv);
+    if (backEv.defaultPrevented) return;
+
+    const currentBase = routeRef.current.split('?')[0] ?? '/home';
+    if (currentBase !== '/home') {
+      setRoute('/home');
+      return;
+    }
+    const now = Date.now();
+    if (now - lastAndroidBackPressRef.current < 2000) {
+      const w = window as Window & {
+        Capacitor?: { Plugins?: { App?: { minimizeApp?: () => Promise<void>; exitApp?: () => void } } };
+      };
+      if (w.Capacitor?.Plugins?.App?.minimizeApp) {
+        void w.Capacitor.Plugins.App.minimizeApp().catch(() => {});
+      } else {
+        w.Capacitor?.Plugins?.App?.exitApp?.();
+      }
+      return;
+    }
+    lastAndroidBackPressRef.current = now;
+    showToast(l('再按一次返回桌面', 'Press back again to minimize'));
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let removeHandle: (() => void) | null = null;
+    try {
+      const w = window as Window & {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          Plugins?: {
+            App?: {
+              addListener?: (
+                eventName: 'backButton',
+                cb: () => void
+              ) => Promise<{ remove: () => void }> | { remove: () => void };
+            };
+          };
+        };
+      };
+      const appPlugin = w.Capacitor?.isNativePlatform?.() ? w.Capacitor.Plugins?.App : undefined;
+      if (appPlugin?.addListener) {
+        const res = appPlugin.addListener('backButton', () => androidBackHandlerRef.current());
+        if (res && typeof (res as { remove?: unknown }).remove === 'function') {
+          removeHandle = () => (res as { remove: () => void }).remove();
+        } else if (res && typeof (res as Promise<{ remove: () => void }>).then === 'function') {
+          void (res as Promise<{ remove: () => void }>)
+            .then((resolved) => {
+              if (disposed) resolved?.remove?.();
+              else removeHandle = () => resolved?.remove?.();
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // ignore non-Capacitor platforms
+    }
+    return () => {
+      disposed = true;
+      removeHandle?.();
+    };
+  }, []);
 
   useEffect(() => {
     void syncDesktopWindowTheme(effectiveTheme);
@@ -1117,6 +1280,14 @@ function AuthenticatedWorkspaceApp() {
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setQuickCreateOpen((v) => !v)}
+              title={l('快速创建（会议 / 待办 / 文档）', 'Quick Create')}
+              className="p-1.5 rounded-lg bg-indigo-600/20 border border-indigo-500/35 text-indigo-300 cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -2113,6 +2284,19 @@ function AuthenticatedWorkspaceApp() {
             </kbd>
           </button>
 
+          {/* Global Quick Create (+) Trigger */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setQuickCreateOpen((v) => !v)}
+              title={l('快速发起会议、新建待办或文档', 'Quick Create: Meeting, Task, Doc')}
+              className="keep-white inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition cursor-pointer shadow-xs whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">{l('新建', 'New')}</span>
+            </button>
+          </div>
+
           {/* Global AI Knowledge Copilot Trigger (⌘J) */}
           <button
             type="button"
@@ -2314,36 +2498,42 @@ function AuthenticatedWorkspaceApp() {
 
         {/* Active Call / Meeting Stage (Global overlay or floating capsule) */}
         {activeTytalkSession && (
-          <TytalkRoomPanel
-            session={activeTytalkSession}
-            lastRealtimeEvent={lastRealtimeEvent}
-            currentUserId={bootstrap.principal?.id}
-            onClose={() => {
-              setActiveTytalkSession(null);
-              setRealtimeTick((t) => t + 1);
-            }}
-            onToast={showToast}
-          />
+          <Suspense fallback={null}>
+            <TytalkRoomPanel
+              session={activeTytalkSession}
+              lastRealtimeEvent={lastRealtimeEvent}
+              currentUserId={bootstrap.principal?.id}
+              onClose={() => {
+                setActiveTytalkSession(null);
+                setRealtimeTick((t) => t + 1);
+              }}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
         {activeP2pSession && (
-          <P2pRoomPanel
-            session={activeP2pSession}
-            onClose={() => {
-              setActiveP2pSession(null);
-              setRealtimeTick((t) => t + 1);
-            }}
-            onToast={showToast}
-          />
+          <Suspense fallback={null}>
+            <P2pRoomPanel
+              session={activeP2pSession}
+              onClose={() => {
+                setActiveP2pSession(null);
+                setRealtimeTick((t) => t + 1);
+              }}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {/* Active View Canvas (Keep-Alive for Primary Views: /home, /im, /docs -> 0ms instant tab switches!) */}
         <div className="flex-1 min-h-0 overflow-hidden relative">
+          <Suspense fallback={<ViewLoadingFallback />}>
           {(mountedTabs['/home'] || routePath === '/home') && (
             <div className={routePath === '/home' ? 'h-full w-full flex flex-col min-h-0' : 'hidden'}>
               <HomeDashboardView
                 key={`home-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
                 bootstrap={bootstrap}
                 realtimeTick={realtimeTick}
+                isActive={routePath === '/home'}
                 imUnreadTotal={imUnreadTotal}
                 onNavigate={(r) => navigateTo(r)}
                 onOpenSearch={() => setSearchOpen(true)}
@@ -2472,6 +2662,7 @@ function AuthenticatedWorkspaceApp() {
               key={`tasks-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}
+              autoOpenCreate={routeParams.get('new') === '1'}
               onNavigate={(r) => navigateTo(r)}
               onToast={showToast}
             />
@@ -2529,6 +2720,7 @@ function AuthenticatedWorkspaceApp() {
               onToast={showToast}
             />
           )}
+          </Suspense>
         </div>
 
         {/* Global Incoming Call Ringing Overlay */}
@@ -2553,16 +2745,100 @@ function AuthenticatedWorkspaceApp() {
 
         <GlobalSearchModal
           open={searchOpen}
+          navItems={bootstrap.navItems}
           onClose={() => setSearchOpen(false)}
           onNavigate={(r) => navigateTo(r)}
+          onQuickStartMeeting={
+            bootstrap.plugins.some((p) => p.manifest.id === 'official.rtc-tytalk' && p.status === 'enabled')
+              ? () => void handleQuickStartTytalkMeeting()
+              : undefined
+          }
+          onOpenDiagnostics={() => setConnDiagOpen(true)}
+          onCycleTheme={cycleQuickTheme}
+          onToggleLocale={toggleLocale}
+          onOpenWorkspaces={
+            bootstrap.authMode === 'multi-user' ? () => setWorkspaceModalOpen(true) : undefined
+          }
         />
 
-        <WorkspaceCopilotDrawer
-          open={copilotOpen}
-          onClose={() => setCopilotOpen(false)}
-          onNavigate={(r) => navigateTo(r)}
-          onToast={showToast}
-        />
+        {quickCreateOpen && (
+          <div
+            className="fixed inset-0 z-[65] bg-black/35"
+            onClick={() => setQuickCreateOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="fixed top-14 right-3 sm:right-6 w-64 rounded-2xl border border-slate-700/90 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-2 space-y-1 text-slate-100"
+            >
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {l('快速发起', 'Quick Create')}
+              </div>
+              {bootstrap.plugins.some((p) => p.manifest.id === 'official.rtc-tytalk' && p.status === 'enabled') && (
+                <button
+                  type="button"
+                  disabled={startingQuickMeeting}
+                  onClick={() => void handleQuickStartTytalkMeeting()}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-emerald-500/15 text-left text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-50"
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  <span>{startingQuickMeeting ? l('正在建房...', 'Starting...') : l('发起即时 TyTalk 会议', 'Instant TyTalk Meeting')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setQuickCreateOpen(false); navigateTo('/im'); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
+              >
+                <MessageSquare className="w-4 h-4 text-indigo-400 shrink-0" />
+                <span>{l('发消息 / 建群聊', 'Team Chat')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setQuickCreateOpen(false); navigateTo('/tasks?new=1'); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
+              >
+                <CheckSquare className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{l('新建待办任务', 'New Task')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setQuickCreateOpen(false); navigateTo('/docs'); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>{l('打开知识库文档', 'Knowledge Docs')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setQuickCreateOpen(false); navigateTo('/calendar'); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
+              >
+                <Calendar className="w-4 h-4 text-violet-400 shrink-0" />
+                <span>{l('预约团队日程', 'Schedule Event')}</span>
+              </button>
+              <div className="border-t border-slate-800 my-1" />
+              <button
+                type="button"
+                onClick={() => { setQuickCreateOpen(false); setConnDiagOpen(true); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-300 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>{l('网络与实时连接诊断', 'Connection Diagnostics')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {copilotOpen && (
+          <Suspense fallback={null}>
+            <WorkspaceCopilotDrawer
+              open={copilotOpen}
+              onClose={() => setCopilotOpen(false)}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
 
         <WorkspaceSwitcherModal
           open={workspaceModalOpen}

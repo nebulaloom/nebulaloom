@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, PlusCircle, XCircle } from 'lucide-react';
 import { invokePluginAction } from '../api';
+import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { useI18n } from '../i18n';
 
 interface ApprovalItem {
@@ -24,7 +25,9 @@ export function OaView({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l, localizeText } = useI18n();
-  const [items, setItems] = useState<ApprovalItem[]>([]);
+  const [items, setItems] = useState<ApprovalItem[]>(
+    () => readHotCache<ApprovalItem[]>('oa:approvals') ?? []
+  );
   const [type, setType] = useState('expense');
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('2800');
@@ -37,6 +40,7 @@ export function OaView({
         'list_approvals'
       );
       setItems(res.result.approvals);
+      writeHotCache('oa:approvals', res.result.approvals);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }

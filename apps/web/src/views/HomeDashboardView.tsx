@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -28,6 +28,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData, type NavItem } from '../api';
+import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { useI18n } from '../i18n';
 import { useCategorizedNavigation } from '../lib/nav-preferences';
 
@@ -130,19 +131,31 @@ function appTileVisual(icon: string, route: string): {
   return { Icon: Puzzle, tint: 'bg-slate-500/15 text-slate-300', ring: 'hover:border-indigo-500/40' };
 }
 
+interface HomeDashboardSnapshot {
+  tasks: TaskLite[];
+  approvals: ApprovalLite[];
+  docs: DocLite[];
+  meetings: MeetingLite[];
+  channels: ChannelLite[];
+}
+
 export function HomeDashboardView({
   bootstrap,
   realtimeTick,
+  isActive = true,
   imUnreadTotal = 0,
   onNavigate,
 }: {
   bootstrap: BootstrapData;
   realtimeTick: number;
+  isActive?: boolean;
   imUnreadTotal?: number;
   onNavigate: (route: string) => void;
   onOpenSearch: () => void;
 }) {
   const { locale, l, localizeNavLabel, localizeText } = useI18n();
+  const currentUserId = bootstrap.principal?.id;
+  const cachedSnap = readHotCache<HomeDashboardSnapshot>('home:dashboard', currentUserId);
   const {
     activeRtcRoute,
     pinnedItems,
@@ -154,15 +167,17 @@ export function HomeDashboardView({
     resetPins,
   } = useCategorizedNavigation(bootstrap);
 
-  const [tasks, setTasks] = useState<TaskLite[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalLite[]>([]);
-  const [docs, setDocs] = useState<DocLite[]>([]);
-  const [meetings, setMeetings] = useState<MeetingLite[]>([]);
-  const [channels, setChannels] = useState<ChannelLite[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [tasks, setTasks] = useState<TaskLite[]>(() => cachedSnap?.tasks ?? []);
+  const [approvals, setApprovals] = useState<ApprovalLite[]>(() => cachedSnap?.approvals ?? []);
+  const [docs, setDocs] = useState<DocLite[]>(() => cachedSnap?.docs ?? []);
+  const [meetings, setMeetings] = useState<MeetingLite[]>(() => cachedSnap?.meetings ?? []);
+  const [channels, setChannels] = useState<ChannelLite[]>(() => cachedSnap?.channels ?? []);
+  const [loading, setLoading] = useState(!cachedSnap);
   const [inboxTab, setInboxTab] = useState<'unread' | 'tasks' | 'approvals'>('unread');
   const [showAllApps, setShowAllApps] = useState(false);
   const [editingPins, setEditingPins] = useState(false);
+  const dirtyWhileHiddenRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
 
   const isEnabled = (pluginId: string) =>
     bootstrap.plugins.some((p) => p.manifest.id === pluginId && p.status === 'enabled');
@@ -191,23 +206,50 @@ export function HomeDashboardView({
           : null,
       ]);
 
-      if (imRes?.result?.channels) setChannels(imRes.result.channels);
-      if (tasksRes?.result?.tasks) setTasks(tasksRes.result.tasks);
-      if (oaRes?.result?.approvals) setApprovals(oaRes.result.approvals);
-      if (docsRes?.result?.docs) setDocs(docsRes.result.docs);
+      const nextChannels = imRes?.result?.channels ?? channels;
+      const nextTasks = tasksRes?.result?.tasks ?? tasks;
+      const nextApprovals = oaRes?.result?.approvals ?? approvals;
+      const nextDocs = docsRes?.result?.docs ?? docs;
       const mergedMeetings: MeetingLite[] = [
         ...(p2pRes?.result?.meetings ?? []),
         ...(rtcRes?.result?.meetings ?? []),
       ];
+      if (imRes?.result?.channels) setChannels(nextChannels);
+      if (tasksRes?.result?.tasks) setTasks(nextTasks);
+      if (oaRes?.result?.approvals) setApprovals(nextApprovals);
+      if (docsRes?.result?.docs) setDocs(nextDocs);
       setMeetings(mergedMeetings);
+      writeHotCache<HomeDashboardSnapshot>(
+        'home:dashboard',
+        {
+          channels: nextChannels,
+          tasks: nextTasks,
+          approvals: nextApprovals,
+          docs: nextDocs,
+          meetings: mergedMeetings,
+        },
+        currentUserId
+      );
+      hasLoadedOnceRef.current = true;
+      dirtyWhileHiddenRef.current = false;
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!isActive) {
+      dirtyWhileHiddenRef.current = true;
+      return;
+    }
     void loadDashboard();
   }, [realtimeTick]);
+
+  useEffect(() => {
+    if (isActive && (!hasLoadedOnceRef.current || dirtyWhileHiddenRef.current)) {
+      void loadDashboard();
+    }
+  }, [isActive]);
 
   const hour = new Date().getHours();
   const greeting =
