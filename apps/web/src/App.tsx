@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   Globe,
   Home,
   LayoutGrid,
@@ -21,6 +22,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
+  Pin,
+  PinOff,
   Puzzle,
   RefreshCw,
   Search,
@@ -97,6 +100,7 @@ import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 import { ClientUpdateStrip } from './components/ClientUpdateStrip';
 import { useI18n } from './i18n';
 import { useTheme } from './theme';
+import { ADMIN_DEV_ROUTES, useCategorizedNavigation } from './lib/nav-preferences';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
@@ -153,8 +157,6 @@ function ThemeModeIcon({ theme }: { theme: string }) {
   if (theme === 'ocean') return <Waves className="w-3.5 h-3.5 text-sky-400" />;
   return <Moon className="w-3.5 h-3.5 text-indigo-400" />;
 }
-
-const PINNED_PRIMARY_ROUTES = new Set(['/im', '/docs', '/rtc-p2p', '/tytalk']);
 
 function detectInitialRoute(): string {
   if (typeof window === 'undefined') return '/home';
@@ -281,6 +283,8 @@ function AuthenticatedWorkspaceApp() {
   });
   // Sleek slim icon rail by default on desktop (more workspace for IM/Docs/Sheets); expandable with ⌘B
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [sidebarMoreOpen, setSidebarMoreOpen] = useState(false);
+  const [sidebarAdminOpen, setSidebarAdminOpen] = useState(false);
   const [appsLauncherOpen, setAppsLauncherOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -936,34 +940,60 @@ function AuthenticatedWorkspaceApp() {
     return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
   })();
 
-  const pinnedNavItems = bootstrap.navItems.filter((item) => PINNED_PRIMARY_ROUTES.has(item.route));
-  const secondaryAppItems = bootstrap.navItems.filter(
-    (item) => !PINNED_PRIMARY_ROUTES.has(item.route)
-  );
-  const isSecondaryRouteActive = secondaryAppItems.some((item) => item.route === routePath);
+  const {
+    pinnedItems: pinnedNavItems,
+    moreWorkspaceItems,
+    adminPluginItems,
+    isCustomized: navPinsCustomized,
+    isPinned: isNavPinned,
+    togglePin: toggleNavPin,
+    resetPins: resetNavPins,
+    activeRtcRoute,
+  } = useCategorizedNavigation(bootstrap);
+
+  const isMoreWorkspaceActive = moreWorkspaceItems.some((item) => item.route === routePath);
+  const isAdminRouteActive =
+    ADMIN_DEV_ROUTES.has(routePath ?? '') ||
+    adminPluginItems.some((item) => item.route === routePath);
+  const isOverflowRouteActive = isMoreWorkspaceActive || isAdminRouteActive;
 
   const shortRailLabel = (itemId: string, routeVal: string, fallback: string) => {
     if (routeVal === '/im') return l('消息', 'Chat');
-    if (routeVal === '/docs') return l('知识库', 'Docs');
-    if (routeVal === '/tytalk') return l('会议', 'Meet');
+    if (routeVal === '/docs') return l('文档', 'Docs');
+    if (routeVal === '/tasks') return l('待办', 'Tasks');
+    if (routeVal === '/calendar') return l('日历', 'Cal');
+    if (routeVal === '/tytalk' || routeVal === '/rtc-p2p') return l('会议', 'Meet');
+    if (routeVal === '/base') return l('表格', 'Base');
+    if (routeVal === '/minutes') return l('纪要', 'Notes');
+    if (routeVal === '/oa') return l('审批', 'OA');
+    if (routeVal === '/mail') return l('邮箱', 'Mail');
+    if (routeVal === '/automation') return l('自动', 'Flow');
     return localizeNavLabel(itemId, fallback).slice(0, 4);
+  };
+
+  const displaySidebarLabel = (item: { id: string; route: string; label: string }) => {
+    if (item.route === activeRtcRoute && isNavPinned(item.route)) {
+      return l('会议', 'Meetings');
+    }
+    return localizeNavLabel(item.id, item.label);
   };
 
   const hasImNav = bootstrap.navItems.some((n) => n.route === '/im');
   const hasDocsNav = bootstrap.navItems.some((n) => n.route === '/docs');
+  const hasTasksNav = bootstrap.navItems.some((n) => n.route === '/tasks');
   const mobileQuickTabs: Array<{
     route: string;
     label: string;
-    icon: 'home' | 'im' | 'docs' | 'ai' | 'plugins';
+    icon: 'home' | 'im' | 'docs' | 'tasks' | 'more';
     badge?: number;
   }> = [
     { route: '/home', label: l('工作台', 'Home'), icon: 'home' },
     ...(hasImNav
       ? [{ route: '/im', label: l('消息', 'Chat'), icon: 'im' as const, badge: imUnreadTotal }]
       : []),
-    ...(hasDocsNav ? [{ route: '/docs', label: l('知识库', 'Docs'), icon: 'docs' as const }] : []),
-    { route: '/harness', label: 'AI', icon: 'ai' },
-    { route: '/plugins', label: l('插件', 'Plugins'), icon: 'plugins' },
+    ...(hasDocsNav ? [{ route: '/docs', label: l('文档', 'Docs'), icon: 'docs' as const }] : []),
+    ...(hasTasksNav ? [{ route: '/tasks', label: l('待办', 'Tasks'), icon: 'tasks' as const }] : []),
+    { route: '__more__', label: l('更多', 'More'), icon: 'more' },
   ];
 
   const userInitials = (bootstrap.principal?.displayName || 'U').trim().slice(-2).toUpperCase();
@@ -1172,10 +1202,10 @@ function AuthenticatedWorkspaceApp() {
                 <span>{l('工作台', 'Workbench')}</span>
               </button>
               <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {l('业务应用插件', 'Workplace Apps')}
+                {l('常用工作', 'Essentials')}
               </div>
-              {bootstrap.navItems.map((item) => {
-                const label = localizeNavLabel(item.id, item.label);
+              {pinnedNavItems.map((item) => {
+                const label = displaySidebarLabel(item);
                 return (
                   <button
                     key={item.id}
@@ -1199,46 +1229,118 @@ function AuthenticatedWorkspaceApp() {
                   </button>
                 );
               })}
-              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {l('平台底座', 'Platform Core')}
-              </div>
+
+              {moreWorkspaceItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarMoreOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    <span>
+                      {l(`更多应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
+                    </span>
+                    {sidebarMoreOpen || isMoreWorkspaceActive ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  {(sidebarMoreOpen || isMoreWorkspaceActive) &&
+                    moreWorkspaceItems.map((item) => {
+                      const label = localizeNavLabel(item.id, item.label);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => navigateTo(item.route)}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                            routePath === item.route
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2.5 min-w-0">
+                            <NavIcon name={item.icon} />
+                            <span className="truncate">{label}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                </>
+              )}
+
               <button
                 type="button"
-                onClick={() => navigateTo('/harness')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
-                  routePath === '/harness' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                }`}
+                onClick={() => setSidebarAdminOpen((v) => !v)}
+                className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Bot className="w-4 h-4 shrink-0" />
-                  <span>AI Harness / Studio</span>
-                </span>
-                {bootstrap.pendingApprovals.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
-                    {bootstrap.pendingApprovals.length}
-                  </span>
+                <span>{l('管理与开发者', 'Admin & Dev')}</span>
+                {sidebarAdminOpen || isAdminRouteActive ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('/plugins')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
-                  routePath === '/plugins' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <Shield className="w-4 h-4 shrink-0" />
-                <span>{l('插件与安全中心', 'Plugins & Security')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('/settings')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
-                  routePath === '/settings' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <Settings className="w-4 h-4 shrink-0" />
-                <span>{l('外观与偏好设置', 'Themes & Settings')}</span>
-              </button>
+              {(sidebarAdminOpen || isAdminRouteActive) && (
+                <>
+                  {adminPluginItems.map((item) => {
+                    const label = localizeNavLabel(item.id, item.label);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateTo(item.route)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                          routePath === item.route
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <NavIcon name={item.icon} />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/harness')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                      routePath === '/harness' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Bot className="w-4 h-4 shrink-0" />
+                      <span>AI Studio</span>
+                    </span>
+                    {bootstrap.pendingApprovals.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                        {bootstrap.pendingApprovals.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/plugins')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                      routePath === '/plugins' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span>{l('插件与安全', 'Plugins')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/settings')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                      routePath === '/settings' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span>{l('外观与设置', 'Settings')}</span>
+                  </button>
+                </>
+              )}
             </nav>
 
             <div className="p-3 border-t border-slate-800 bg-slate-950/50 flex items-center justify-between gap-2">
@@ -1358,89 +1460,209 @@ function AuthenticatedWorkspaceApp() {
 
           {sidebarExpanded ? (
             <>
-              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {l('业务插件', 'Apps')}
-              </div>
-              {bootstrap.navItems.map((item) => {
-                const label = localizeNavLabel(item.id, item.label);
-                return (
+              <div className="px-2 pt-3 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <span>{l('常用工作', 'Essentials')}</span>
+                {navPinsCustomized && (
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => navigateTo(item.route)}
-                    title={label}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                      routePath === item.route
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800/80'
-                    }`}
+                    onClick={resetNavPins}
+                    className="text-[10px] font-normal normal-case text-indigo-400 hover:underline cursor-pointer"
                   >
-                    <span className="inline-flex items-center gap-2.5 min-w-0">
-                      <NavIcon name={item.icon} />
-                      <span className="truncate">{label}</span>
-                    </span>
-                    {item.route === '/im' && imUnreadTotal > 0 && (
-                      <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
-                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
-                      </span>
-                    )}
+                    {l('恢复默认', 'Reset')}
                   </button>
+                )}
+              </div>
+              {pinnedNavItems.map((item) => {
+                const label = displaySidebarLabel(item);
+                return (
+                  <div key={item.id} className="group relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo(item.route)}
+                      title={localizeNavLabel(item.id, item.label)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                        routePath === item.route
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-slate-300 hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <NavIcon name={item.icon} />
+                        <span className="truncate">{label}</span>
+                      </span>
+                      {item.route === '/im' && imUnreadTotal > 0 && (
+                        <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
+                          {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
+                        </span>
+                      )}
+                    </button>
+                    {pinnedNavItems.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleNavPin(item.route);
+                        }}
+                        title={l('从常用区移入「更多应用」', 'Unpin to More Apps')}
+                        className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/80 transition cursor-pointer"
+                      >
+                        <PinOff className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
 
-              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {l('平台与扩展', 'Platform')}
-              </div>
+              {moreWorkspaceItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarMoreOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    <span>
+                      {l(`更多应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
+                    </span>
+                    {sidebarMoreOpen || isMoreWorkspaceActive ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  {(sidebarMoreOpen || isMoreWorkspaceActive) &&
+                    moreWorkspaceItems.map((item) => {
+                      const label = localizeNavLabel(item.id, item.label);
+                      return (
+                        <div key={item.id} className="group relative flex items-center">
+                          <button
+                            type="button"
+                            onClick={() => navigateTo(item.route)}
+                            title={label}
+                            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                              routePath === item.route
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2.5 min-w-0 pr-5">
+                              <NavIcon name={item.icon} />
+                              <span className="truncate">{label}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleNavPin(item.route);
+                            }}
+                            title={l('固定到常用工作', 'Pin to Essentials')}
+                            className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80 transition cursor-pointer"
+                          >
+                            <Pin className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                </>
+              )}
+
               <button
                 type="button"
-                onClick={() => navigateTo('/harness')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                  routePath === '/harness'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800/80'
-                }`}
+                onClick={() => setSidebarAdminOpen((v) => !v)}
+                className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Bot className="w-4 h-4 shrink-0" />
-                  <span>AI Studio</span>
-                </span>
-                {bootstrap.pendingApprovals.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
-                    {bootstrap.pendingApprovals.length}
-                  </span>
+                <span>{l('管理与开发者', 'Admin & Dev')}</span>
+                {sidebarAdminOpen || isAdminRouteActive ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('/plugins')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                  routePath === '/plugins'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800/80'
-                }`}
-              >
-                <Shield className="w-4 h-4 shrink-0" />
-                <span className="truncate">{l('插件与安全', 'Plugins')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('/settings')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                  routePath === '/settings'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800/80'
-                }`}
-              >
-                <Settings className="w-4 h-4 shrink-0" />
-                <span className="truncate">{l('外观与设置', 'Settings')}</span>
-              </button>
+              {(sidebarAdminOpen || isAdminRouteActive) && (
+                <>
+                  {adminPluginItems.map((item) => {
+                    const label = localizeNavLabel(item.id, item.label);
+                    return (
+                      <div key={item.id} className="group relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => navigateTo(item.route)}
+                          title={label}
+                          className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                            routePath === item.route
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                          }`}
+                        >
+                          <NavIcon name={item.icon} />
+                          <span className="truncate pr-5">{label}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleNavPin(item.route);
+                          }}
+                          title={l('固定到常用工作', 'Pin to Essentials')}
+                          className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80 transition cursor-pointer"
+                        >
+                          <Pin className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/harness')}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                      routePath === '/harness'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Bot className="w-4 h-4 shrink-0" />
+                      <span>AI Studio</span>
+                    </span>
+                    {bootstrap.pendingApprovals.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                        {bootstrap.pendingApprovals.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/plugins')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                      routePath === '/plugins'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{l('插件与安全', 'Plugins')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/settings')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                      routePath === '/settings'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{l('外观与设置', 'Settings')}</span>
+                  </button>
+                </>
+              )}
             </>
           ) : (
             <>
-              {/* Pinned High-Frequency Rail Items: IM, Docs, Meetings */}
+              {/* Calm Slim Rail: Only Pinned Essentials (default 5: Chat, Docs, Tasks, Calendar, Meet) */}
               {pinnedNavItems.map((item) => {
                 const active = routePath === item.route;
-                const fullLabel = localizeNavLabel(item.id, item.label);
+                const fullLabel = displaySidebarLabel(item);
                 return (
                   <button
                     key={item.id}
@@ -1466,61 +1688,27 @@ function AuthenticatedWorkspaceApp() {
                 );
               })}
 
-              {/* Modular Apps Launcher Button (OA, Tasks, Org, Integrations, Custom Plugins) */}
-              {secondaryAppItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAppsLauncherOpen((v) => !v);
-                    setProfileMenuOpen(false);
-                  }}
-                  title={l('更多业务应用插件', 'All Workplace Apps')}
-                  className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                    appsLauncherOpen || isSecondaryRouteActive
-                      ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
-                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-                  }`}
-                >
-                  <LayoutGrid className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] font-medium leading-none">{l('应用', 'Apps')}</span>
-                </button>
-              )}
-
-              <div className="w-8 h-px bg-slate-800/90 my-1" />
-
-              {/* AI Studio */}
+              {/* Single Grouped "More" Popover (Secondary Workspace Apps + Admin & Dev tools) */}
               <button
                 type="button"
-                onClick={() => navigateTo('/harness')}
-                title="AI Harness / Studio"
+                onClick={() => {
+                  setAppsLauncherOpen((v) => !v);
+                  setProfileMenuOpen(false);
+                }}
+                title={l('更多应用与管理', 'More Apps & Admin')}
                 className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                  routePath === '/harness'
+                  appsLauncherOpen || isOverflowRouteActive
                     ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
                     : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
                 }`}
               >
-                <Bot className="w-[18px] h-[18px]" />
-                <span className="text-[10px] font-medium leading-none">AI</span>
+                <LayoutGrid className="w-[18px] h-[18px]" />
+                <span className="text-[10px] font-medium leading-none">{l('更多', 'More')}</span>
                 {bootstrap.pendingApprovals.length > 0 && (
                   <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold text-slate-950 flex items-center justify-center">
                     {bootstrap.pendingApprovals.length}
                   </span>
                 )}
-              </button>
-
-              {/* Plugins & Security */}
-              <button
-                type="button"
-                onClick={() => navigateTo('/plugins')}
-                title={l('插件与安全中心', 'Plugins & Security')}
-                className={`w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                  routePath === '/plugins'
-                    ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
-                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-                }`}
-              >
-                <Shield className="w-[18px] h-[18px]" />
-                <span className="text-[10px] font-medium leading-none">{l('插件', 'Plugins')}</span>
               </button>
             </>
           )}
@@ -1578,46 +1766,129 @@ function AuthenticatedWorkspaceApp() {
           </button>
         </div>
 
-        {/* Floating Apps Launcher Popover (when in Slim Rail mode) */}
+        {/* Floating Grouped More Apps & Admin Popover (when in Slim Rail mode) */}
         {appsLauncherOpen && !sidebarExpanded && (
           <>
             <div
               className="fixed inset-0 z-30"
               onClick={() => setAppsLauncherOpen(false)}
             />
-            <div className="absolute left-[76px] top-16 z-40 w-72 rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">
-                  {l('全部业务应用插件', 'All Workplace Apps')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('/plugins')}
-                  className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
-                >
-                  {l('管理', 'Manage')}
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {secondaryAppItems.map((item) => {
-                  const active = routePath === item.route;
-                  const label = localizeNavLabel(item.id, item.label);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigateTo(item.route)}
-                      className={`flex items-center gap-2 px-2.5 py-2.5 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                        active
-                          ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200'
-                      }`}
-                    >
-                      <NavIcon name={item.icon} className="w-4 h-4 shrink-0 text-indigo-400" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
+            <div className="absolute left-[76px] top-16 z-40 w-80 max-h-[calc(100vh-6rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-4 space-y-4">
+              {moreWorkspaceItems.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      {l('更多办公应用（悬停可固定到左侧）', 'More Apps (hover to pin)')}
+                    </span>
+                    {navPinsCustomized && (
+                      <button
+                        type="button"
+                        onClick={resetNavPins}
+                        className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        {l('恢复默认', 'Reset')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {moreWorkspaceItems.map((item) => {
+                      const active = routePath === item.route;
+                      const label = localizeNavLabel(item.id, item.label);
+                      return (
+                        <div key={item.id} className="group relative flex items-center">
+                          <button
+                            type="button"
+                            onClick={() => navigateTo(item.route)}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <NavIcon name={item.icon} className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                            <span className="truncate pr-4">{label}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleNavPin(item.route);
+                            }}
+                            title={l('固定到左侧导航', 'Pin to sidebar')}
+                            className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-800 transition cursor-pointer"
+                          >
+                            <Pin className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-800/90 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    {l('管理与开发者', 'Admin & Developer')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {adminPluginItems.map((item) => {
+                    const active = routePath === item.route;
+                    const label = localizeNavLabel(item.id, item.label);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateTo(item.route)}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                          active
+                            ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                            : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        <NavIcon name={item.icon} className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/harness')}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                      routePath === '/harness'
+                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Bot className="w-3.5 h-3.5 shrink-0 text-violet-400" />
+                    <span className="truncate">AI Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/plugins')}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                      routePath === '/plugins'
+                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Shield className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    <span className="truncate">{l('插件与安全', 'Plugins')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/settings')}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                      routePath === '/settings'
+                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Settings className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    <span className="truncate">{l('外观与设置', 'Settings')}</span>
+                  </button>
+                </div>
               </div>
             </div>
           </>
@@ -2311,12 +2582,16 @@ function AuthenticatedWorkspaceApp() {
           style={{ gridTemplateColumns: `repeat(${mobileQuickTabs.length}, minmax(0, 1fr))` }}
         >
           {mobileQuickTabs.map((tab) => {
-            const active = routePath === tab.route;
+            const active =
+              tab.route === '__more__' ? mobileDrawerOpen || isOverflowRouteActive : routePath === tab.route;
             return (
               <button
                 key={tab.route}
                 type="button"
-                onClick={() => navigateTo(tab.route)}
+                onClick={() => {
+                  if (tab.route === '__more__') setMobileDrawerOpen(true);
+                  else navigateTo(tab.route);
+                }}
                 className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition cursor-pointer ${
                   active ? 'text-indigo-400' : 'text-slate-400 hover:text-slate-200'
                 }`}
@@ -2325,8 +2600,8 @@ function AuthenticatedWorkspaceApp() {
                   {tab.icon === 'home' && <Home className="w-4 h-4" />}
                   {tab.icon === 'im' && <MessageSquare className="w-4 h-4" />}
                   {tab.icon === 'docs' && <BookOpen className="w-4 h-4" />}
-                  {tab.icon === 'ai' && <Bot className="w-4 h-4" />}
-                  {tab.icon === 'plugins' && <Shield className="w-4 h-4" />}
+                  {tab.icon === 'tasks' && <CheckSquare className="w-4 h-4" />}
+                  {tab.icon === 'more' && <LayoutGrid className="w-4 h-4" />}
                   {tab.badge && tab.badge > 0 ? (
                     <span className="keep-white absolute -top-1.5 -right-2.5 min-w-[14px] h-3.5 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center">
                       {tab.badge > 99 ? '99+' : tab.badge}
