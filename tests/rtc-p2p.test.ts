@@ -256,6 +256,26 @@ describe('Zero-Dependency Free WebRTC P2P Plugin (official.rtc-p2p) & Multi-Prov
     expect(signalEvt?.ephemeral).toBe(true);
     expect(signalEvt?.targetUserIds).toEqual([bobId]);
     expect((signalEvt?.payload as Record<string, unknown>).fromUserId).toBe(aliceId);
+    expect(typeof (signalEvt?.payload as Record<string, unknown>).signalSeq).toBe('number');
+
+    // Bob drains buffered signals from mailbox (recovers accept↔mount race & HTTP fallback)
+    const drain1 = await jsonReq<{
+      result: { ok: boolean; signals: Array<{ kind: string; signalSeq: number }>; latestSeq: number };
+    }>(app, '/api/plugins/official.rtc-p2p/actions/drain_signals', {
+      token: bobToken,
+      body: { meetingId, afterSeq: 0 },
+    });
+    expect(drain1.status).toBe(200);
+    expect(drain1.data.result.signals.length).toBeGreaterThanOrEqual(1);
+    expect(drain1.data.result.signals[0]?.kind).toBe('offer');
+    const drain2 = await jsonReq<{
+      result: { ok: boolean; signals: Array<{ kind: string }> };
+    }>(app, '/api/plugins/official.rtc-p2p/actions/drain_signals', {
+      token: bobToken,
+      body: { meetingId, afterSeq: drain1.data.result.latestSeq },
+    });
+    expect(drain2.status).toBe(200);
+    expect(drain2.data.result.signals).toHaveLength(0);
 
     // Outsider Eve (not in meeting) MUST be blocked from injecting WebRTC signaling into Alice & Bob's call
     const eveInject = await jsonReq(app, '/api/plugins/official.rtc-p2p/actions/send_signal', {

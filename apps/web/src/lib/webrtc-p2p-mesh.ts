@@ -26,6 +26,7 @@ export interface P2pSignalEnvelope {
   toUserId: string;
   kind: P2pSignalKind;
   data: unknown;
+  signalSeq?: number;
   ts?: number;
 }
 
@@ -50,6 +51,10 @@ export interface P2pRemoteMediaSnapshot {
   screenStream: MediaStream | null;
   connectionState: RTCPeerConnectionState | 'new';
   iceConnectionState: RTCIceConnectionState | 'new';
+  iceGatheringState: RTCIceGatheringState | 'new';
+  hasLocalSrflx: boolean;
+  hasLocalRelay: boolean;
+  createdAt: number;
   netStats: P2pPeerNetStats;
 }
 
@@ -67,6 +72,14 @@ interface PeerSlot {
   isSettingRemoteAnswerPending: boolean;
   pendingCandidates: RTCIceCandidateInit[];
   restartedIceOnce: boolean;
+  hasConnectedOnce: boolean;
+  createdAt: number;
+  lastRetryAt: number;
+  retryCount: number;
+  hasLocalSrflx: boolean;
+  hasLocalRelay: boolean;
+  seenSignalSeqs: Set<number>;
+  signalChain: Promise<void>;
   senders: {
     mic: RTCRtpSender | null;
     cam: RTCRtpSender | null;
@@ -199,13 +212,32 @@ export class WebRtcP2pMesh {
     }
   }
 
-  /** Handle an incoming signaling message from another peer. */
-  async handleSignal(envelope: P2pSignalEnvelope): Promise<void> {
-    if (this.closed) return;
+  /** Handle an incoming signaling message from another peer (serialized per peer + deduped by signalSeq). */
+  handleSignal(envelope: P2pSignalEnvelope): Promise<void> {
+    if (this.closed) return Promise.resolve();
     const fromId = envelope.fromUserId;
-    if (!fromId || fromId === this.selfUserId) return;
+    if (!fromId || fromId === this.selfUserId) return Promise.resolve();
 
     const slot = this.ensurePeer(fromId, false);
+    if (typeof envelope.signalSeq === 'number' && envelope.signalSeq > 0) {
+      if (slot.seenSignalSeqs.has(envelope.signalSeq)) {
+        return Promise.resolve();
+      }
+      slot.seenSignalSeqs.add(envelope.signalSeq);
+      if (slot.seenSignalSeqs.size > 400) {
+        const first = slot.seenSignalSeqs.values().next().value;
+        if (first !== undefined) slot.seenSignalSeqs.delete(first);
+      }
+    }
+
+    const run = slot.signalChain.then(() => this.processSignal(slot, envelope));
+    slot.signalChain = run.catch(() => {});
+    return run;
+  }
+
+  private async processSignal(slot: PeerSlot, envelope: P2pSignalEnvelope): Promise<void> {
+    if (this.closed || slot.pc.signalingState === 'closed') return;
+    const fromId = slot.remoteUserId;
     const pc = slot.pc;
 
     try {
@@ -224,7 +256,11 @@ export class WebRtcP2pMesh {
 
       if (envelope.kind === 'renegotiate') {
         if (!slot.polite) {
-          await this.createAndSendOffer(slot);
+          // Force ICE restart whenever an offer was already sent or connection is not yet established
+          // so fresh ICE candidates are always emitted even if iceGatheringState is already 'complete'.
+          const needIceRestart =
+            pc.connectionState !== 'connected' || Boolean(pc.localDescription);
+          await this.createAndSendOffer(slot, needIceRestart);
         }
         return;
       }
@@ -240,6 +276,11 @@ export class WebRtcP2pMesh {
 
         slot.ignoreOffer = !slot.polite && offerCollision;
         if (slot.ignoreOffer) {
+          return;
+        }
+
+        if (description.type === 'answer' && pc.signalingState !== 'have-local-offer') {
+          // Stale or duplicate answer — ignore cleanly without throwing
           return;
         }
 
@@ -266,7 +307,7 @@ export class WebRtcP2pMesh {
             void this.sendSignal(fromId, 'answer', {
               type: pc.localDescription.type,
               sdp: pc.localDescription.sdp,
-            });
+            }).catch(() => {});
           }
           this.sendMediaMetaTo(fromId);
         }
@@ -289,8 +330,41 @@ export class WebRtcP2pMesh {
         }
       }
     } catch {
-      // Swallow transient negotiation races; ICE restart / next negotiation recovers automatically
+      // Swallow transient negotiation races; watchdog / ICE restart recovers automatically
     }
+  }
+
+  /** Returns true when at least one peer has not reached a connected ICE/DTLS state yet. */
+  hasUnconnectedPeers(): boolean {
+    for (const slot of this.peers.values()) {
+      const connected =
+        slot.pc.connectionState === 'connected' ||
+        slot.pc.iceConnectionState === 'connected' ||
+        slot.pc.iceConnectionState === 'completed';
+      if (!connected) return true;
+    }
+    return false;
+  }
+
+  /** User-triggered manual ICE restart / renegotiation across all peers. */
+  forceIceRestartAll(): void {
+    if (this.closed) return;
+    for (const slot of this.peers.values()) {
+      slot.retryCount = 0;
+      slot.restartedIceOnce = false;
+      slot.lastRetryAt = Date.now();
+      if (!slot.polite) {
+        try {
+          slot.pc.restartIce?.();
+        } catch {
+          // ignore
+        }
+        void this.createAndSendOffer(slot, true);
+      } else {
+        void this.sendSignal(slot.remoteUserId, 'renegotiate', { manual: true }).catch(() => {});
+      }
+    }
+    this.emitSnapshots();
   }
 
   removePeer(remoteUserId: string): void {
@@ -337,6 +411,7 @@ export class WebRtcP2pMesh {
       rtcpMuxPolicy: 'require',
     });
 
+    const now = Date.now();
     const slot: PeerSlot = {
       remoteUserId,
       polite,
@@ -346,6 +421,14 @@ export class WebRtcP2pMesh {
       isSettingRemoteAnswerPending: false,
       pendingCandidates: [],
       restartedIceOnce: false,
+      hasConnectedOnce: false,
+      createdAt: now,
+      lastRetryAt: now,
+      retryCount: 0,
+      hasLocalSrflx: false,
+      hasLocalRelay: false,
+      seenSignalSeqs: new Set(),
+      signalChain: Promise.resolve(),
       senders: { mic: null, cam: null, screenVideo: null, screenAudio: null },
       remoteVideoStreams: new Map(),
       audioStream: new MediaStream(),
@@ -367,11 +450,17 @@ export class WebRtcP2pMesh {
 
     pc.onicecandidate = (ev) => {
       if (this.closed || !ev.candidate) return;
+      const candStr = ev.candidate.candidate || '';
+      if (candStr.includes(' typ srflx ')) slot.hasLocalSrflx = true;
+      if (candStr.includes(' typ relay ')) slot.hasLocalRelay = true;
       void this.sendSignal(remoteUserId, 'ice_candidate', ev.candidate.toJSON()).catch(() => {});
     };
 
     pc.onnegotiationneeded = () => {
       if (this.closed) return;
+      // Avoid dual-offer glare during initial handshake: let the impolite peer drive the first offer.
+      // Once connected, either peer may freely renegotiate (e.g. toggling camera or screen share).
+      if (!slot.hasConnectedOnce && slot.polite) return;
       void this.createAndSendOffer(slot);
     };
 
@@ -415,19 +504,27 @@ export class WebRtcP2pMesh {
     pc.onconnectionstatechange = () => {
       slot.netStats = { ...slot.netStats, connectionState: pc.connectionState };
       if (pc.connectionState === 'connected') {
+        slot.hasConnectedOnce = true;
         slot.restartedIceOnce = false;
+        slot.retryCount = 0;
       }
       this.emitSnapshots();
     };
 
     pc.oniceconnectionstatechange = () => {
       slot.netStats = { ...slot.netStats, iceConnectionState: pc.iceConnectionState };
-      if (pc.iceConnectionState === 'failed' && !slot.restartedIceOnce && !this.closed) {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        slot.hasConnectedOnce = true;
+        slot.restartedIceOnce = false;
+        slot.retryCount = 0;
+      } else if (pc.iceConnectionState === 'failed' && !slot.restartedIceOnce && !this.closed) {
         slot.restartedIceOnce = true;
         try {
-          pc.restartIce();
+          pc.restartIce?.();
           if (!slot.polite) {
             void this.createAndSendOffer(slot, true);
+          } else {
+            void this.sendSignal(remoteUserId, 'renegotiate', { iceFailed: true }).catch(() => {});
           }
         } catch {
           // ignore
@@ -646,6 +743,10 @@ export class WebRtcP2pMesh {
         screenStream,
         connectionState: slot.pc.connectionState,
         iceConnectionState: slot.pc.iceConnectionState,
+        iceGatheringState: slot.pc.iceGatheringState,
+        hasLocalSrflx: slot.hasLocalSrflx,
+        hasLocalRelay: slot.hasLocalRelay,
+        createdAt: slot.createdAt,
         netStats: slot.netStats,
       });
     }
@@ -659,8 +760,25 @@ export class WebRtcP2pMesh {
     let worstLoss: number | undefined;
     let primaryCand: P2pCandidateType = 'unknown';
 
+    const nowTick = Date.now();
     for (const slot of this.peers.values()) {
-      if (slot.pc.connectionState !== 'connected' && slot.pc.iceConnectionState !== 'connected' && slot.pc.iceConnectionState !== 'completed') {
+      const isConnected =
+        slot.pc.connectionState === 'connected' ||
+        slot.pc.iceConnectionState === 'connected' ||
+        slot.pc.iceConnectionState === 'completed';
+      if (!isConnected) {
+        // Automatic handshake / ICE watchdog: recovers from mount-order races or transient packet loss
+        if (nowTick - slot.lastRetryAt >= 3800 && slot.retryCount < 4) {
+          slot.retryCount += 1;
+          slot.lastRetryAt = nowTick;
+          if (!slot.polite) {
+            void this.createAndSendOffer(slot, true);
+          } else {
+            void this.sendSignal(slot.remoteUserId, 'renegotiate', {
+              retry: slot.retryCount,
+            }).catch(() => {});
+          }
+        }
         continue;
       }
       try {

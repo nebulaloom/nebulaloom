@@ -14,6 +14,7 @@ import {
   Loader2,
   Moon,
   Palette,
+  PhoneCall,
   RefreshCw,
   RotateCw,
   Send,
@@ -25,6 +26,7 @@ import {
   Trash2,
   Type,
   User,
+  Video,
   Waves,
 } from 'lucide-react';
 import { getRealtimeStatus, invokePluginAction, type BootstrapData } from '../api';
@@ -76,6 +78,7 @@ import {
 } from '../lib/mobile-push';
 import { useI18n } from '../i18n';
 import { useTheme, type AccentColor, type ThemeMode } from '../theme';
+import { usePreferredRtcPlugin } from '../lib/rtc-preference';
 
 const ACCENT_SWATCHES: Array<{ id: AccentColor; labelZh: string; labelEn: string; hex: string }> = [
   { id: 'indigo', labelZh: '靛蓝默认', labelEn: 'Indigo', hex: '#4f46e5' },
@@ -90,15 +93,19 @@ export function SettingsView({
   bootstrap,
   onRefreshBootstrap,
   onSwitchServer,
+  onNavigate,
   onToast,
 }: {
   bootstrap: BootstrapData;
   onRefreshBootstrap: () => void;
   onSwitchServer?: () => void;
+  onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { locale, setLocale, l } = useI18n();
   const { themeMode, setThemeMode, accent, setAccent, fontScale, setFontScale } = useTheme();
+  const { activeRtcPlugin, p2pEnabled, tytalkEnabled, anyRtcEnabled, setPreferred: setPreferredRtc } =
+    usePreferredRtcPlugin(bootstrap);
 
   // Profile edit
   const [displayName, setDisplayName] = useState(bootstrap.principal?.displayName ?? '');
@@ -681,6 +688,112 @@ export function SettingsView({
           </div>
         </div>
       </section>
+
+      {/* 1.5 Default Calls & Meetings Engine */}
+      {anyRtcEnabled && (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
+                <Video className="w-4 h-4 text-emerald-400" />
+                {l('默认通话与会议引擎', 'Default Calls & Meetings Engine')}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {l(
+                  '决定工作台快捷入口与聊天窗口顶栏「语音 / 视频呼叫」默认使用的音视频插件；也可在聊天窗口顶栏随时临时切换。',
+                  'Controls which RTC engine is used by default in Workbench and IM chat header calls (also switchable anytime from the chat header).'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {p2pEnabled && onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/rtc-p2p')}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-emerald-300 cursor-pointer"
+                >
+                  {l('P2P STUN / TURN 配置', 'P2P ICE / TURN')}
+                </button>
+              )}
+              {tytalkEnabled && onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/tytalk')}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-indigo-300 cursor-pointer"
+                >
+                  {l('TyTalk 服务配置', 'TyTalk Server')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={!p2pEnabled}
+              onClick={() => {
+                setPreferredRtc('official.rtc-p2p');
+                onToast(l('默认通话引擎已切换为免费 WebRTC P2P', 'Default engine set to Free WebRTC P2P'));
+              }}
+              className={`text-left rounded-xl border p-3.5 transition cursor-pointer disabled:opacity-45 ${
+                activeRtcPlugin === 'official.rtc-p2p'
+                  ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40'
+                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                  <PhoneCall className="w-3.5 h-3.5 text-emerald-400" />
+                  {l('免费 WebRTC P2P 直连', 'Free WebRTC P2P')}
+                </span>
+                {activeRtcPlugin === 'official.rtc-p2p' && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                    {l('当前默认', 'Active')}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                {l(
+                  '零第三方费用，复用本机信令直连，适合 1v1 及 8 人以内团队；跨 4G/5G 或企业对称 NAT 建议在 P2P 页配置 TURN 中继。',
+                  'Zero third-party server bills for 1-on-1 & small teams (up to 8 peers). Configure TURN in P2P settings for symmetric NAT / cellular networks.'
+                )}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={!tytalkEnabled}
+              onClick={() => {
+                setPreferredRtc('official.rtc-tytalk');
+                onToast(l('默认通话引擎已切换为 TyTalk 云端引擎', 'Default engine set to TyTalk Cloud RTC'));
+              }}
+              className={`text-left rounded-xl border p-3.5 transition cursor-pointer disabled:opacity-45 ${
+                activeRtcPlugin === 'official.rtc-tytalk'
+                  ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40'
+                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-indigo-400" />
+                  {l('TyTalk 云端音视频引擎', 'TyTalk Cloud RTC Engine')}
+                </span>
+                {activeRtcPlugin === 'official.rtc-tytalk' && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
+                    {l('当前默认', 'Active')}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                {l(
+                  '云端 SFU 媒体转发，支持复杂跨网环境、弱网抗丢包与更大规模多人视频会议（需确保 TyTalk 服务可达）。',
+                  'Cloud SFU media relay for complex cross-network topologies and larger multi-party video rooms (requires reachable TyTalk endpoint).'
+                )}
+              </p>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* 2. Account Profile & Change Password */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

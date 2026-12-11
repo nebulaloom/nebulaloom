@@ -105,7 +105,7 @@ export function TytalkView({
   const [showMediaDiag, setShowMediaDiag] = useState(false);
   const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>([]);
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
-  const [selectedChannelId, setSelectedChannelId] = useState('chn_general');
+  const [selectedChannelId, setSelectedChannelId] = useState('');
   const [roomName, setRoomName] = useState('');
   const [joinRoomIdInput, setJoinRoomIdInput] = useState('');
   const [testResult, setTestResult] = useState<{
@@ -703,8 +703,7 @@ export function TytalkView({
               onChange={(e) => setSelectedChannelId(e.target.value)}
               className="rounded-xl bg-slate-950/90 border border-slate-700 px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
             >
-              <option value="">{l('仅创建会议（不发群通知）', 'No channel notification')}</option>
-              {channels.length === 0 && <option value="chn_general"># General</option>}
+              <option value="">{l('仅创建会议（不发群通知）', 'Create meeting only (no channel notice)')}</option>
               {channels.map((c) => (
                 <option key={c.id} value={c.id}>
                   {l('通知：', 'Notify: ')}{localizeText(c.name)}

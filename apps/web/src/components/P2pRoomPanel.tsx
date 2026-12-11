@@ -343,30 +343,72 @@ export function P2pRoomPanel({
     });
     meshRef.current = mesh;
 
+    // Keep latest peers in a ref so we NEVER call mesh.syncPeers inside a React state updater
+    let latestPeers: P2pPeerSummary[] = session.peers ?? [];
+    let lastSignalSeq = 0;
+    let drainingSignals = false;
+    const mountedAt = Date.now();
+
+    const drainSignals = async () => {
+      if (closingRef.current || drainingSignals) return;
+      drainingSignals = true;
+      try {
+        const res = await invokePluginAction<{
+          ok?: boolean;
+          signals?: P2pSignalEnvelope[];
+          latestSeq?: number;
+          peers?: P2pPeerSummary[];
+        }>('official.rtc-p2p', 'drain_signals', {
+          meetingId: session.meetingId,
+          afterSeq: lastSignalSeq,
+        });
+        if (closingRef.current) return;
+        if (typeof res.result.latestSeq === 'number' && res.result.latestSeq > lastSignalSeq) {
+          lastSignalSeq = res.result.latestSeq;
+        }
+        if (Array.isArray(res.result.peers) && res.result.peers.length > 0) {
+          latestPeers = res.result.peers;
+          setPeers(res.result.peers);
+          mesh.syncPeers(res.result.peers.map((x) => x.userId));
+        }
+        for (const sig of res.result.signals ?? []) {
+          void mesh.handleSignal(sig);
+        }
+      } catch {
+        // ignore transient drain failures
+      } finally {
+        drainingSignals = false;
+      }
+    };
+
     // Subscribe directly to realtime bus so rapid ICE candidates are NEVER dropped by React batching
     const unsubRealtime = subscribeRealtimeEvent((ev) => {
       const p = (ev.payload ?? {}) as Record<string, unknown>;
       if (p.meetingId && p.meetingId !== session.meetingId) return;
 
       if (ev.topic === 'rtc.p2p.signal') {
-        void mesh.handleSignal(p as unknown as P2pSignalEnvelope);
+        const sig = p as unknown as P2pSignalEnvelope;
+        if (typeof sig.signalSeq === 'number' && sig.signalSeq > lastSignalSeq) {
+          lastSignalSeq = sig.signalSeq;
+        }
+        void mesh.handleSignal(sig);
       } else if (ev.topic === 'rtc.p2p.peer_joined' && p.peer) {
         const joined = p.peer as P2pPeerSummary;
-        setPeers((prev) => {
-          const exists = prev.some((x) => x.userId === joined.userId);
-          const next = exists
-            ? prev.map((x) => (x.userId === joined.userId ? joined : x))
-            : [...prev, joined];
-          mesh.syncPeers(next.map((x) => x.userId));
-          return next;
-        });
+        const exists = latestPeers.some((x) => x.userId === joined.userId);
+        latestPeers = exists
+          ? latestPeers.map((x) => (x.userId === joined.userId ? joined : x))
+          : [...latestPeers, joined];
+        setPeers(latestPeers);
+        mesh.syncPeers(latestPeers.map((x) => x.userId));
         setPendingInvites((prev) => prev.filter((i) => i.calleeId !== joined.userId));
       } else if (ev.topic === 'rtc.p2p.peer_left' && typeof p.userId === 'string') {
         const goneId = p.userId;
         mesh.removePeer(goneId);
-        setPeers((prev) => prev.filter((x) => x.userId !== goneId));
+        latestPeers = latestPeers.filter((x) => x.userId !== goneId);
+        setPeers(latestPeers);
       } else if (ev.topic === 'rtc.p2p.roster' && Array.isArray(p.peers)) {
         const list = p.peers as P2pPeerSummary[];
+        latestPeers = list;
         setPeers(list);
         mesh.syncPeers(list.map((x) => x.userId));
       } else if (ev.topic === 'rtc.p2p.media_state' && typeof p.userId === 'string') {
@@ -480,9 +522,19 @@ export function P2pRoomPanel({
       }
 
       if (!closingRef.current) {
-        mesh.syncPeers((session.peers ?? []).map((p) => p.userId));
+        mesh.syncPeers(latestPeers.map((p) => p.userId));
+        void drainSignals();
       }
     })();
+
+    // Safety signal mailbox drain every 1.2s while peers are still establishing ICE/DTLS
+    // (zero steady-state traffic once connected; recovers from accept↔mount races & HTTP fallback)
+    const signalDrainTimer = setInterval(() => {
+      if (closingRef.current) return;
+      if (mesh.hasUnconnectedPeers() || Date.now() - mountedAt < 10_000) {
+        void drainSignals();
+      }
+    }, 1200);
 
     // Heartbeat every 15s (keeps presence alive + detects remote meeting end cleanly)
     const hbTimer = setInterval(() => {
@@ -499,6 +551,7 @@ export function P2pRoomPanel({
             return;
           }
           if (Array.isArray(res.result.peers)) {
+            latestPeers = res.result.peers;
             setPeers(res.result.peers);
             mesh.syncPeers(res.result.peers.map((p) => p.userId));
           }
@@ -508,6 +561,7 @@ export function P2pRoomPanel({
 
     return () => {
       closingRef.current = true;
+      clearInterval(signalDrainTimer);
       clearInterval(hbTimer);
       unsubRealtime();
       mesh.close();
@@ -1000,6 +1054,54 @@ export function P2pRoomPanel({
           </button>
         </div>
       )}
+
+      {/* P2P ICE / NAT Diagnostic Banner when remote peer is stalled or failed */}
+      {(() => {
+        const remoteSnaps = Array.from(remoteMedia.values());
+        const failedOrStalled = remoteSnaps.find((s) => {
+          const isConn =
+            s.connectionState === 'connected' ||
+            s.iceConnectionState === 'connected' ||
+            s.iceConnectionState === 'completed';
+          if (isConn) return false;
+          return (
+            s.connectionState === 'failed' ||
+            s.iceConnectionState === 'failed' ||
+            s.iceConnectionState === 'disconnected' ||
+            Date.now() - s.createdAt > 9000
+          );
+        });
+        if (!failedOrStalled) return null;
+        const hasTurn = (session.iceServers ?? []).some((s) => {
+          const list = Array.isArray(s.urls) ? s.urls : [s.urls];
+          return list.some((u) => /^turns?:/i.test(String(u)));
+        });
+        return (
+          <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-amber-950/85 border border-amber-500/40 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="leading-relaxed">
+              {hasTurn
+                ? l(
+                    `P2P 媒体通道尚未建立（ICE: ${failedOrStalled.iceConnectionState}），请检查 TURN 服务器连通性或点击右侧重试。`,
+                    `P2P media not connected yet (ICE: ${failedOrStalled.iceConnectionState}). Check TURN reachability or retry.`
+                  )
+                : l(
+                    `P2P 媒体直连超时（ICE: ${failedOrStalled.iceConnectionState}）。跨 4G/5G 蜂窝网或企业对称 NAT 仅靠 STUN 往往无法直连，请点击重试，或在「免费音视频 → ICE / TURN 配置」填入 TURN 中继服务器。`,
+                    `P2P direct connection timed out (ICE: ${failedOrStalled.iceConnectionState}). Symmetric NAT / cellular networks require a TURN relay in Free P2P Calls → ICE / TURN settings.`
+                  )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                meshRef.current?.forceIceRestartAll();
+                onToast(l('已重新发起 WebRTC ICE 穿透握手…', 'Retrying WebRTC ICE handshake...'));
+              }}
+              className="px-3 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-100 font-semibold shrink-0 cursor-pointer"
+            >
+              {l('重试连接', 'Retry ICE')}
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Main Media Stage */}
       <div className="flex-1 min-h-0 flex overflow-hidden p-3 sm:p-4 gap-3">

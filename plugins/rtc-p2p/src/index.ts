@@ -399,6 +399,38 @@ export const rtcP2pPlugin = definePlugin({
     let disposed = false;
     const activePeersByMeeting = new Map<string, Map<string, P2pPeerState>>();
     const ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const SIGNAL_MAILBOX_TTL_MS = 35_000;
+    const SIGNAL_MAILBOX_MAX_ITEMS = 160;
+    let nextSignalSeq = 0;
+    const signalMailboxes = new Map<
+      string,
+      Array<{ seq: number; expiresAt: number; envelope: Record<string, unknown> }>
+    >();
+
+    const enqueueSignal = (
+      meetingId: string,
+      toUserId: string,
+      envelope: Record<string, unknown>
+    ): number => {
+      const seq = ++nextSignalSeq;
+      const key = `${meetingId}:${toUserId}`;
+      const now = Date.now();
+      const list = (signalMailboxes.get(key) ?? []).filter((item) => item.expiresAt > now);
+      const stamped = { ...envelope, signalSeq: seq };
+      list.push({ seq, expiresAt: now + SIGNAL_MAILBOX_TTL_MS, envelope: stamped });
+      if (list.length > SIGNAL_MAILBOX_MAX_ITEMS) {
+        list.splice(0, list.length - SIGNAL_MAILBOX_MAX_ITEMS);
+      }
+      signalMailboxes.set(key, list);
+      return seq;
+    };
+
+    const clearMeetingMailboxes = (meetingId: string) => {
+      const prefix = `${meetingId}:`;
+      for (const k of Array.from(signalMailboxes.keys())) {
+        if (k.startsWith(prefix)) signalMailboxes.delete(k);
+      }
+    };
 
     const loadConfig = async (): Promise<{
       publicConfig: P2pConfigPublic;
@@ -567,6 +599,7 @@ export const rtcP2pPlugin = definePlugin({
 
       const peerIds = Array.from(activePeersByMeeting.get(meeting.id)?.keys() ?? []);
       activePeersByMeeting.delete(meeting.id);
+      clearMeetingMailboxes(meeting.id);
 
       for (const inv of cancelledInvites) {
         ctx.events.publish(
@@ -1425,23 +1458,56 @@ export const rtcP2pPlugin = definePlugin({
         return { ok: false, peerOffline: true };
       }
 
-      ctx.events.publish(
-        'rtc.p2p.signal',
-        {
-          meetingId: meeting.id,
-          roomId: meeting.room_id,
-          fromUserId: principal.id,
-          fromDisplayName: principal.displayName,
-          toUserId,
-          kind,
-          data: payload.data ?? null,
-          ts: Date.now(),
-        },
-        [toUserId],
-        meeting.workspace_id
-      );
+      const envelope: Record<string, unknown> = {
+        meetingId: meeting.id,
+        roomId: meeting.room_id,
+        fromUserId: principal.id,
+        fromDisplayName: principal.displayName,
+        toUserId,
+        kind,
+        data: payload.data ?? null,
+        ts: Date.now(),
+      };
+      const signalSeq = enqueueSignal(meeting.id, toUserId, envelope);
+      envelope.signalSeq = signalSeq;
 
-      return { ok: true };
+      ctx.events.publish('rtc.p2p.signal', envelope, [toUserId], meeting.workspace_id);
+
+      return { ok: true, signalSeq };
+    });
+
+    /**
+     * Lossless WebRTC signal mailbox drain for accept↔mount race recovery and HTTP fallback.
+     */
+    ctx.actions.register('drain_signals', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      const afterSeq = Math.max(0, Number(payload.afterSeq ?? 0) || 0);
+      if (!meetingId) return { ok: false, signals: [], latestSeq: afterSeq };
+
+      const peerMap = activePeersByMeeting.get(meetingId);
+      const selfPeer = peerMap?.get(principal.id);
+      if (!selfPeer) {
+        return { ok: false, signals: [], latestSeq: afterSeq };
+      }
+      selfPeer.lastSeenAt = Date.now();
+
+      const key = `${meetingId}:${principal.id}`;
+      const now = Date.now();
+      const valid = (signalMailboxes.get(key) ?? []).filter((item) => item.expiresAt > now);
+      if (valid.length === 0) {
+        signalMailboxes.delete(key);
+        return { ok: true, signals: [], latestSeq: afterSeq, peers: getPeerList(meetingId) };
+      }
+      signalMailboxes.set(key, valid);
+      const pending = valid.filter((item) => item.seq > afterSeq);
+      const latestSeq = pending.length > 0 ? pending[pending.length - 1]!.seq : afterSeq;
+      return {
+        ok: true,
+        signals: pending.map((item) => item.envelope),
+        latestSeq,
+        peers: getPeerList(meetingId),
+      };
     });
 
     ctx.actions.register('heartbeat', async (payload, { principal }) => {

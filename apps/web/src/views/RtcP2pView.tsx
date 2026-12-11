@@ -17,6 +17,7 @@ import { invokePluginAction } from '../api';
 import { useI18n } from '../i18n';
 import type { P2pJoinSession } from '../components/P2pRoomPanel';
 import { probeIceServers, type IceProbeResult } from '../lib/webrtc-p2p-mesh';
+import { startGestureCameraCapture, startGestureMicCapture, stopStreamTracks } from '../lib/media-permissions';
 
 interface P2pConfigPublic {
   stunUrls: string[];
@@ -59,7 +60,7 @@ export function RtcP2pView({
   onJoinSession: (session: P2pJoinSession) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [meetings, setMeetings] = useState<P2pMeetingRecord[]>([]);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,6 +118,7 @@ export function RtcP2pView({
 
   const handleStartRoom = async () => {
     setStarting(true);
+    const preCamPromise = callType === 'video' ? startGestureCameraCapture() : undefined;
     try {
       const res = await invokePluginAction<{ session: P2pJoinSession }>(
         'official.rtc-p2p',
@@ -128,9 +130,13 @@ export function RtcP2pView({
         }
       );
       setRoomName('');
-      onJoinSession(res.result.session);
+      onJoinSession({
+        ...res.result.session,
+        preAcquiredCamPromise: preCamPromise,
+      });
       void loadAll();
     } catch (err) {
+      void preCamPromise?.then((r) => stopStreamTracks(r.stream));
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setStarting(false);
@@ -138,14 +144,25 @@ export function RtcP2pView({
   };
 
   const handleJoin = async (meetingId: string) => {
+    const preMicPromise = startGestureMicCapture();
     try {
       const res = await invokePluginAction<{ session: P2pJoinSession }>(
         'official.rtc-p2p',
         'join_meeting',
         { meetingId }
       );
-      onJoinSession(res.result.session);
+      // Meeting join starts muted unless session requests mic on
+      if (res.result.session.initialMic !== 'on') {
+        void preMicPromise.then((r) => stopStreamTracks(r.stream));
+        onJoinSession(res.result.session);
+      } else {
+        onJoinSession({
+          ...res.result.session,
+          preAcquiredMicPromise: preMicPromise,
+        });
+      }
     } catch (err) {
+      void preMicPromise.then((r) => stopStreamTracks(r.stream));
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
@@ -413,11 +430,11 @@ export function RtcP2pView({
               onChange={(e) => setShareChannelId(e.target.value)}
               className="md:col-span-3 rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
             >
-              <option value="">{l('不发送卡片到群聊', 'Private room (no chat card)')}</option>
+              <option value="">{l('仅创建会议（不发群通知）', 'Create meeting only (no channel notice)')}</option>
               {channels.map((ch) => (
                 <option key={ch.id} value={ch.id}>
                   {ch.type === 'direct' ? '💬 ' : '👥 '}
-                  {ch.name}
+                  {localizeText(ch.name)}
                 </option>
               ))}
             </select>

@@ -2192,6 +2192,7 @@ function AuthenticatedWorkspaceApp() {
                 void loadBootstrap();
               }}
               onSwitchServer={() => setServerGateOpen(true)}
+              onNavigate={(r) => navigateTo(r)}
               onToast={showToast}
             />
           )}

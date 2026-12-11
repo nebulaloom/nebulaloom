@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData, type NavItem } from '../api';
 import { useI18n } from '../i18n';
+import { usePreferredRtcPlugin } from '../lib/rtc-preference';
 
 interface TaskLite {
   id: string;
@@ -139,6 +140,7 @@ export function HomeDashboardView({
   onOpenSearch: () => void;
 }) {
   const { locale, l, localizeNavLabel, localizeText } = useI18n();
+  const { activeRtcPlugin } = usePreferredRtcPlugin(bootstrap);
   const [tasks, setTasks] = useState<TaskLite[]>([]);
   const [approvals, setApprovals] = useState<ApprovalLite[]>([]);
   const [docs, setDocs] = useState<DocLite[]>([]);
@@ -285,11 +287,15 @@ export function HomeDashboardView({
             {(isEnabled('official.rtc-p2p') || isEnabled('official.rtc-tytalk')) && (
               <button
                 type="button"
-                onClick={() => onNavigate(isEnabled('official.rtc-p2p') ? '/rtc-p2p' : '/tytalk')}
+                onClick={() =>
+                  onNavigate(activeRtcPlugin === 'official.rtc-p2p' ? '/rtc-p2p' : '/tytalk')
+                }
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 cursor-pointer"
               >
                 <Video className="w-3.5 h-3.5" />
-                {isEnabled('official.rtc-p2p') ? l('免费音视频', 'Free Call') : l('发起会议', 'Meet')}
+                {activeRtcPlugin === 'official.rtc-p2p'
+                  ? l('免费音视频', 'Free Call')
+                  : l('发起会议', 'Meet')}
               </button>
             )}
             <button
