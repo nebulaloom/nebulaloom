@@ -208,8 +208,8 @@ export function AuthGate({
                   )}
                   <span className="truncate">
                     {guestBusy
-                      ? l('正在为您分配独立沙箱空间...', 'Provisioning sandbox workspace...')
-                      : l('一键免注册体验（独立空间）', 'Instant Guest Try (Private Sandbox)')}
+                      ? l('正在为您分配独立沙箱空间...', 'Setting up your workspace...')
+                      : l('一键免注册体验（独立空间）', 'Try Without Sign-Up')}
                   </span>
                 </button>
                 <p className="text-[11px] text-slate-300/90 leading-relaxed text-center">
@@ -294,7 +294,7 @@ export function AuthGate({
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">
-              {l('密码（至少 6 位，scrypt 加密存储）', 'Password (min 6 chars, scrypt hashed)')}
+              {l('密码（至少 6 位，scrypt 加密存储）', 'Password (min 6 characters)')}
             </label>
             <input
               type="password"
@@ -324,7 +324,7 @@ export function AuthGate({
               : requiresSetupAdmin
                 ? l('创建管理员并进入系统', 'Create Admin & Enter Workspace')
                 : isRegisterMode
-                  ? l('注册并创建我的独立体验空间', 'Sign Up & Create Sandbox Workspace')
+                  ? l('注册并创建我的独立体验空间', 'Create Account & Workspace')
                   : l('安全登录', 'Sign In')}
           </button>
         </form>

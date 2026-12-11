@@ -102,15 +102,24 @@ describe('12-Locale Internationalization & Regional Brand Identity', () => {
     expect(toTraditionalChinese('退出登录并切换服务器视频会议设置')).toBe(
       '登出並切換伺服器視訊會議設定'
     );
-    expect(translateInline('工作台', 'Workbench', 'ja')).toBe('ワークベンチ');
-    expect(translateInline('工作台', 'Workbench', 'ko')).toBe('워크벤치');
-    expect(translateInline('工作台', 'Workbench', 'th')).toBe('หน้าหลัก');
-    expect(translateInline('工作台', 'Workbench', 'vi')).toBe('Bàn làm việc');
-    expect(translateInline('工作台', 'Workbench', 'id')).toBe('Beranda');
-    expect(translateInline('工作台', 'Workbench', 'ms')).toBe('Meja Kerja');
-    expect(translateInline('工作台', 'Workbench', 'es')).toBe('Inicio');
-    expect(translateInline('工作台', 'Workbench', 'fr')).toBe('Accueil');
-    expect(translateInline('工作台', 'Workbench', 'de')).toBe('Übersicht');
+    expect(translateInline('工作台', 'Home', 'ja')).toBe('ホーム');
+    expect(translateInline('工作台', 'Home', 'ko')).toBe('홈');
+    expect(translateInline('工作台', 'Home', 'th')).toBe('หน้าหลัก');
+    expect(translateInline('工作台', 'Home', 'vi')).toBe('Trang chủ');
+    expect(translateInline('工作台', 'Home', 'id')).toBe('Beranda');
+    expect(translateInline('工作台', 'Home', 'ms')).toBe('Utama');
+    expect(translateInline('工作台', 'Home', 'es')).toBe('Inicio');
+    expect(translateInline('工作台', 'Home', 'fr')).toBe('Accueil');
+    expect(translateInline('工作台', 'Home', 'de')).toBe('Start');
+    expect(translateInline('待办与看板', 'Tasks & Boards', 'en')).toBe('Tasks & Boards');
+    expect(translateInline('看板', 'Board', 'ja')).toBe('ボード');
+    expect(translateInline('看板', 'Board', 'th')).toBe('บอร์ด');
+    // Ensure zero Chinglish / overly literal terms leak into any international navigation labels
+    for (const loc of SUPPORTED_LOCALES) {
+      if (isZhLocale(loc)) continue;
+      const allLabels = Object.values(NAV_LABELS[loc]).join(' | ');
+      expect(allLabels).not.toMatch(/Kanban|カンバン|칸반|Multi-Base|Multi-Basis|Multi-Pangkalan|Workbench|ワークベンチ|워크벤치|RBAC/i);
+    }
     // Dynamic greeting interpolation
     expect(translateInline('早安，Alice', 'Good morning, Alice', 'th')).toBe('สวัสดีตอนเช้า, Alice');
     expect(translateInline('早安，Alice', 'Good morning, Alice', 'ja')).toBe('おはようございます, Alice');

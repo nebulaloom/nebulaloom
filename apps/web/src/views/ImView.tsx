@@ -2979,7 +2979,7 @@ export function ImView({
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-indigo-300">
-                {l('跨插件插槽：发送 OA 交互审批卡片', 'Send OA Approval Card')}
+                {l('跨插件插槽：发送 OA 交互审批卡片', 'Send Approval Card')}
               </span>
               <button
                 type="button"

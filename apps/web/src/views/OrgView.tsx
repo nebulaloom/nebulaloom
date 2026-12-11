@@ -1009,7 +1009,7 @@ export function OrgView({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <Users className="w-4 h-4 text-indigo-400 shrink-0" />
-              {l('组织架构、通讯录与权限管理', 'Organization, Directory & RBAC')}
+              {l('组织架构、通讯录与权限管理', 'People, Directory & Roles')}
             </h2>
             <div className="flex items-center gap-1.5 text-[11px]">
               <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700/80">
@@ -1028,7 +1028,7 @@ export function OrgView({
             {caps.canManageUsers || caps.canManageRoles || caps.canManageDepartments
               ? l(
                   '支持多级部门树、成员资料编辑、多角色分配、个人特例权限覆写（授予/禁用）、密码重置与强退会话。',
-                  'Manage department hierarchy, member profiles, multi-role RBAC, per-user permission overrides, password reset & sessions.'
+                  'Manage department hierarchy, member profiles, role-based permissions, per-user overrides, password resets & active sessions.'
                 )
               : l(
                   '企业通讯录视图：可按部门检索同事并一键发起私聊（需管理员权限方可调整成员与角色）。',

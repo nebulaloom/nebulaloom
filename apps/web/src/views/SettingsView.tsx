@@ -720,7 +720,7 @@ export function SettingsView({
               <p className="text-xs text-slate-400 mt-0.5">
                 {l(
                   '决定工作台快捷入口与聊天窗口顶栏「语音 / 视频呼叫」默认使用的音视频插件；也可在聊天窗口顶栏随时临时切换。',
-                  'Controls which RTC engine is used by default in Workbench and IM chat header calls (also switchable anytime from the chat header).'
+                  'Controls which RTC engine is used by default in Home and chat header calls (also switchable anytime from the chat header).'
                 )}
               </p>
             </div>
@@ -939,7 +939,7 @@ export function SettingsView({
           <div className="space-y-2 text-xs">
             {[
               ['⌘K / Ctrl+K', l('跨插件全局搜索', 'Global Search')],
-              ['⌘1 ~ ⌘5', l('快速切换工作台 / 消息 / 知识库 / 会议 / AI', 'Switch Workbench / Chat / Docs / Meet / AI')],
+              ['⌘1 ~ ⌘5', l('快速切换工作台 / 消息 / 知识库 / 会议 / AI', 'Switch Home / Chat / Docs / Meet / AI')],
               ['⌘, / Ctrl+,', l('打开外观与偏好设置', 'Open Appearance & Settings')],
               ['⌘B / Ctrl+B', l('折叠 / 展开左侧导航栏', 'Toggle Sidebar Collapse')],
               ['Esc', l('关闭当前弹窗或抽屉', 'Close Modal / Drawer')],

@@ -335,12 +335,12 @@ export function A2UiPageRenderer({
                 <button
                   type="button"
                   onClick={() => setViewMode('kanban')}
-                  title={l('看板视图', 'Kanban View')}
+                  title={l('看板视图', 'Board View')}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs cursor-pointer ${
                     viewMode === 'kanban' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Kanban className="w-3.5 h-3.5" /> {!compact && l('看板', 'Kanban')}
+                  <Kanban className="w-3.5 h-3.5" /> {!compact && l('看板', 'Board')}
                 </button>
               )}
               {allowedModes.includes('list') && (

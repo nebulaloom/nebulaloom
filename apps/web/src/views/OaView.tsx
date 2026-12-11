@@ -105,7 +105,7 @@ export function OaView({
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-5 overflow-y-auto h-full">
       <div>
-        <h2 className="text-xl font-bold text-white">{l('OA 行政审批流', 'OA Approval Workflows')}</h2>
+        <h2 className="text-xl font-bold text-white">{l('OA 行政审批流', 'Approvals')}</h2>
         <p className="text-xs text-slate-400 mt-1">
           {l(
             '演示“插件扩展插件”：独立数据 Schema 隔离 + 可选消费 cap:messaging/v1 推送群聊交互卡片 + 暴露 beforeApprove 扩展钩子。',
@@ -166,8 +166,8 @@ export function OaView({
         {items.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
             {l(
-              '暂无审批单，试试在上方发起一条，或让内置 AI Harness 帮你发起审批。',
-              'No approvals yet. Create one above or ask the built-in AI Harness to submit one.'
+              '暂无审批单，试试在上方发起一条，或让内置 AI 助手帮你发起审批。',
+              'No approvals yet. Create one above or ask the AI Assistant to submit one.'
             )}
           </div>
         )}

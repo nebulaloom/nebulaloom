@@ -54,7 +54,7 @@ interface DeliveryLog {
 const TOPIC_LABELS: Record<string, { zh: string; en: string }> = {
   '*': { zh: '全部事件 (*)', en: 'All Events (*)' },
   'im.message': { zh: '群聊/私聊消息', en: 'Direct / Group Messages' },
-  'oa.approval': { zh: 'OA 审批流变更', en: 'OA Approval Updates' },
+  'oa.approval': { zh: 'OA 审批流变更', en: 'Approval Updates' },
   'tasks.updated': { zh: '待办任务更新', en: 'Task Updates' },
   'docs.updated': { zh: '知识库文档更新', en: 'Knowledge Base Updates' },
   'rtc.tytalk.started': { zh: 'TyTalk 会议发起', en: 'TyTalk Meeting Started' },

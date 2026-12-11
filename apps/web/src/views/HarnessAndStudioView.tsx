@@ -842,7 +842,7 @@ export function HarnessAndStudioView({
         <div className="flex items-center gap-2 min-w-0">
           <Bot className="w-5 h-5 text-indigo-400 shrink-0" />
           <h2 className="text-base font-bold text-white truncate">
-            {l('内置 AI Harness & Plugin Studio', 'Built-In AI Harness & Plugin Studio')}
+            {l('内置 AI 助手 & 插件工坊', 'Built-In AI Studio & Plugin Builder')}
           </h2>
         </div>
         <div className="flex flex-wrap rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full">
@@ -1304,7 +1304,7 @@ export function HarnessAndStudioView({
                         ),
                         l(
                           '帮我做一个固定资产设备领用与归还管理插件，含资产编号、责任人、状态看板和 AI 查询工具',
-                          'Create a fixed asset checkout & return tracker plugin with asset tags, assignees, Kanban board, and AI query tools'
+                          'Create a fixed asset checkout & return tracker plugin with asset tags, assignees, status board, and AI query tools'
                         ),
                       ].map((ex) => (
                         <button

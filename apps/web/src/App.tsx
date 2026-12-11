@@ -1208,7 +1208,7 @@ function AuthenticatedWorkspaceApp() {
     const baseRoute = route.split('?')[0] ?? '/home';
     const section =
       baseRoute === '/home'
-        ? l('工作台', 'Workbench')
+        ? l('工作台', 'Home')
         : baseRoute === '/studio'
           ? l('插件工坊', 'Plugin Studio')
           : baseRoute === '/harness'
@@ -1427,11 +1427,11 @@ function AuthenticatedWorkspaceApp() {
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
 
   const currentNavTitle = (() => {
-    if (routePath === '/home') return l('工作台', 'Workbench');
+    if (routePath === '/home') return l('工作台', 'Home');
     if (routePath === '/studio') return l('零代码插件工坊', 'Plugin Studio');
-    if (routePath === '/harness') return 'AI Harness / Studio';
+    if (routePath === '/harness') return l('AI 助手', 'AI Studio');
     if (routePath === '/plugins') return l('插件与安全中心', 'Plugins & Security');
-    if (routePath === '/settings') return l('外观与偏好设置', 'Themes & Settings');
+    if (routePath === '/settings') return l('外观与偏好设置', 'Settings');
     const found = bootstrap.navItems.find((n) => n.route === routePath);
     return found ? localizeNavLabel(found.id, found.label) : brandName;
   })();
@@ -1447,19 +1447,19 @@ function AuthenticatedWorkspaceApp() {
     if (routeVal === '/tasks') return l('待办', 'Tasks');
     if (routeVal === '/calendar') return l('日历', 'Cal');
     if (routeVal === '/tytalk') return 'TyTalk';
-    if (routeVal === '/rtc-p2p') return l('音视频', 'P2P');
-    if (routeVal === '/base') return l('表格', 'Base');
+    if (routeVal === '/rtc-p2p') return l('音视频', 'Calls');
+    if (routeVal === '/base') return l('表格', 'Tables');
     if (routeVal === '/minutes') return l('纪要', 'Notes');
-    if (routeVal === '/oa') return l('审批', 'OA');
+    if (routeVal === '/oa') return l('审批', 'Approve');
     if (routeVal === '/mail') return l('邮箱', 'Mail');
-    if (routeVal === '/automation') return l('自动化', 'Flow');
+    if (routeVal === '/automation') return l('自动化', 'Auto');
     if (routeVal === '/openclaw') return 'Claw';
     if (routeVal === '/integrations') return l('机器人', 'Bots');
-    if (routeVal === '/org') return l('组织', 'Org');
+    if (routeVal === '/org') return l('组织', 'People');
     if (routeVal === '/studio') return l('工坊', 'Studio');
     if (routeVal === '/harness') return 'AI';
-    if (routeVal === '/plugins') return l('插件', 'Apps');
-    if (routeVal === '/settings') return l('设置', 'Prefs');
+    if (routeVal === '/plugins') return l('插件', 'Plugins');
+    if (routeVal === '/settings') return l('设置', 'Settings');
     return localizeNavLabel(itemId, fallback).slice(0, 4);
   };
 
@@ -3603,7 +3603,7 @@ function AuthenticatedWorkspaceApp() {
                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
               >
                 <BookOpen className="w-4 h-4 text-sky-400 shrink-0" />
-                <span>{l('打开知识库文档', 'Knowledge Docs')}</span>
+                <span>{l('打开知识库文档', 'Open Docs')}</span>
               </button>
               <button
                 type="button"

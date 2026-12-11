@@ -420,7 +420,7 @@ export function BaseView({
         <div className="flex items-center justify-between px-3.5 py-3 border-b border-slate-800/70">
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Table2 className="h-4 w-4 text-indigo-400" />
-            <span>{l('多维表格', 'Multi-Base')}</span>
+            <span>{l('多维表格', 'Tables')}</span>
           </div>
           <button
             onClick={() => setCreateTableOpen(true)}
@@ -464,7 +464,7 @@ export function BaseView({
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-lg">{table?.icon ?? '📊'}</span>
             <div className="min-w-0">
-              <h1 className="text-sm font-semibold truncate">{table?.name ?? l('多维表格', 'Base')}</h1>
+              <h1 className="text-sm font-semibold truncate">{table?.name ?? l('多维表格', 'Tables')}</h1>
               {table?.description && (
                 <p className="text-[11px] text-slate-400 truncate max-w-md">{table.description}</p>
               )}
@@ -475,7 +475,7 @@ export function BaseView({
           <div className="flex items-center gap-1 rounded-xl bg-slate-900/90 p-1 border border-slate-800">
             {[
               { id: 'grid', label: l('表格', 'Grid'), icon: FileSpreadsheet },
-              { id: 'kanban', label: l('看板', 'Kanban'), icon: Kanban },
+              { id: 'kanban', label: l('看板', 'Board'), icon: Kanban },
               { id: 'timeline', label: l('甘特', 'Timeline'), icon: GanttChart },
               { id: 'form', label: l('表单', 'Form'), icon: FormInput },
             ].map((v) => {
@@ -569,7 +569,7 @@ export function BaseView({
             </div>
           ) : !table ? (
             <div className="text-center py-16 text-slate-400 text-sm">
-              {l('尚未创建多维表格，点击左上角新建一个吧', 'No Base tables yet. Click New to start.')}
+              {l('尚未创建多维表格，点击左上角新建一个吧', 'No tables yet. Click New to create one.')}
             </div>
           ) : activeViewType === 'grid' ? (
             /* ─── GRID VIEW ─── */
@@ -807,7 +807,7 @@ export function BaseView({
               </div>
             ) : (
               <div className="text-center py-16 text-slate-400 text-xs">
-                {l('当前表缺少状态或单选字段，请先添加一个单选/状态字段以启用看板视图。', 'Add a status or select field to enable Kanban view.')}
+                {l('当前表缺少状态或单选字段，请先添加一个单选/状态字段以启用看板视图。', 'Add a status or single-select field to enable Board view.')}
               </div>
             )
           ) : activeViewType === 'timeline' ? (
@@ -1087,7 +1087,7 @@ export function BaseView({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{l('新建多维表格', 'Create Multi-Base Table')}</h3>
+              <h3 className="text-sm font-semibold">{l('新建多维表格', 'New Table')}</h3>
               <button onClick={() => setCreateTableOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="h-4 w-4" />
               </button>

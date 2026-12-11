@@ -154,7 +154,7 @@ export function HomeDashboardView({
   onNavigate: (route: string) => void;
   onOpenSearch: () => void;
 }) {
-  const { locale, l, localizeNavLabel, localizeText } = useI18n();
+  const { locale, isZh, l, localizeNavLabel, localizeText } = useI18n();
   const currentUserId = bootstrap.principal?.id;
   const cachedSnap = readHotCache<HomeDashboardSnapshot>('home:dashboard', currentUserId);
   const {
@@ -397,7 +397,9 @@ export function HomeDashboardView({
             <div className="min-w-0">
               <div className="text-[11px] text-slate-400">{dateLabel}</div>
               <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight mt-0.5 truncate">
-                {greeting}，{bootstrap.principal?.displayName}
+                {isZh
+                  ? `${greeting}，${bootstrap.principal?.displayName}`
+                  : `${greeting}, ${bootstrap.principal?.displayName}`}
               </h1>
             </div>
 

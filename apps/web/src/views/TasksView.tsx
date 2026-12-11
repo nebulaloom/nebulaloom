@@ -265,7 +265,7 @@ export function TasksView({
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <div className="inline-flex items-center gap-2 shrink-0">
               <CheckSquare className="h-4 w-4 text-emerald-400 shrink-0" />
-              <h1 className="text-sm font-semibold whitespace-nowrap">{l('待办与任务看板', 'Tasks & Kanban')}</h1>
+              <h1 className="text-sm font-semibold whitespace-nowrap">{l('待办与任务看板', 'Tasks & Boards')}</h1>
             </div>
             <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-xs shrink-0">
               <button
@@ -305,7 +305,7 @@ export function TasksView({
                 }`}
               >
                 <Kanban className="h-3.5 w-3.5 shrink-0" />
-                {l('看板', 'Kanban')}
+                {l('看板', 'Board')}
               </button>
               <button
                 onClick={() => setViewMode('list')}

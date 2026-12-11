@@ -151,7 +151,7 @@ export function WorkspaceCopilotDrawer({
               <div className="rounded-2xl border border-indigo-500/25 bg-indigo-950/20 p-4 text-xs text-slate-300 leading-relaxed">
                 {l(
                   '你可以用自然语言向我提问组织内的任何信息。每次检索均严格遵循当前账号的 RBAC 与团队隔离权限，并附带可点击直达的来源引用卡片。快捷键 ⌘J / Ctrl+J 可随时呼出。',
-                  'Ask anything across your workspace. Every lookup respects your RBAC & workspace boundaries and returns clickable source citations. Shortcut: ⌘J / Ctrl+J.'
+                  'Ask anything across your workspace. Every lookup respects your role & workspace permissions and returns clickable source citations. Shortcut: ⌘J / Ctrl+J.'
                 )}
               </div>
               <div className="space-y-2">

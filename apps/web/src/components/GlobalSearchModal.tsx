@@ -119,7 +119,7 @@ export function GlobalSearchModal({
         key: 'act:new-task',
         group: 'action',
         title: l('新建待办任务', 'Create New Task'),
-        subtitle: l('前往待办看板并打开新建弹窗', 'Open Tasks & Kanban create modal'),
+        subtitle: l('前往待办看板并打开新建弹窗', 'Create a new task'),
         badge: l('快捷', 'Quick'),
         icon: 'task',
         keywords: 'task todo 新建 待办 任务',
@@ -131,7 +131,7 @@ export function GlobalSearchModal({
       {
         key: 'act:docs',
         group: 'action',
-        title: l('打开知识库文档', 'Open Knowledge Docs'),
+        title: l('打开知识库文档', 'Open Docs'),
         subtitle: l('富文本、在线表格与 PDF 协作', 'Rich docs, sheets & PDFs'),
         icon: 'doc',
         keywords: 'doc wiki sheet excel 知识库 文档 表格',
@@ -200,7 +200,7 @@ export function GlobalSearchModal({
 
   const appEntries = useMemo<PaletteEntry[]>(() => {
     const builtIns: Array<{ route: string; title: string; keywords: string }> = [
-      { route: '/home', title: l('工作台首页', 'Workbench Home'), keywords: 'home workbench 工作台 首页' },
+      { route: '/home', title: l('工作台首页', 'Home'), keywords: 'home workbench 工作台 首页' },
       { route: '/harness', title: 'AI Studio', keywords: 'ai studio model agent 模型 助手' },
       { route: '/plugins', title: l('插件与安全中心', 'Plugins & Security'), keywords: 'plugin market security 插件 市场 安全' },
       { route: '/settings', title: l('外观与偏好设置', 'Settings & Preferences'), keywords: 'settings config 设置 偏好' },
@@ -422,7 +422,7 @@ export function GlobalSearchModal({
               {l('执行', 'Run')}
             </span>
             <span className="truncate">
-              {l('跨插件检索 + 快捷命令 · RBAC/ACL', 'Unified Search & Commands · RBAC/ACL')}
+              {l('跨插件检索 + 快捷命令 · 权限隔离', 'Unified Search & Commands · Role-Aware')}
             </span>
           </span>
           <span className="whitespace-nowrap shrink-0">{l('ESC 关闭', 'ESC')}</span>
