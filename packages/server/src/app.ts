@@ -142,7 +142,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '0.1.11';
+    return '0.1.12';
   })();
   const protocolVersion = 2;
   const minClientVersion = (

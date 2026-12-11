@@ -3,6 +3,14 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v0.1.12] - 2026-12-11
+
+- 屏幕共享音画同步与流畅度全面升级：新增基于 WebRTC 实时 `getStats()` 的共享音轨（`music`）动态播放延迟对齐（人声 `mic` 保持 `0ms` 超低延迟），视频接收缓冲由 `220ms` 优化至 `100ms`，彻底解决共享屏幕声音快于画面的不同步问题
+- 屏幕共享编码与采集卡顿根治：透传 `screen_mode`（文档清晰 / 视频流畅）至 TyTalk SFU 智能择优（移动端优先轻量 `VP8`、桌面视频优先硬件 `H.264`、桌面文档保持 `VP9` 锐利文字），Android / macOS 原生共享改用离线线程 `createImageBitmap` 异步帧解码并收紧 PCM 音频环形缓冲防漂移
+- 客户端自动更新体验升级：接入国内自建 `/updates` 镜像优先与 3 级源容灾、清晰区分「已是最新 / 有新版本 / 网络暂不可达」状态，并支持自动化版本留存清理
+- 服务端新增本机管理员密码应急重置 CLI（`0600` Unix Socket + 离线库回退）、一次性重置开关与强制改密安全门控
+- OpenClaw 双向图片与附件媒体链路打通、共享机器人默认支持私聊，并修复移动端群聊/私聊气泡右侧裁切问题
+
 ## [v0.1.11] - 2026-12-11
 
 - 修复桌面端（macOS / Windows）与移动端连接自部署服务端时因跨源预检漏放行 `X-NebulaLoom-Locale` 导致的 `Failed to fetch` 问题，并移除客户端冗余非标请求头保持向后兼容
