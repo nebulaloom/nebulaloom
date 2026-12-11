@@ -164,6 +164,48 @@ function rowToRun(r: RunRow): AutomationRunRecord {
   };
 }
 
+function extractReadableText(val: unknown, depth = 0): string {
+  if (val === null || val === undefined || depth > 4) return '';
+  if (typeof val === 'string') {
+    const s = val.trim();
+    return s === '[object Object]' ? '' : s;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => extractReadableText(item, depth + 1))
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    for (const key of [
+      'text',
+      'content',
+      'message',
+      'summary',
+      'contentMarkdown',
+      'markdown',
+      'body',
+      'result',
+      'answer',
+      'output',
+    ]) {
+      if (rec[key] !== undefined && rec[key] !== null) {
+        const extracted = extractReadableText(rec[key], depth + 1);
+        if (extracted) return extracted;
+      }
+    }
+    try {
+      const s = JSON.stringify(val, null, 2);
+      return s === '{}' || s === '[]' ? '' : s;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 function normalizeSteps(raw: unknown): AutomationStep[] {
   if (!Array.isArray(raw)) return [];
   const allowedKinds = new Set([
@@ -184,14 +226,49 @@ function normalizeSteps(raw: unknown): AutomationStep[] {
     const rawId = String(obj.id ?? `step_${idx + 1}`)
       .trim()
       .replace(/[^a-zA-Z0-9_-]/g, '_');
+    const config: Record<string, unknown> =
+      obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config)
+        ? { ...(obj.config as Record<string, unknown>) }
+        : {};
+
+    // Normalize common LLM config field aliases on built-in plugin_action presets
+    if (kind === 'plugin_action') {
+      const preset = String(config.preset ?? '').trim();
+      if (preset === 'im.send_message') {
+        if (!config.text) {
+          const alias = config.content ?? config.message ?? config.body ?? config.summary;
+          if (alias !== undefined) config.text = alias;
+          else if (idx > 0) config.text = '{{prev.text}}';
+        }
+      } else if (preset === 'im.send_card') {
+        if (!config.summary) {
+          const alias = config.content ?? config.text ?? config.message ?? config.body;
+          if (alias !== undefined) config.summary = alias;
+          else if (idx > 0) config.summary = '{{prev.text}}';
+        }
+      } else if (preset === 'docs.create_document') {
+        if (!config.contentMarkdown) {
+          const alias = config.content ?? config.markdown ?? config.text ?? config.body;
+          if (alias !== undefined) config.contentMarkdown = alias;
+          else if (idx > 0) config.contentMarkdown = '{{prev.text}}';
+        }
+      } else if (preset === 'tasks.create_task') {
+        if (!config.title) {
+          const alias = config.name ?? config.subject;
+          if (alias !== undefined) config.title = alias;
+        }
+        if (!config.description) {
+          const alias = config.content ?? config.text ?? config.body;
+          if (alias !== undefined) config.description = alias;
+        }
+      }
+    }
+
     return {
       id: rawId || `step_${idx + 1}`,
       name: String(obj.name ?? `步骤 ${idx + 1}`).trim().slice(0, 80) || `步骤 ${idx + 1}`,
       kind: kind as AutomationStep['kind'],
-      config:
-        obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config)
-          ? (obj.config as Record<string, unknown>)
-          : {},
+      config,
     };
   });
 }
@@ -521,13 +598,20 @@ export const automationPlugin = definePlugin({
       resolvedCfg: Record<string, unknown>,
       principal: Principal,
       flowUri: string,
-      dryRun: boolean
+      dryRun: boolean,
+      prevOutput?: unknown
     ): Promise<unknown> => {
       const preset = String(resolvedCfg.preset ?? 'plugin.invoke').trim();
 
       if (preset === 'im.send_message') {
         const channelId = String(resolvedCfg.channelId ?? 'chn_general').trim() || 'chn_general';
-        const text = String(resolvedCfg.text ?? '').trim();
+        const text =
+          extractReadableText(resolvedCfg.text) ||
+          extractReadableText(resolvedCfg.content) ||
+          extractReadableText(resolvedCfg.message) ||
+          extractReadableText(resolvedCfg.body) ||
+          extractReadableText(resolvedCfg.summary) ||
+          extractReadableText(prevOutput);
         if (!text) throw new Error('im.send_message 缺少消息正文 (text)');
         if (dryRun) return { dryRun: true, preset, channelId, text };
         const im = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
@@ -544,7 +628,14 @@ export const automationPlugin = definePlugin({
         const channelId = String(resolvedCfg.channelId ?? 'chn_general').trim() || 'chn_general';
         const title = String(resolvedCfg.title ?? step.name).trim();
         const subtitle = String(resolvedCfg.subtitle ?? '由 NebulaLoom 自动化流推送').trim();
-        const summary = String(resolvedCfg.summary ?? '').trim() || '执行完成';
+        const summary =
+          extractReadableText(resolvedCfg.summary) ||
+          extractReadableText(resolvedCfg.text) ||
+          extractReadableText(resolvedCfg.content) ||
+          extractReadableText(resolvedCfg.message) ||
+          extractReadableText(resolvedCfg.body) ||
+          extractReadableText(prevOutput) ||
+          '执行完成';
         const badge = String(resolvedCfg.badge ?? '自动化').trim();
         const rawTone = String(resolvedCfg.tone ?? 'info');
         const tone = (['info', 'success', 'warning', 'danger', 'neutral'].includes(rawTone)
@@ -569,8 +660,15 @@ export const automationPlugin = definePlugin({
       }
 
       if (preset === 'docs.create_document') {
-        const title = String(resolvedCfg.title ?? `自动化文档 · ${new Date().toISOString().slice(0, 10)}`).trim();
-        const contentMarkdown = String(resolvedCfg.contentMarkdown ?? '').trim();
+        const title =
+          String(resolvedCfg.title ?? resolvedCfg.name ?? `自动化文档 · ${new Date().toISOString().slice(0, 10)}`).trim();
+        const contentMarkdown =
+          extractReadableText(resolvedCfg.contentMarkdown) ||
+          extractReadableText(resolvedCfg.content) ||
+          extractReadableText(resolvedCfg.markdown) ||
+          extractReadableText(resolvedCfg.text) ||
+          extractReadableText(resolvedCfg.body) ||
+          extractReadableText(prevOutput);
         const spaceId = resolvedCfg.spaceId ? String(resolvedCfg.spaceId).trim() : undefined;
         if (dryRun) return { dryRun: true, preset, title, contentMarkdownPreview: contentMarkdown.slice(0, 300) };
         const docs = ctx.capabilities.get<DocsCapabilityV1>('cap:docs/v1');
@@ -624,9 +722,14 @@ export const automationPlugin = definePlugin({
       }
 
       if (preset === 'tasks.create_task') {
-        const title = String(resolvedCfg.title ?? '').trim();
+        const title = String(resolvedCfg.title ?? resolvedCfg.name ?? resolvedCfg.subject ?? '').trim();
         if (!title) throw new Error('tasks.create_task 缺少任务标题 (title)');
-        const description = resolvedCfg.description ? String(resolvedCfg.description) : undefined;
+        const description =
+          extractReadableText(resolvedCfg.description) ||
+          extractReadableText(resolvedCfg.content) ||
+          extractReadableText(resolvedCfg.text) ||
+          extractReadableText(resolvedCfg.body) ||
+          undefined;
         const rawPrio = String(resolvedCfg.priority ?? 'medium');
         const priority = (['low', 'medium', 'high', 'urgent'].includes(rawPrio)
           ? rawPrio
@@ -830,7 +933,7 @@ export const automationPlugin = definePlugin({
             prevOutput = aiOut;
           } else if (step.kind === 'plugin_action') {
             const resolved = resolveTemplates(step.config, scope);
-            const output = await executePluginActionStep(step, resolved, principal, flowUri, dryRun);
+            const output = await executePluginActionStep(step, resolved, principal, flowUri, dryRun, prevOutput);
             stepLogs.push({
               stepId: step.id,
               stepName: step.name,
@@ -1792,11 +1895,18 @@ export const automationPlugin = definePlugin({
 规则：
 - ${scheduleHint || '如果用户描述了定时任务，请设置 triggerType="schedule" 及 UTC 5 段 cronExpr 与 scheduleLabel。'}
 - script 节点的 config.code 必须定义同步函数 function run({ trigger, steps, prev, state, utils }) { ... return {...}; }，禁止使用 process/require/fetch/async。
-- plugin_action 支持 preset: "tasks.list_tasks" | "tasks.create_task" | "docs.create_document" | "docs.search_documents" | "im.send_message" | "im.send_card"。
+- plugin_action 支持的 preset 与严格字段规范：
+  * "im.send_message": { "preset": "im.send_message", "channelId": "chn_general", "text": "{{steps.<ai_step_id>.output.text}}" }（正文必须用 text 字段）
+  * "im.send_card": { "preset": "im.send_card", "channelId": "chn_general", "title": "标题", "summary": "{{steps.<ai_step_id>.output.text}}" }
+  * "docs.create_document": { "preset": "docs.create_document", "title": "文档标题", "contentMarkdown": "{{steps.<ai_step_id>.output.text}}" }
+  * "docs.search_documents": { "preset": "docs.search_documents", "query": "关键词", "limit": 10 }
+  * "tasks.list_tasks": { "preset": "tasks.list_tasks", "status": "todo", "limit": 50 }
+  * "tasks.create_task": { "preset": "tasks.create_task", "title": "任务标题", "description": "详情", "priority": "medium" }
+- ai_process 节点输出格式为 { "text": "...", "modelId": "..." }，后续节点引用 AI 输出请使用 {{steps.<id>.output.text}} 或 {{prev.text}}。
 - ${composerOptions.useKnowledgeBase ? '用户已勾选「企业知识库」，请包含 docs.search_documents 或 docs.create_document 步骤。' : ''}
 - ${composerOptions.channelId ? `推送群消息请使用 channelId: "${composerOptions.channelId}"。` : ''}
 - ${modelId ? `ai_process 节点请设置 modelId: "${modelId}"。` : ''}
-- 可用模板插值 {{trigger.xxx}}、{{steps.<id>.output.xxx}}。`;
+- 可用模板插值 {{trigger.xxx}}、{{steps.<id>.output.xxx}}、{{prev.text}}。`;
             const res = await aiCap.completeText({
               modelId: picked.id,
               systemPrompt: sys,

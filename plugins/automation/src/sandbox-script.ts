@@ -11,6 +11,8 @@ export interface TemplateScope {
   now: string;
 }
 
+const TEXT_FIELD_ALIASES = new Set(['content', 'message', 'result', 'answer', 'summary', 'body']);
+
 /** Safely reads nested properties like `trigger.data.amount` or `steps.stats.output.count`. */
 export function getByPath(root: unknown, rawPath: string): unknown {
   const path = rawPath.trim();
@@ -24,7 +26,31 @@ export function getByPath(root: unknown, rawPath: string): unknown {
     if (cur === null || cur === undefined) return undefined;
     if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return undefined;
     if (typeof cur === 'object') {
-      cur = (cur as Record<string, unknown>)[seg];
+      const rec = cur as Record<string, unknown>;
+      if (rec[seg] !== undefined) {
+        cur = rec[seg];
+      } else if (
+        seg !== 'output' &&
+        rec.output &&
+        typeof rec.output === 'object' &&
+        (rec.output as Record<string, unknown>)[seg] !== undefined
+      ) {
+        // Tolerate LLM omitting `.output` (e.g. `steps.gen.text` -> `steps.gen.output.text`)
+        cur = (rec.output as Record<string, unknown>)[seg];
+      } else if (TEXT_FIELD_ALIASES.has(seg) && typeof rec.text === 'string') {
+        // Tolerate LLM guessing `.content`/`.result`/`.message` on `ai_process` output `{ text }`
+        cur = rec.text;
+      } else if (
+        seg !== 'output' &&
+        TEXT_FIELD_ALIASES.has(seg) &&
+        rec.output &&
+        typeof rec.output === 'object' &&
+        typeof (rec.output as Record<string, unknown>).text === 'string'
+      ) {
+        cur = (rec.output as Record<string, unknown>).text;
+      } else {
+        return undefined;
+      }
     } else {
       return undefined;
     }
@@ -49,6 +75,10 @@ export function resolveTemplates<T = unknown>(input: T, scope: TemplateScope): T
       const val = getByPath(scope, expr);
       if (val === undefined || val === null) return '';
       if (typeof val === 'object') {
+        const rec = val as Record<string, unknown>;
+        if (typeof rec.text === 'string' && rec.text.trim()) {
+          return rec.text;
+        }
         try {
           return JSON.stringify(val);
         } catch {

@@ -483,5 +483,57 @@ describe('Programmable Automation & Custom Business-Script Plugin (official.auto
     }>('official.automation', 'run_flow', { flowId: autoCreated.flow.id, dryRun: false }, owner);
     expect(runRes.run.errorMessage).toBeNull();
     expect(runRes.run.status).toBe('succeeded');
+
+    // Regression: LLM-generated im.send_message using alias field (`content`), omitted `.output`,
+    // or empty resolved template falls back cleanly to previous AI step text instead of failing.
+    const aliasFlow = await bundle.kernel.invokeAction<{ flow: { id: string } }>(
+      'official.automation',
+      'create_flow',
+      {
+        name: '能力介绍助手回归测试',
+        triggerType: 'manual',
+        steps: [
+          {
+            id: 'gen_intro',
+            name: '生成能力说明',
+            kind: 'ai_process',
+            config: { prompt: '请用一句话介绍 NebulaLoom 自动化流能力' },
+          },
+          {
+            id: 'push_alias',
+            name: '推送能力介绍(别名字段)',
+            kind: 'plugin_action',
+            config: {
+              preset: 'im.send_message',
+              channelId: 'chn_general',
+              content: '{{steps.gen_intro.content}}',
+            },
+          },
+          {
+            id: 'push_fallback',
+            name: '推送能力介绍(兜底前序输出)',
+            kind: 'plugin_action',
+            config: {
+              preset: 'im.send_message',
+              channelId: 'chn_general',
+              text: '{{steps.gen_intro.output.missing_key}}',
+            },
+          },
+        ],
+      },
+      owner
+    );
+    const aliasRun = await bundle.kernel.invokeAction<{
+      run: {
+        status: string;
+        errorMessage?: string | null;
+        stepLogs: Array<{ stepId: string; status: string; output?: Record<string, unknown> }>;
+      };
+    }>('official.automation', 'run_flow', { flowId: aliasFlow.flow.id, dryRun: true }, owner);
+    expect(aliasRun.run.errorMessage).toBeNull();
+    expect(aliasRun.run.status).toBe('succeeded');
+    expect(String(aliasRun.run.stepLogs[1]?.output?.text ?? '')).not.toBe('');
+    expect(String(aliasRun.run.stepLogs[1]?.output?.text ?? '')).not.toContain('[object Object]');
+    expect(String(aliasRun.run.stepLogs[2]?.output?.text ?? '')).not.toBe('');
   });
 });
