@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createNebulaLoomServer } from '@nebulaloom/server';
 import {
@@ -527,6 +530,306 @@ describe('OpenClaw Diagnostics, Preflight, 4-State Status & Sharing DM Allowlist
 
       const bobDmDenied = await invokeAs(running.url, bobToken, 'official.openclaw', 'open_dm', { botId });
       expect(bobDmDenied.status).toBe(403);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it('defaults shared bots to dm_policy=shared (shared = can DM), auto-promotes on visibility->shared, and migrates legacy managers+shared rows on startup', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'nebulaloom-openclaw-mig-'));
+    try {
+      const bundle1 = await createNebulaLoomServer({
+        dataDir: tempDir,
+        autoEnablePlugins: ['official.auth-org', 'official.im', 'official.openclaw'],
+      });
+      const port1 = await getFreePort();
+      const running1 = await bundle1.listen({ host: '127.0.0.1', port: port1 });
+
+      let aliceId = '';
+      let legacyManagersBotId = '';
+      let legacyAllBotId = '';
+      let untouchedManagersBotId = '';
+      try {
+        const setupRes = await fetch(`${running1.url}/api/auth/setup-admin`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'admin', displayName: '管理员', password: 'Password123!' }),
+        });
+        const adminToken = ((await setupRes.json()) as { session: { token: string } }).session.token;
+
+        const createAlice = await invokeAs(running1.url, adminToken, 'official.auth-org', 'create_user', {
+          username: 'alice',
+          displayName: '普通成员Alice',
+          password: 'Password123!',
+          roles: ['member'],
+        });
+        await invokeAs(running1.url, adminToken, 'official.auth-org', 'create_user', {
+          username: 'bob',
+          displayName: '未共享成员Bob',
+          password: 'Password123!',
+          roles: ['member'],
+        });
+        aliceId = (createAlice.json.result?.user as { id: string }).id;
+
+        const loginAs = async (username: string) => {
+          const res = await fetch(`${running1.url}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username, password: 'Password123!' }),
+          });
+          return ((await res.json()) as { session: { token: string } }).session.token;
+        };
+        const aliceToken = await loginAs('alice');
+        const bobToken = await loginAs('bob');
+
+        // 1. Creating a shared bot without explicit dmPolicy defaults to 'shared' (never 'managers')
+        const sharedBotRes = await invokeAs(running1.url, adminToken, 'official.openclaw', 'create_bot', {
+          name: '默认共享即单聊助手',
+          handle: 'default-shared',
+          visibility: 'shared',
+          sharedUserIds: [aliceId],
+        });
+        expect(sharedBotRes.status).toBe(200);
+        const sharedBot = sharedBotRes.json.result?.bot as { id: string; dmPolicy: string };
+        expect(sharedBot.dmPolicy).toBe('shared');
+
+        // Alice can immediately 1-on-1 DM without any allowlist setup; unshared Bob is blocked
+        const aliceDmNow = await invokeAs(running1.url, aliceToken, 'official.openclaw', 'open_dm', {
+          botId: sharedBot.id,
+        });
+        expect(aliceDmNow.status).toBe(200);
+        const bobDmNow = await invokeAs(running1.url, bobToken, 'official.openclaw', 'open_dm', {
+          botId: sharedBot.id,
+        });
+        expect(bobDmNow.status).toBe(403);
+
+        // 2. Upgrading a private bot to visibility='shared' without dmPolicy auto-promotes to 'shared'
+        const privBotRes = await invokeAs(running1.url, adminToken, 'official.openclaw', 'create_bot', {
+          name: '私有转共享助手',
+          handle: 'priv-to-shared',
+          visibility: 'private',
+        });
+        const privBotId = (privBotRes.json.result?.bot as { id: string }).id;
+        const promoted = await invokeAs(running1.url, adminToken, 'official.openclaw', 'update_bot', {
+          botId: privBotId,
+          visibility: 'shared',
+          sharedUserIds: [aliceId],
+        });
+        expect(promoted.status).toBe(200);
+        expect((promoted.json.result?.bot as { dmPolicy: string }).dmPolicy).toBe('shared');
+        const alicePromotedDm = await invokeAs(running1.url, aliceToken, 'official.openclaw', 'open_dm', {
+          botId: privBotId,
+        });
+        expect(alicePromotedDm.status).toBe(200);
+
+        // 3. Seed legacy rows to verify startup migration:
+        //    (a) dm_policy='managers' with non-empty shared_user_ids_json -> should migrate to 'shared'
+        //    (b) visibility='shared' with dm_policy='all' -> should normalize to 'shared'
+        //    (c) visibility='workspace' with dm_policy='managers' and empty shared_user_ids -> stays 'managers'
+        const leg1 = await invokeAs(running1.url, adminToken, 'official.openclaw', 'create_bot', {
+          name: '老版本管理员策略共享机器人',
+          handle: 'legacy-mgr-shared',
+          visibility: 'shared',
+          sharedUserIds: [aliceId],
+          dmPolicy: 'managers',
+        });
+        legacyManagersBotId = (leg1.json.result?.bot as { id: string }).id;
+
+        const leg2 = await invokeAs(running1.url, adminToken, 'official.openclaw', 'create_bot', {
+          name: '临时all共享机器人',
+          handle: 'legacy-all-shared',
+          visibility: 'shared',
+          sharedUserIds: [aliceId],
+          dmPolicy: 'all',
+        });
+        legacyAllBotId = (leg2.json.result?.bot as { id: string }).id;
+
+        const leg3 = await invokeAs(running1.url, adminToken, 'official.openclaw', 'create_bot', {
+          name: '全员可见仅管理员单聊',
+          handle: 'ws-mgr-only',
+          visibility: 'workspace',
+          dmPolicy: 'managers',
+        });
+        untouchedManagersBotId = (leg3.json.result?.bot as { id: string }).id;
+      } finally {
+        await running1.close();
+      }
+
+      // Restart server on the same dataDir -> plugin setup() executes legacy migration automatically
+      const bundle2 = await createNebulaLoomServer({
+        dataDir: tempDir,
+        autoEnablePlugins: ['official.auth-org', 'official.im', 'official.openclaw'],
+      });
+      const port2 = await getFreePort();
+      const running2 = await bundle2.listen({ host: '127.0.0.1', port: port2 });
+      try {
+        const login = async (username: string) => {
+          const res = await fetch(`${running2.url}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username, password: 'Password123!' }),
+          });
+          return ((await res.json()) as { session: { token: string } }).session.token;
+        };
+        const adminToken = await login('admin');
+        const aliceToken = await login('alice');
+
+        const listAdmin = await invokeAs(running2.url, adminToken, 'official.openclaw', 'list_bots');
+        const bots = listAdmin.json.result?.bots as Array<{ id: string; dmPolicy: string }>;
+        expect(bots.find((b) => b.id === legacyManagersBotId)?.dmPolicy).toBe('shared');
+        expect(bots.find((b) => b.id === legacyAllBotId)?.dmPolicy).toBe('shared');
+        expect(bots.find((b) => b.id === untouchedManagersBotId)?.dmPolicy).toBe('managers');
+
+        // Migrated bot now allows Alice to DM immediately
+        const aliceMigratedDm = await invokeAs(running2.url, aliceToken, 'official.openclaw', 'open_dm', {
+          botId: legacyManagersBotId,
+        });
+        expect(aliceMigratedDm.status).toBe(200);
+      } finally {
+        await running2.close();
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows any group member (even when NOT in sharedUserIds) to @mention a group bot and receive its reply', async () => {
+    const bundle = await createNebulaLoomServer({
+      autoEnablePlugins: ['official.auth-org', 'official.im', 'official.openclaw'],
+    });
+    const port = await getFreePort();
+    const running = await bundle.listen({ host: '127.0.0.1', port });
+
+    try {
+      const setupRes = await fetch(`${running.url}/api/auth/setup-admin`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', displayName: '管理员', password: 'Password123!' }),
+      });
+      const adminToken = ((await setupRes.json()) as { session: { token: string } }).session.token;
+
+      const createAlice = await invokeAs(running.url, adminToken, 'official.auth-org', 'create_user', {
+        username: 'alice',
+        displayName: '共享成员Alice',
+        password: 'Password123!',
+        roles: ['member'],
+      });
+      const createBob = await invokeAs(running.url, adminToken, 'official.auth-org', 'create_user', {
+        username: 'bob',
+        displayName: '非共享群成员Bob',
+        password: 'Password123!',
+        roles: ['member'],
+      });
+      const aliceId = (createAlice.json.result?.user as { id: string }).id;
+      const bobId = (createBob.json.result?.user as { id: string }).id;
+
+      const bobLogin = await fetch(`${running.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'bob', password: 'Password123!' }),
+      });
+      const bobToken = ((await bobLogin.json()) as { session: { token: string } }).session.token;
+
+      // Bot is shared ONLY with Alice (NOT Bob!)
+      const created = await invokeAs(running.url, adminToken, 'official.openclaw', 'create_bot', {
+        name: '群协作龙虾',
+        handle: 'group-claw',
+        visibility: 'shared',
+        sharedUserIds: [aliceId],
+        groupTriggerMode: 'mention',
+      });
+      expect(created.status).toBe(200);
+      const { bot, botToken } = created.json.result as {
+        bot: { id: string; handle: string };
+        botToken: string;
+      };
+
+      // Create a project group containing admin, alice, bob, and invite the bot into the group
+      const groupRes = await invokeAs(running.url, adminToken, 'official.im', 'create_group', {
+        name: '研发联调群',
+        memberIds: [aliceId, bobId],
+      });
+      expect(groupRes.status).toBe(200);
+      const groupId = (groupRes.json.result?.channel as { id: string }).id;
+
+      const joinRes = await invokeAs(running.url, adminToken, 'official.openclaw', 'join_group', {
+        botId: bot.id,
+        channelId: groupId,
+      });
+      expect(joinRes.status).toBe(200);
+
+      // Bob is NOT shared -> Bob still cannot 1-on-1 DM the bot
+      const bobDmRes = await invokeAs(running.url, bobToken, 'official.openclaw', 'open_dm', {
+        botId: bot.id,
+      });
+      expect(bobDmRes.status).toBe(403);
+
+      // Yet Bob CAN see the bot in IM candidates (for group @mention autocomplete) with canDirectChat=false
+      const bobCandidates = await invokeAs(running.url, bobToken, 'official.im', 'list_candidates');
+      const botCandidate = (
+        bobCandidates.json.result?.users as Array<{ id: string; canDirectChat?: boolean; isBot?: boolean }>
+      ).find((u) => u.id === bot.id);
+      expect(botCandidate?.isBot).toBe(true);
+      expect(botCandidate?.canDirectChat).toBe(false);
+
+      // Connect OpenClaw stream for the bot
+      const inboundFrames: Array<Record<string, unknown>> = [];
+      const ws = new WebSocket(
+        `${running.url.replace('http://', 'ws://')}/ws/openclaw?token=${encodeURIComponent(botToken)}`
+      );
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener('error', reject, { once: true });
+        ws.addEventListener('message', (ev) => {
+          const frame = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          if (frame.type === 'hello') resolve();
+          else inboundFrames.push(frame);
+        });
+      });
+
+      // Non-shared group member Bob @mentions the bot in the group!
+      const sendRes = await invokeAs(running.url, bobToken, 'official.im', 'send_message', {
+        channelId: groupId,
+        text: '@group-claw 请总结一下今天的联调状态',
+      });
+      expect(sendRes.status).toBe(200);
+
+      // Bot stream MUST receive Bob's @mention frame
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        if (inboundFrames.some((f) => f.type === 'message' && f.senderId === bobId)) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const received = inboundFrames.find((f) => f.type === 'message' && f.senderId === bobId);
+      expect(received).toBeDefined();
+      expect(received?.chatType).toBe('group');
+      expect(received?.channelId).toBe(groupId);
+      expect(received?.text).toBe('请总结一下今天的联调状态');
+
+      // Bot replies back to the group -> Bob receives the reply in group messages
+      const replyRes = await fetch(`${running.url}/api/openclaw/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${botToken}`,
+        },
+        body: JSON.stringify({
+          channelId: groupId,
+          text: '收到 Bob 的群内 @提问，联调状态一切正常！',
+          replyToId: String(received?.messageId ?? ''),
+        }),
+      });
+      expect(replyRes.status).toBe(201);
+
+      const bobMsgs = await invokeAs(running.url, bobToken, 'official.im', 'list_messages', {
+        channelId: groupId,
+      });
+      const msgs = bobMsgs.json.result?.messages as Array<{ senderId: string; text: string }>;
+      expect(
+        msgs.some(
+          (m) => m.senderId === bot.id && m.text.includes('收到 Bob 的群内 @提问')
+        )
+      ).toBe(true);
+      ws.close(1000, 'test_done');
     } finally {
       await running.close();
     }

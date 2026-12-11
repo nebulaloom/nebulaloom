@@ -25,7 +25,7 @@ import { getActiveServerUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 
 type BotVisibility = 'private' | 'shared' | 'workspace';
-type BotDmPolicy = 'owner_only' | 'managers' | 'allowlist' | 'all' | 'disabled';
+type BotDmPolicy = 'shared' | 'owner_only' | 'managers' | 'allowlist' | 'all' | 'disabled';
 type BotConnectionState = 'connected' | 'pending' | 'token_invalid' | 'disabled';
 
 interface OpenClawAuthError {
@@ -124,7 +124,7 @@ export function OpenClawView({
   const [groupTriggerMode, setGroupTriggerMode] = useState<'mention' | 'all'>('mention');
   const [visibility, setVisibility] = useState<BotVisibility>('private');
   const [sharedUserIds, setSharedUserIds] = useState<string[]>([]);
-  const [dmPolicy, setDmPolicy] = useState<BotDmPolicy>('owner_only');
+  const [dmPolicy, setDmPolicy] = useState<BotDmPolicy>('shared');
   const [dmAllowUserIds, setDmAllowUserIds] = useState<string[]>([]);
   const [gatewayUrl, setGatewayUrl] = useState('');
   const [gatewayToken, setGatewayToken] = useState('');
@@ -137,7 +137,7 @@ export function OpenClawView({
   const [editingAccessBotId, setEditingAccessBotId] = useState<string | null>(null);
   const [editVisibility, setEditVisibility] = useState<BotVisibility>('private');
   const [editSharedUserIds, setEditSharedUserIds] = useState<string[]>([]);
-  const [editDmPolicy, setEditDmPolicy] = useState<BotDmPolicy>('owner_only');
+  const [editDmPolicy, setEditDmPolicy] = useState<BotDmPolicy>('shared');
   const [editDmAllowUserIds, setEditDmAllowUserIds] = useState<string[]>([]);
   const [savingAccess, setSavingAccess] = useState(false);
 
@@ -147,7 +147,7 @@ export function OpenClawView({
     botId?: string;
     dmPolicy: BotDmPolicy;
     blockedMembers: WorkspaceMemberLite[];
-    addToAllowlist: boolean;
+    resolution: 'switch_to_shared' | 'add_to_allowlist' | 'keep_policy';
   } | null>(null);
 
   // Newly minted one-time token banner
@@ -297,7 +297,7 @@ export function OpenClawView({
       setDescription('');
       setVisibility('private');
       setSharedUserIds([]);
-      setDmPolicy('owner_only');
+      setDmPolicy('shared');
       setDmAllowUserIds([]);
       setGatewayUrl('');
       setGatewayToken('');
@@ -322,7 +322,7 @@ export function OpenClawView({
           mode: 'create',
           dmPolicy,
           blockedMembers: blocked,
-          addToAllowlist: true,
+          resolution: 'switch_to_shared',
         });
         return;
       }
@@ -423,7 +423,7 @@ export function OpenClawView({
     setEditingAccessBotId(bot.id);
     setEditVisibility(bot.visibility ?? 'private');
     setEditSharedUserIds(bot.sharedUserIds ?? []);
-    setEditDmPolicy(bot.dmPolicy ?? 'owner_only');
+    setEditDmPolicy(bot.dmPolicy === 'all' ? 'shared' : (bot.dmPolicy ?? 'shared'));
     setEditDmAllowUserIds(bot.dmAllowUserIds ?? []);
   };
 
@@ -470,7 +470,7 @@ export function OpenClawView({
           botId: bot.id,
           dmPolicy: editDmPolicy,
           blockedMembers: blocked,
-          addToAllowlist: true,
+          resolution: 'switch_to_shared',
         });
         return;
       }
@@ -484,10 +484,15 @@ export function OpenClawView({
     setDmShareConfirm(null);
     const addedIds = snapshot.blockedMembers.map((u) => u.id);
     if (snapshot.mode === 'create') {
-      if (snapshot.addToAllowlist) {
+      if (snapshot.resolution === 'switch_to_shared') {
+        setDmPolicy('shared');
+        await submitCreateBot('shared', []);
+      } else if (snapshot.resolution === 'add_to_allowlist') {
         const nextPolicy: BotDmPolicy =
           snapshot.dmPolicy === 'owner_only' ? 'allowlist' : snapshot.dmPolicy;
         const mergedAllow = Array.from(new Set([...dmAllowUserIds, ...addedIds]));
+        setDmPolicy(nextPolicy);
+        setDmAllowUserIds(mergedAllow);
         await submitCreateBot(nextPolicy, mergedAllow);
       } else {
         await submitCreateBot();
@@ -495,7 +500,11 @@ export function OpenClawView({
       return;
     }
     if (snapshot.botId) {
-      if (snapshot.addToAllowlist) {
+      if (snapshot.resolution === 'switch_to_shared') {
+        setEditDmPolicy('shared');
+        setEditDmAllowUserIds([]);
+        await commitSaveAccess(snapshot.botId, 'shared', []);
+      } else if (snapshot.resolution === 'add_to_allowlist') {
         const nextPolicy: BotDmPolicy =
           snapshot.dmPolicy === 'owner_only' ? 'allowlist' : snapshot.dmPolicy;
         const mergedAllow = Array.from(new Set([...editDmAllowUserIds, ...addedIds]));
@@ -528,8 +537,15 @@ export function OpenClawView({
           : l('单聊：创建者与管理员', 'DM: Owner & Admins');
       case 'allowlist':
         return l(`单聊：白名单 (${bot.dmAllowCount})`, `DM: Allowlist (${bot.dmAllowCount})`);
+      case 'shared':
       case 'all':
-        return l('单聊：可见成员', 'DM: Visible members');
+        if (bot.visibility === 'private') {
+          return l('单聊：仅自己（共享即开放）', 'DM: Owner (shared = DM)');
+        }
+        if (bot.visibility === 'shared') {
+          return l('单聊：被共享成员均可单聊', 'DM: Shared members');
+        }
+        return l('单聊：全员可见成员', 'DM: All workspace members');
       default:
         return l('单聊受限', 'DM restricted');
     }
@@ -721,27 +737,33 @@ export function OpenClawView({
                   </label>
                   <select
                     value={visibility}
-                    onChange={(e) => setVisibility(e.target.value as BotVisibility)}
+                    onChange={(e) => {
+                      const nextVis = e.target.value as BotVisibility;
+                      setVisibility(nextVis);
+                      if (nextVis !== 'private' && dmPolicy === 'owner_only') {
+                        setDmPolicy('shared');
+                      }
+                    }}
                     className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
                   >
                     <option value="private">{l('仅自己私有（我的专属 OpenClaw，默认）', 'Private to me only (Default)')}</option>
-                    <option value="shared">{l('共享给指定同事', 'Share with selected members')}</option>
+                    <option value="shared">{l('共享给指定同事（共享即支持单聊）', 'Share with selected members (shared = DM)')}</option>
                     <option value="workspace">{l('共享给全组织成员', 'Share with entire workspace')}</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    {l('谁可以发起 1对1 单聊（群内仍可正常 @它）', '1-on-1 Direct Chat Permission')}
+                    {l('谁可以发起 1对1 单聊（群内全员始终可 @它）', '1-on-1 Direct Chat Permission (Group @always allowed)')}
                   </label>
                   <select
-                    value={dmPolicy}
+                    value={dmPolicy === 'all' ? 'shared' : dmPolicy}
                     onChange={(e) => setDmPolicy(e.target.value as BotDmPolicy)}
                     className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
                   >
-                    <option value="owner_only">{l('仅创建者本人可单聊（推荐）', 'Owner only (Recommended)')}</option>
+                    <option value="shared">{l('被共享成员即可单聊（推荐）', 'Shared members can DM (Recommended)')}</option>
+                    <option value="owner_only">{l('仅创建者本人可单聊', 'Owner only')}</option>
                     <option value="managers">{l('仅创建者与管理员可单聊', 'Owner & workspace admins only')}</option>
                     <option value="allowlist">{l('仅指定白名单成员可单聊', 'Allowlisted members only')}</option>
-                    <option value="all">{l('全部可见成员均可单聊', 'All visible members')}</option>
                     <option value="disabled">{l('禁止单聊（仅限群聊 @使用）', 'Disabled (Group @mention only)')}</option>
                   </select>
                 </div>
@@ -833,8 +855,8 @@ export function OpenClawView({
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <span>
                       {l(
-                        '提示：当前单聊策略未包含部分已选共享成员，对方将无法发起 1对1 单聊（仅可在群聊中 @它）。点击创建时会弹出确认框，支持一键加入单聊白名单。',
-                        'Note: Under the current DM policy, some selected shared members will not be able to 1-on-1 DM. You can add them to the DM allowlist in one click upon confirmation.'
+                        '提示：当前单聊策略未包含部分已选共享成员，该成员将无法单聊（仅可在群聊中 @它）。点击创建时会弹出确认框，支持一键切换为「被共享即可单聊」策略。',
+                        'Note: Under the current DM policy, some selected shared members will not be able to 1-on-1 DM. You can switch to "Shared members can DM" in one click on confirmation.'
                       )}
                     </span>
                   </div>
@@ -842,8 +864,8 @@ export function OpenClawView({
 
               <div className="text-[11px] text-slate-500">
                 {l(
-                  '说明：拉入群聊后，群内成员均可 @该机器人 协同工作；单聊权限仅限制谁可以直接向机器人发起 1对1 私聊。',
-                  'Note: Once added to a group chat, group members can @mention the bot regardless of 1-on-1 DM restrictions.'
+                  '说明：被共享成员默认可直接 1对1 单聊；机器人拉入任意群聊后，群内所有成员均可 @它 对话（不受共享范围限制）。',
+                  'Note: Shared members can 1-on-1 DM by default. Once invited to any group chat, all group members can @mention the bot regardless of sharing scope.'
                 )}
               </div>
             </div>
@@ -1210,11 +1232,17 @@ export function OpenClawView({
                             </label>
                             <select
                               value={editVisibility}
-                              onChange={(e) => setEditVisibility(e.target.value as BotVisibility)}
+                              onChange={(e) => {
+                                const nextVis = e.target.value as BotVisibility;
+                                setEditVisibility(nextVis);
+                                if (nextVis !== 'private' && editDmPolicy === 'owner_only') {
+                                  setEditDmPolicy('shared');
+                                }
+                              }}
                               className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-white"
                             >
                               <option value="private">{l('仅自己私有', 'Private to owner')}</option>
-                              <option value="shared">{l('共享给指定成员', 'Selected members')}</option>
+                              <option value="shared">{l('共享给指定成员（共享即单聊）', 'Selected members (shared = DM)')}</option>
                               <option value="workspace">{l('共享给全组织', 'Entire workspace')}</option>
                             </select>
                           </div>
@@ -1223,14 +1251,14 @@ export function OpenClawView({
                               {l('1对1 单聊权限', '1-on-1 DM Policy')}
                             </label>
                             <select
-                              value={editDmPolicy}
+                              value={editDmPolicy === 'all' ? 'shared' : editDmPolicy}
                               onChange={(e) => setEditDmPolicy(e.target.value as BotDmPolicy)}
                               className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-white"
                             >
+                              <option value="shared">{l('被共享成员均可单聊（推荐）', 'Shared members can DM (Recommended)')}</option>
                               <option value="owner_only">{l('仅创建者本人', 'Owner only')}</option>
-                              <option value="managers">{l('创建者与管理员', 'Owner & Admins')}</option>
+                              <option value="managers">{l('仅创建者与管理员', 'Owner & Admins only')}</option>
                               <option value="allowlist">{l('指定白名单成员', 'Allowlist members')}</option>
-                              <option value="all">{l('全部可见成员', 'All visible members')}</option>
                               <option value="disabled">{l('禁止单聊（仅群 @）', 'Disabled (Group @only)')}</option>
                             </select>
                           </div>
@@ -1558,51 +1586,114 @@ export function OpenClawView({
                   {l(
                     `以下共享成员（${dmShareConfirm.blockedMembers
                       .map((m) => m.displayName)
-                      .join('、')}）将无法单聊，是否同时加入单聊白名单？`,
+                      .join('、')}）在当前单聊策略下将无法单聊，是否一键切换为「被共享即可单聊」策略？`,
                     `The following shared member(s) (${dmShareConfirm.blockedMembers
                       .map((m) => m.displayName)
-                      .join(', ')}) will not be able to 1-on-1 DM. Add them to the DM allowlist now?`
+                      .join(', ')}) will not be able to 1-on-1 DM under the current policy. Switch to "Shared members can DM"?`
                   )}
                 </p>
                 <p className="text-[11px] text-slate-400">
                   {l(
-                    '共享机器人仅控制可见性与拉群使用；不加入单聊白名单时，普通成员点击「立即单聊」会被拒绝，仅可在群聊中 @它 使用。',
-                    'Sharing controls visibility and group access only. Without DM allowlist access, non-admin members can only @mention the bot in groups.'
+                    '提示：拉入群聊后，群内所有成员均可正常 @该机器人，不受单聊策略限制。',
+                    'Note: Once invited into a group chat, all group members can @mention the bot regardless of DM policy.'
                   )}
                 </p>
               </div>
 
-              <label className="flex items-start gap-2.5 rounded-xl border border-indigo-500/35 bg-indigo-950/25 p-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={dmShareConfirm.addToAllowlist}
-                  onChange={(e) =>
-                    setDmShareConfirm((prev) =>
-                      prev ? { ...prev, addToAllowlist: e.target.checked } : null
-                    )
-                  }
-                  className="mt-0.5 accent-indigo-500"
-                />
-                <div className="space-y-0.5">
-                  <div className="text-xs font-semibold text-indigo-200">
-                    {l(
-                      `同时将以上 ${dmShareConfirm.blockedMembers.length} 位成员加入单聊白名单`,
-                      `Also add these ${dmShareConfirm.blockedMembers.length} member(s) to the DM allowlist`
-                    )}
+              <div className="space-y-2">
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                    dmShareConfirm.resolution === 'switch_to_shared'
+                      ? 'border-emerald-500/50 bg-emerald-950/25'
+                      : 'border-slate-800 bg-slate-950/60'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="dmShareResolution"
+                    checked={dmShareConfirm.resolution === 'switch_to_shared'}
+                    onChange={() =>
+                      setDmShareConfirm((prev) =>
+                        prev ? { ...prev, resolution: 'switch_to_shared' } : null
+                      )
+                    }
+                    className="mt-0.5 accent-emerald-500"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-emerald-200">
+                      {l('一键切换为「被共享即可单聊」策略（推荐）', 'Switch to "Shared members can DM" (Recommended)')}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {l(
+                        '所有被共享成员均可直接发起 1对1 单聊，后续新增共享成员也无需重复配置白名单。',
+                        'Every shared member can 1-on-1 DM immediately without extra allowlist configuration.'
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    {dmShareConfirm.dmPolicy === 'managers'
-                      ? l(
-                          '保留「创建者与管理员」单聊权限，同时向所选共享成员开放 1对1 单聊。',
-                          'Keeps Owner & Admins access while granting 1-on-1 DM access to selected shared members.'
-                        )
-                      : l(
-                          '自动切换为「指定白名单成员」策略，允许创建者与所选共享成员发起 1对1 单聊。',
-                          'Switches policy to Allowlist so owner and selected shared members can 1-on-1 DM.'
-                        )}
+                </label>
+
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                    dmShareConfirm.resolution === 'add_to_allowlist'
+                      ? 'border-indigo-500/50 bg-indigo-950/25'
+                      : 'border-slate-800 bg-slate-950/60'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="dmShareResolution"
+                    checked={dmShareConfirm.resolution === 'add_to_allowlist'}
+                    onChange={() =>
+                      setDmShareConfirm((prev) =>
+                        prev ? { ...prev, resolution: 'add_to_allowlist' } : null
+                      )
+                    }
+                    className="mt-0.5 accent-indigo-500"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-indigo-200">
+                      {l(
+                        `保留当前策略，仅将以上 ${dmShareConfirm.blockedMembers.length} 位成员加入单聊白名单`,
+                        `Keep policy & add these ${dmShareConfirm.blockedMembers.length} member(s) to DM allowlist`
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {dmShareConfirm.dmPolicy === 'managers'
+                        ? l(
+                            '保留「创建者与管理员」策略，同时额外放行本次勾选的共享成员。',
+                            'Keeps Owner & Admins policy while granting DM access to selected shared members.'
+                          )
+                        : l(
+                            '切换为「白名单」策略，仅允许创建者与本次所选成员单聊。',
+                            'Switches to Allowlist policy for owner and selected members only.'
+                          )}
+                    </div>
                   </div>
-                </div>
-              </label>
+                </label>
+
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer ${
+                    dmShareConfirm.resolution === 'keep_policy'
+                      ? 'border-amber-500/45 bg-amber-950/20'
+                      : 'border-slate-800 bg-slate-950/60'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="dmShareResolution"
+                    checked={dmShareConfirm.resolution === 'keep_policy'}
+                    onChange={() =>
+                      setDmShareConfirm((prev) =>
+                        prev ? { ...prev, resolution: 'keep_policy' } : null
+                      )
+                    }
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <div className="text-[11px] text-slate-300">
+                    {l('保持原策略不改（对方将无法单聊，仅可在群聊中 @它）', 'Keep current policy (cannot 1-on-1 DM, group @mention only)')}
+                  </div>
+                </label>
+              </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
@@ -1617,9 +1708,11 @@ export function OpenClawView({
                   onClick={() => void handleConfirmDmShareModal()}
                   className="keep-white px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
                 >
-                  {dmShareConfirm.addToAllowlist
-                    ? l('保存并加入单聊白名单', 'Save & Add to DM Allowlist')
-                    : l('仅保存共享设置', 'Save Sharing Only')}
+                  {dmShareConfirm.resolution === 'switch_to_shared'
+                    ? l('一键切换策略并保存', 'Switch Policy & Save')
+                    : dmShareConfirm.resolution === 'add_to_allowlist'
+                      ? l('保存并加入单聊白名单', 'Save & Add to Allowlist')
+                      : l('仅保存共享设置', 'Save Sharing Only')}
                 </button>
               </div>
             </div>

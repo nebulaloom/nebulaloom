@@ -60,7 +60,13 @@ export interface MessagingCapabilityV1 {
 
 export type ChatBotVisibility = 'private' | 'shared' | 'workspace';
 
-export type ChatBotDmPolicy = 'owner_only' | 'managers' | 'allowlist' | 'all' | 'disabled';
+export type ChatBotDmPolicy =
+  | 'shared'
+  | 'owner_only'
+  | 'managers'
+  | 'allowlist'
+  | 'all'
+  | 'disabled';
 
 export interface ChatBotDescriptor {
   id: string;

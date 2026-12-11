@@ -167,8 +167,9 @@ function normalizeVisibility(raw: unknown, fallback: ChatBotVisibility = 'privat
   return fallback;
 }
 
-function normalizeDmPolicy(raw: unknown, fallback: ChatBotDmPolicy = 'owner_only'): ChatBotDmPolicy {
+function normalizeDmPolicy(raw: unknown, fallback: ChatBotDmPolicy = 'shared'): ChatBotDmPolicy {
   if (
+    raw === 'shared' ||
     raw === 'owner_only' ||
     raw === 'managers' ||
     raw === 'allowlist' ||
@@ -335,7 +336,7 @@ export const openclawPlugin = definePlugin({
         allow_private_gateway BOOLEAN NOT NULL DEFAULT TRUE,
         visibility TEXT NOT NULL DEFAULT 'private',
         shared_user_ids_json TEXT NOT NULL DEFAULT '[]',
-        dm_policy TEXT NOT NULL DEFAULT 'owner_only',
+        dm_policy TEXT NOT NULL DEFAULT 'shared',
         dm_allow_user_ids_json TEXT NOT NULL DEFAULT '[]',
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         message_count INTEGER NOT NULL DEFAULT 0,
@@ -345,7 +346,8 @@ export const openclawPlugin = definePlugin({
       );
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'workspace';
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS shared_user_ids_json TEXT NOT NULL DEFAULT '[]';
-      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_policy TEXT NOT NULL DEFAULT 'managers';
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_policy TEXT NOT NULL DEFAULT 'shared';
+      ALTER TABLE openclaw_bots ALTER COLUMN dm_policy SET DEFAULT 'shared';
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_allow_user_ids_json TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS previous_token_hash TEXT;
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS last_auth_error_code TEXT;
@@ -368,6 +370,23 @@ export const openclawPlugin = definePlugin({
       );
       CREATE INDEX IF NOT EXISTS idx_openclaw_events_ws ON openclaw_events(workspace_id, created_at DESC);
     `);
+
+    // Legacy data migration: bots shared with specific members under the old default
+    // `dm_policy='managers'` (or temporary `'all'` override on `visibility='shared'`)
+    // are migrated to canonical `dm_policy='shared'` so "shared = can 1-on-1 DM".
+    await ctx.db
+      .query(
+        `UPDATE openclaw_bots
+         SET dm_policy = 'shared'
+         WHERE (
+           dm_policy = 'managers'
+           AND TRIM(COALESCE(shared_user_ids_json, '')) NOT IN ('', '[]')
+         ) OR (
+           visibility = 'shared'
+           AND dm_policy = 'all'
+         )`
+      )
+      .catch(() => {});
 
     // Active WebSocket OpenClaw Channel stream connections keyed by botId
     interface StreamClientEntry {
@@ -470,7 +489,7 @@ export const openclawPlugin = definePlugin({
       groupTriggerMode: b.group_trigger_mode === 'all' ? 'all' : 'mention',
       ownerId: b.created_by,
       visibility: normalizeVisibility(b.visibility, 'workspace'),
-      dmPolicy: normalizeDmPolicy(b.dm_policy, 'managers'),
+      dmPolicy: normalizeDmPolicy(b.dm_policy, 'shared'),
     });
 
     type PrincipalLike = {
@@ -516,7 +535,7 @@ export const openclawPlugin = definePlugin({
       if (!b.enabled) {
         return { allowed: false, reason: '该 OpenClaw 机器人已停用，无法发起单聊' };
       }
-      const policy = normalizeDmPolicy(b.dm_policy, 'managers');
+      const policy = normalizeDmPolicy(b.dm_policy, 'shared');
       if (policy === 'disabled') {
         return {
           allowed: false,
@@ -544,7 +563,7 @@ export const openclawPlugin = definePlugin({
         if (allowIds.includes(principal.id)) return { allowed: true };
         return {
           allowed: false,
-          reason: '该 OpenClaw 机器人仅限创建者与管理员单聊；普通成员请在群聊中 @它 使用，或联系管理员开通白名单',
+          reason: '该 OpenClaw 机器人仅限创建者与管理员单聊；普通成员请在群聊中 @它 使用，或联系所有者切换为「被共享即可单聊」策略',
         };
       }
       if (policy === 'allowlist') {
@@ -560,7 +579,7 @@ export const openclawPlugin = definePlugin({
           reason: '你不在该 OpenClaw 机器人的单聊白名单内；请在群聊中 @它 使用，或联系机器人所有者开通单聊权限',
         };
       }
-      // policy === 'all' (already scoped by canAccessBot above)
+      // policy === 'shared' | 'all' (already scoped by canAccessBot above: shared/workspace members can DM)
       return { allowed: true };
     };
 
@@ -618,7 +637,7 @@ export const openclawPlugin = definePlugin({
       const isOwner = viewer ? b.created_by === viewer.id : true;
       const dmCheck = viewer ? evaluateDmAccess(b, viewer) : { allowed: true };
       const visibility = normalizeVisibility(b.visibility, 'workspace');
-      const dmPolicy = normalizeDmPolicy(b.dm_policy, 'managers');
+      const dmPolicy = normalizeDmPolicy(b.dm_policy, 'shared');
       const sharedUserIds = parseUserIdList(b.shared_user_ids_json);
       const dmAllowUserIds = parseUserIdList(b.dm_allow_user_ids_json);
       const hasGatewayToken = canEdit
@@ -1472,7 +1491,10 @@ export const openclawPlugin = definePlugin({
         visibility === 'shared'
           ? parseUserIdList(payload.sharedUserIds).filter((uid) => uid !== principal.id)
           : [];
-      const dmPolicy = normalizeDmPolicy(payload.dmPolicy, 'owner_only');
+      // "Shared = can DM": shared/workspace bots default to 'shared' (never 'managers');
+      // private bots default to 'owner_only'.
+      const defaultDmPolicy: ChatBotDmPolicy = visibility === 'private' ? 'owner_only' : 'shared';
+      const dmPolicy = normalizeDmPolicy(payload.dmPolicy, defaultDmPolicy);
       const dmAllowUserIds =
         dmPolicy === 'allowlist' || dmPolicy === 'managers'
           ? parseUserIdList(payload.dmAllowUserIds).filter((uid) => uid !== principal.id)
@@ -1598,18 +1620,28 @@ export const openclawPlugin = definePlugin({
           : payload.groupTriggerMode === 'mention'
             ? 'mention'
             : cur.group_trigger_mode;
+      const curVisibility = normalizeVisibility(cur.visibility, 'workspace');
+      const curDmPolicy = normalizeDmPolicy(cur.dm_policy, 'shared');
       const visibility =
         payload.visibility !== undefined
-          ? normalizeVisibility(payload.visibility, normalizeVisibility(cur.visibility, 'private'))
-          : normalizeVisibility(cur.visibility, 'workspace');
+          ? normalizeVisibility(payload.visibility, curVisibility)
+          : curVisibility;
       const sharedUserIds =
         payload.sharedUserIds !== undefined
           ? parseUserIdList(payload.sharedUserIds).filter((uid) => uid !== cur.created_by)
           : parseUserIdList(cur.shared_user_ids_json);
+      // When upgrading visibility to shared/workspace without an explicit dmPolicy,
+      // automatically promote owner_only/managers -> 'shared' so shared members can DM right away.
+      const autoPromotedDmPolicy: ChatBotDmPolicy =
+        visibility !== 'private' &&
+        curVisibility === 'private' &&
+        (curDmPolicy === 'owner_only' || curDmPolicy === 'managers')
+          ? 'shared'
+          : curDmPolicy;
       const dmPolicy =
         payload.dmPolicy !== undefined
-          ? normalizeDmPolicy(payload.dmPolicy, normalizeDmPolicy(cur.dm_policy, 'owner_only'))
-          : normalizeDmPolicy(cur.dm_policy, 'managers');
+          ? normalizeDmPolicy(payload.dmPolicy, 'shared')
+          : autoPromotedDmPolicy;
       const dmAllowUserIds =
         payload.dmAllowUserIds !== undefined
           ? parseUserIdList(payload.dmAllowUserIds).filter((uid) => uid !== cur.created_by)
