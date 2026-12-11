@@ -279,6 +279,35 @@ export async function createNebulaLoomServer(
     return extraCorsOrigins.includes(origin);
   };
 
+  const BASE_CORS_ALLOW_HEADERS = [
+    'Content-Type',
+    'Authorization',
+    'Accept',
+    'Accept-Language',
+    'Cache-Control',
+    'Pragma',
+    'X-Requested-With',
+    'X-NebulaLoom-Workspace',
+    'X-NebulaLoom-Locale',
+    'X-NebulaLoom-Org-Token',
+  ];
+  const BASE_CORS_ALLOW_HEADERS_STR = BASE_CORS_ALLOW_HEADERS.join(', ');
+
+  const resolveAllowedCorsHeaders = (reqHeadersRaw?: string | null): string => {
+    if (!reqHeadersRaw) return BASE_CORS_ALLOW_HEADERS_STR;
+    const seen = new Set(BASE_CORS_ALLOW_HEADERS.map((h) => h.toLowerCase()));
+    const merged = [...BASE_CORS_ALLOW_HEADERS];
+    for (const part of reqHeadersRaw.split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned || !/^[a-z0-9-]+$/i.test(cleaned)) continue;
+      if (!seen.has(cleaned.toLowerCase())) {
+        seen.add(cleaned.toLowerCase());
+        merged.push(cleaned);
+      }
+    }
+    return merged.join(', ');
+  };
+
   // CORS + Security headers baseline on every response
   app.use('*', async (c, next) => {
     const origin = c.req.header('origin');
@@ -292,10 +321,12 @@ export async function createNebulaLoomServer(
       if (allowedOrigin) {
         headers['Access-Control-Allow-Origin'] = allowedOrigin;
         headers['Access-Control-Allow-Credentials'] = 'true';
-        headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-NebulaLoom-Workspace';
+        headers['Access-Control-Allow-Headers'] = resolveAllowedCorsHeaders(
+          c.req.header('access-control-request-headers')
+        );
         headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
         headers['Access-Control-Max-Age'] = '86400';
-        headers['Vary'] = 'Origin';
+        headers['Vary'] = 'Origin, Access-Control-Request-Headers';
       }
       return new Response(null, { status: 204, headers });
     }
@@ -305,8 +336,9 @@ export async function createNebulaLoomServer(
     if (allowedOrigin) {
       c.header('Access-Control-Allow-Origin', allowedOrigin);
       c.header('Access-Control-Allow-Credentials', 'true');
-      c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-NebulaLoom-Workspace');
+      c.header('Access-Control-Allow-Headers', BASE_CORS_ALLOW_HEADERS_STR);
       c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      c.header('Access-Control-Expose-Headers', 'Content-Disposition, Content-Range, Accept-Ranges');
       c.header('Vary', 'Origin');
     }
     c.header('X-Content-Type-Options', 'nosniff');

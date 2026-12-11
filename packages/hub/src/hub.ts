@@ -361,7 +361,10 @@ export async function createNebulaLoomHub(options?: {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Access-Control-Allow-Origin', '*');
-    c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-NebulaLoom-Org-Token');
+    c.header(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, Accept, Accept-Language, X-NebulaLoom-Org-Token, X-NebulaLoom-Locale, X-NebulaLoom-Workspace'
+    );
     c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   });
 

@@ -233,7 +233,6 @@ export function setApiBaseUrl(url: string): void {
 export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'Accept-Language': getCurrentLocale(),
-    'X-NebulaLoom-Locale': getCurrentLocale(),
     ...(extra ?? {}),
   };
   const token = getActiveServerToken();
