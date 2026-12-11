@@ -3,54 +3,54 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NebulaLoom — AI-Native Modular Organization OS | 模块化自部署组织操作系统</title>
-  <meta name="description" content="NebulaLoom is an AI-native, security-first, plugin-extensible self-hosted organization OS uniting team chat, collaborative docs & spreadsheets, HD meetings, approvals, and OpenClaw AI agents in one unified client." />
+  <title>NebulaLoom — AI 原生模块化自部署组织操作系统 | AI-Native Modular Organization OS</title>
+  <meta name="description" content="NebulaLoom 是一个 AI 原生、安全优先、支持插件热插拔的开源自部署组织操作系统：一个统一客户端融合团队沟通、协同文档与表格、Free P2P 与 TyTalk 高清会议、审批看板及多主体 OpenClaw 智能体。" />
   <meta property="og:title" content="NebulaLoom — AI-Native Modular Organization OS" />
-  <meta property="og:description" content="One unified client for your entire organization — multi-workspace isolation, collaborative docs/Excel/PDF, HD meetings, plugin microkernel & AI Harness." />
+  <meta property="og:description" content="One unified client for your entire organization — multi-workspace isolation, collaborative docs & Univer Excel, Free P2P & TyTalk HD meetings with Chrome QR join, 14 plugins & multi-owner OpenClaw AI agents." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://nebulaloom.com" />
-  <meta property="og:image" content="https://nebulaloom.com/og-banner.png" />
+  <meta property="og:image" content="https://nebulaloom.com/demo-poster.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
       --bg: #050816;
-      --bg-elevated: rgba(15, 23, 42, 0.72);
+      --bg-surface: rgba(13, 20, 39, 0.78);
       --bg-card: rgba(15, 23, 42, 0.62);
-      --bg-card-hover: rgba(30, 41, 59, 0.72);
-      --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(129, 140, 248, 0.42);
+      --bg-card-hover: rgba(25, 36, 62, 0.82);
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(129, 140, 248, 0.44);
       --text: #f8fafc;
-      --text-muted: #94a3b8;
       --text-soft: #cbd5e1;
+      --text-muted: #94a3b8;
       --accent: #6366f1;
       --accent-2: #38bdf8;
       --accent-3: #a78bfa;
       --success: #34d399;
-      --radius: 16px;
-      --shadow: 0 24px 64px -24px rgba(2, 6, 23, 0.85);
+      --radius: 18px;
+      --shadow: 0 32px 84px -28px rgba(2, 6, 23, 0.92);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
       background-color: var(--bg);
       color: var(--text);
-      line-height: 1.65;
+      line-height: 1.6;
       overflow-x: hidden;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* Cosmic Nebula Backdrop */
+    /* Ambient Nebula Backdrop */
     .nebula-bg {
       position: fixed;
       inset: 0;
       z-index: -2;
       background:
-        radial-gradient(ellipse 80% 55% at 20% -5%, rgba(99, 102, 241, 0.28), transparent 60%),
-        radial-gradient(ellipse 65% 50% at 85% 10%, rgba(56, 189, 248, 0.18), transparent 58%),
-        radial-gradient(ellipse 60% 45% at 50% 95%, rgba(139, 92, 246, 0.18), transparent 65%),
+        radial-gradient(ellipse 75% 48% at 18% -6%, rgba(99, 102, 241, 0.26), transparent 62%),
+        radial-gradient(ellipse 62% 46% at 84% 8%, rgba(56, 189, 248, 0.17), transparent 58%),
+        radial-gradient(ellipse 58% 44% at 50% 98%, rgba(139, 92, 246, 0.16), transparent 66%),
         var(--bg);
     }
     .grid-overlay {
@@ -58,31 +58,32 @@
       inset: 0;
       z-index: -1;
       background-image:
-        linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
-      background-size: 56px 56px;
-      mask-image: radial-gradient(ellipse 85% 70% at 50% 20%, #000 35%, transparent 100%);
+        linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 84% 66% at 50% 18%, #000 32%, transparent 100%);
       pointer-events: none;
     }
 
     a { color: inherit; text-decoration: none; }
-    .container { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+    button { font-family: inherit; }
+    .container { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
 
-    /* Navigation */
+    /* Sticky Glass Navigation */
     header {
       position: sticky;
       top: 0;
-      z-index: 50;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      background: rgba(5, 8, 22, 0.72);
+      z-index: 60;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      background: rgba(5, 8, 22, 0.76);
       border-bottom: 1px solid var(--border);
     }
     .nav {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 68px;
+      height: 66px;
       gap: 16px;
     }
     .brand {
@@ -90,30 +91,34 @@
       align-items: center;
       gap: 11px;
       font-weight: 800;
-      font-size: 1.18rem;
-      letter-spacing: -0.02em;
+      font-size: 1.16rem;
+      letter-spacing: -0.025em;
     }
     .brand span em { font-style: normal; color: #818cf8; }
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 26px;
-      font-size: 0.92rem;
-      color: var(--text-soft);
+      gap: 28px;
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--text-muted);
     }
+    .nav-links a { transition: color 0.16s ease; }
     .nav-links a:hover { color: #fff; }
     .nav-actions {
       display: flex;
       align-items: center;
       gap: 10px;
     }
+
+    /* Buttons */
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
       padding: 10px 18px;
-      border-radius: 10px;
+      border-radius: 11px;
       font-weight: 600;
       font-size: 0.9rem;
       border: 1px solid transparent;
@@ -121,54 +126,55 @@
       transition: all 0.18s ease;
       white-space: nowrap;
     }
+    .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
     .btn-sm { padding: 7px 13px; font-size: 0.84rem; border-radius: 9px; }
-    .btn-lg { padding: 13px 24px; font-size: 0.98rem; border-radius: 12px; }
+    .btn-lg { padding: 13px 24px; font-size: 0.96rem; border-radius: 12px; }
     .btn-ghost {
-      background: rgba(15, 23, 42, 0.55);
+      background: rgba(15, 23, 42, 0.58);
       border-color: var(--border);
       color: var(--text-soft);
     }
     .btn-ghost:hover {
       border-color: var(--border-strong);
       color: #fff;
-      background: rgba(30, 41, 59, 0.75);
+      background: rgba(30, 41, 59, 0.8);
     }
     .btn-primary {
-      background: linear-gradient(135deg, #4f46e5, #6366f1 55%, #38bdf8);
+      background: linear-gradient(135deg, #4f46e5, #6366f1 55%, #0ea5e9);
       color: #fff;
-      box-shadow: 0 10px 28px -8px rgba(99, 102, 241, 0.65);
+      box-shadow: 0 12px 30px -10px rgba(99, 102, 241, 0.72);
     }
     .btn-primary:hover {
       transform: translateY(-1px);
-      box-shadow: 0 14px 34px -8px rgba(99, 102, 241, 0.85);
+      box-shadow: 0 16px 38px -10px rgba(99, 102, 241, 0.9);
     }
     .btn-secondary {
       background: rgba(99, 102, 241, 0.14);
-      border-color: rgba(129, 140, 248, 0.35);
+      border-color: rgba(129, 140, 248, 0.36);
       color: #e0e7ff;
     }
     .btn-secondary:hover {
-      background: rgba(99, 102, 241, 0.24);
-      border-color: rgba(129, 140, 248, 0.6);
+      background: rgba(99, 102, 241, 0.25);
+      border-color: rgba(129, 140, 248, 0.65);
     }
 
     /* Hero */
     .hero {
-      padding: 84px 0 64px;
+      padding: 64px 0 48px;
       text-align: center;
     }
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
+      gap: 9px;
+      padding: 6px 15px;
       border-radius: 999px;
       background: rgba(99, 102, 241, 0.14);
       border: 1px solid rgba(129, 140, 248, 0.34);
       color: #c7d2fe;
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       font-weight: 600;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
     .pill-dot {
       width: 8px;
@@ -178,81 +184,65 @@
       box-shadow: 0 0 10px var(--success);
     }
     h1 {
-      font-size: clamp(2.25rem, 5.2vw, 4.1rem);
+      font-size: clamp(2.25rem, 5vw, 3.85rem);
       font-weight: 850;
       line-height: 1.12;
-      letter-spacing: -0.03em;
-      max-width: 920px;
-      margin: 0 auto 20px;
-      background: linear-gradient(180deg, #ffffff 30%, #c7d2fe 78%, #7dd3fc 100%);
+      letter-spacing: -0.032em;
+      max-width: 880px;
+      margin: 0 auto 18px;
+      background: linear-gradient(180deg, #ffffff 34%, #c7d2fe 78%, #7dd3fc 100%);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
     .hero-sub {
-      font-size: clamp(1.02rem, 1.8vw, 1.2rem);
+      font-size: clamp(1rem, 1.65vw, 1.14rem);
       color: var(--text-muted);
-      max-width: 740px;
-      margin: 0 auto 34px;
+      max-width: 720px;
+      margin: 0 auto 28px;
+      line-height: 1.7;
     }
     .hero-cta {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
-      gap: 14px;
-      margin-bottom: 34px;
-    }
-
-    /* Quick Command Bar */
-    .cmd-box {
-      display: inline-flex;
-      align-items: center;
       gap: 12px;
-      max-width: 100%;
-      padding: 10px 14px 10px 18px;
-      border-radius: 12px;
-      background: rgba(15, 23, 42, 0.84);
-      border: 1px solid var(--border);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.84rem;
-      color: #e2e8f0;
-      overflow-x: auto;
+      margin-bottom: 42px;
     }
-    .cmd-box .prompt { color: #38bdf8; user-select: none; }
-    .cmd-copy {
-      background: rgba(99, 102, 241, 0.2);
-      border: 1px solid rgba(129, 140, 248, 0.35);
-      color: #c7d2fe;
-      padding: 4px 10px;
-      border-radius: 7px;
-      font-size: 0.78rem;
-      cursor: pointer;
-      font-family: inherit;
-    }
-    .cmd-copy:hover { background: rgba(99, 102, 241, 0.35); color: #fff; }
 
-    /* Live Workspace Preview Card */
-    .showcase-wrap {
-      margin: 48px auto 0;
-      max-width: 1040px;
-      border-radius: 20px;
-      padding: 1px;
-      background: linear-gradient(135deg, rgba(129, 140, 248, 0.5), rgba(56, 189, 248, 0.22), rgba(148, 163, 184, 0.14));
+    /* Cinema Video Showcase */
+    .cinema-wrap {
+      position: relative;
+      max-width: 1060px;
+      margin: 0 auto;
+    }
+    .cinema-glow {
+      position: absolute;
+      inset: -24px 40px -28px;
+      background: radial-gradient(ellipse at 50% 45%, rgba(99, 102, 241, 0.34), rgba(56, 189, 248, 0.16) 45%, transparent 72%);
+      filter: blur(36px);
+      z-index: -1;
+      pointer-events: none;
+    }
+    .cinema-frame {
+      border-radius: 22px;
+      padding: 1.5px;
+      background: linear-gradient(140deg, rgba(129, 140, 248, 0.62), rgba(56, 189, 248, 0.3) 48%, rgba(148, 163, 184, 0.18));
       box-shadow: var(--shadow);
     }
-    .showcase {
-      background: #0b1124;
-      border-radius: 19px;
+    .cinema-inner {
+      background: #080d1f;
+      border-radius: 20.5px;
       overflow: hidden;
-      text-align: left;
     }
-    .showcase-bar {
+    .cinema-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 18px;
-      background: rgba(15, 23, 42, 0.9);
+      gap: 12px;
+      padding: 11px 18px;
+      background: rgba(15, 23, 42, 0.92);
       border-bottom: 1px solid var(--border);
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--text-muted);
     }
     .traffic { display: flex; gap: 7px; }
@@ -260,119 +250,123 @@
     .traffic i:nth-child(1) { background: #ef4444; }
     .traffic i:nth-child(2) { background: #f59e0b; }
     .traffic i:nth-child(3) { background: #10b981; }
-    .showcase-body {
-      display: grid;
-      grid-template-columns: 220px 1fr 270px;
-      min-height: 360px;
+    .cinema-bar-title {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #cbd5e1;
+      font-size: 0.78rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .mock-sidebar {
-      border-right: 1px solid var(--border);
-      padding: 16px;
-      background: rgba(10, 16, 34, 0.85);
+    .cinema-stage {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: #050816;
+      overflow: hidden;
     }
-    .ws-chip {
+    .cinema-stage video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+      background: #050816;
+    }
+    .cinema-controls {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      padding: 9px 11px;
-      border-radius: 10px;
-      background: rgba(99, 102, 241, 0.14);
-      border: 1px solid rgba(129, 140, 248, 0.32);
-      font-size: 0.84rem;
-      font-weight: 600;
-      margin-bottom: 14px;
-    }
-    .mock-nav-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 8px 10px;
-      border-radius: 8px;
-      font-size: 0.84rem;
-      color: var(--text-muted);
-      margin-bottom: 4px;
-    }
-    .mock-nav-item.active {
-      background: rgba(99, 102, 241, 0.2);
-      color: #fff;
-      font-weight: 600;
-    }
-    .badge-mini {
-      font-size: 0.72rem;
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.16);
-      color: #7dd3fc;
-    }
-    .mock-main {
-      padding: 18px 20px;
-      display: flex;
-      flex-direction: column;
       gap: 12px;
+      padding: 12px 18px;
+      background: rgba(10, 16, 34, 0.94);
+      border-top: 1px solid var(--border);
     }
-    .mock-msg {
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: rgba(30, 41, 59, 0.55);
+    .cinema-ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
       border: 1px solid var(--border);
-      font-size: 0.86rem;
-    }
-    .mock-msg .meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.78rem;
-      color: var(--text-muted);
-      margin-bottom: 5px;
-    }
-    .mock-msg .meta b { color: #e2e8f0; }
-    .a2ui-card {
-      padding: 13px 15px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, rgba(79, 70, 229, 0.16), rgba(14, 165, 233, 0.1));
-      border: 1px solid rgba(129, 140, 248, 0.35);
-      font-size: 0.84rem;
-    }
-    .a2ui-card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 6px;
-      font-weight: 700;
-      color: #e0e7ff;
-    }
-    .a2ui-btns {
-      display: flex;
-      gap: 8px;
-      margin-top: 10px;
-    }
-    .a2ui-btns span {
-      padding: 4px 11px;
-      border-radius: 7px;
-      font-size: 0.78rem;
+      background: rgba(30, 41, 59, 0.65);
+      color: #e2e8f0;
+      font-size: 0.8rem;
       font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
     }
-    .a2ui-btns .ok { background: #4f46e5; color: #fff; }
-    .a2ui-btns .sec { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
-    .mock-right {
-      border-left: 1px solid var(--border);
-      padding: 16px;
-      background: rgba(10, 16, 34, 0.7);
+    .ctrl-btn:hover {
+      border-color: var(--border-strong);
+      background: rgba(99, 102, 241, 0.22);
+      color: #fff;
+    }
+    .ctrl-btn svg { width: 14px; height: 14px; }
+    .cinema-progress-wrap {
+      flex: 1;
+      min-width: 140px;
       display: flex;
-      flex-direction: column;
+      align-items: center;
       gap: 10px;
     }
-    .mock-stat {
-      padding: 11px 12px;
-      border-radius: 11px;
-      background: rgba(30, 41, 59, 0.5);
-      border: 1px solid var(--border);
+    .cinema-scrub {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+      cursor: pointer;
     }
-    .mock-stat .k { font-size: 0.74rem; color: var(--text-muted); }
-    .mock-stat .v { font-size: 0.92rem; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+    .cinema-scrub-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #6366f1, #38bdf8, #34d399);
+      border-radius: 999px;
+    }
+    .cinema-time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      min-width: 74px;
+      text-align: right;
+    }
+
+    /* Trust Metrics Strip */
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      max-width: 1060px;
+      margin: 24px auto 0;
+    }
+    .metric-item {
+      padding: 16px 18px;
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.56);
+      border: 1px solid var(--border);
+      text-align: left;
+    }
+    .metric-val {
+      font-size: 1.45rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #ffffff, #a5b4fc);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .metric-lbl {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
 
     /* Sections */
-    section { padding: 76px 0; }
+    section { padding: 84px 0; }
     .sec-head {
       text-align: center;
       max-width: 720px;
@@ -380,42 +374,213 @@
     }
     .sec-eyebrow {
       display: inline-block;
-      font-size: 0.8rem;
+      font-size: 0.76rem;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.1em;
+      letter-spacing: 0.14em;
       color: #818cf8;
       margin-bottom: 10px;
     }
     h2 {
-      font-size: clamp(1.7rem, 3.2vw, 2.5rem);
+      font-size: clamp(1.75rem, 3.2vw, 2.55rem);
       font-weight: 800;
-      letter-spacing: -0.025em;
+      letter-spacing: -0.028em;
+      line-height: 1.2;
       margin-bottom: 12px;
     }
-    .sec-head p { color: var(--text-muted); font-size: 1.02rem; }
+    .sec-head p { color: var(--text-muted); font-size: 1rem; }
 
-    /* Grids */
-    .grid-3 {
+    /* Interactive 5-Tab Product Tour */
+    .tour-shell {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 20px;
+      grid-template-columns: 350px 1fr;
+      gap: 24px;
+      align-items: start;
     }
-    .grid-4 {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 16px;
+    .tour-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
-    .grid-2 {
+    .tour-tab {
+      text-align: left;
+      padding: 16px 18px;
+      border-radius: 15px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.52);
+      color: var(--text-soft);
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .tour-tab:hover {
+      border-color: rgba(129, 140, 248, 0.35);
+      background: rgba(25, 36, 62, 0.72);
+    }
+    .tour-tab.active {
+      background: linear-gradient(135deg, rgba(79, 70, 229, 0.22), rgba(14, 165, 233, 0.1));
+      border-color: rgba(129, 140, 248, 0.65);
+      color: #fff;
+      box-shadow: 0 12px 32px -14px rgba(99, 102, 241, 0.55);
+    }
+    .tour-tab-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      margin-bottom: 5px;
+    }
+    .tour-tab-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(99, 102, 241, 0.18);
+      color: #a5b4fc;
+      flex-shrink: 0;
+    }
+    .tour-tab.active .tour-tab-icon {
+      background: #4f46e5;
+      color: #fff;
+    }
+    .tour-tab-desc {
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    .tour-tab.active .tour-tab-desc { color: #cbd5e1; }
+
+    .tour-stage {
+      border-radius: 20px;
+      border: 1px solid rgba(129, 140, 248, 0.3);
+      background: #090f23;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .tour-stage-media {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      background: #050816;
+      overflow: hidden;
+    }
+    .tour-stage-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top left;
+      display: block;
+      transition: opacity 0.22s ease;
+    }
+    .tour-stage-foot {
+      padding: 18px 22px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: rgba(15, 23, 42, 0.86);
+    }
+    .tour-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .mini-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.14);
+      border: 1px solid rgba(129, 140, 248, 0.28);
+      color: #c7d2fe;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+
+    /* 14 Plugins Grouped Bento */
+    .cluster-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 20px;
     }
-    .card {
+    .cluster-card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 24px;
+      backdrop-filter: blur(12px);
+    }
+    .cluster-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .cluster-title h3 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .cluster-count {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.75rem;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.24);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+    .plugin-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .plugin-item {
+      padding: 13px 14px;
+      border-radius: 12px;
+      background: rgba(10, 16, 34, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+      transition: border-color 0.16s ease, transform 0.16s ease;
+    }
+    .plugin-item:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+    .plugin-code {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      color: #818cf8;
+      margin-bottom: 4px;
+    }
+    .plugin-item h4 {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: #f8fafc;
+      margin-bottom: 4px;
+    }
+    .plugin-item p {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      line-height: 1.48;
+    }
+
+    /* General Cards & Grids */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px;
       backdrop-filter: blur(12px);
       transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
     }
@@ -425,84 +590,87 @@
       background: var(--bg-card-hover);
     }
     .icon-box {
-      width: 42px;
-      height: 42px;
-      border-radius: 11px;
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       background: linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(56, 189, 248, 0.18));
       border: 1px solid rgba(129, 140, 248, 0.34);
-      font-size: 1.2rem;
-      margin-bottom: 14px;
+      color: #c7d2fe;
+      margin-bottom: 16px;
     }
-    .card h3 {
-      font-size: 1.08rem;
-      font-weight: 700;
-      margin-bottom: 8px;
-    }
-    .card p { font-size: 0.9rem; color: var(--text-muted); }
+    .icon-box svg { width: 21px; height: 21px; }
+    .card h3 { font-size: 1.1rem; font-weight: 700; margin-bottom: 9px; }
+    .card p { font-size: 0.9rem; color: var(--text-muted); line-height: 1.65; }
 
-    .plugin-id {
-      display: inline-block;
+    /* Self-Host Quick Command Bar */
+    .deploy-bar {
+      margin-top: 26px;
+      padding: 18px 22px;
+      border-radius: 16px;
+      background: rgba(10, 16, 34, 0.85);
+      border: 1px solid rgba(129, 140, 248, 0.28);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .deploy-cmd {
+      display: flex;
+      align-items: center;
+      gap: 10px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.76rem;
-      color: #7dd3fc;
-      background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.25);
-      padding: 2px 8px;
-      border-radius: 6px;
-      margin-bottom: 10px;
+      font-size: 0.83rem;
+      color: #e2e8f0;
+      overflow-x: auto;
+      max-width: 100%;
     }
+    .deploy-cmd .prompt { color: #38bdf8; user-select: none; }
 
-    /* Quick Entry Cards (Test & Hub) */
-    .portal-banner {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 22px;
-    }
+    /* Dual Entry Cards */
     .entry-card {
-      position: relative;
-      overflow: hidden;
       padding: 30px;
       border-radius: 20px;
-      background: linear-gradient(145deg, rgba(30, 27, 75, 0.72), rgba(15, 23, 42, 0.88));
-      border: 1px solid rgba(129, 140, 248, 0.32);
+      background: linear-gradient(145deg, rgba(30, 27, 75, 0.72), rgba(15, 23, 42, 0.9));
+      border: 1px solid rgba(129, 140, 248, 0.34);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
     }
     .entry-card.hub {
-      background: linear-gradient(145deg, rgba(12, 74, 110, 0.5), rgba(15, 23, 42, 0.88));
+      background: linear-gradient(145deg, rgba(12, 74, 110, 0.48), rgba(15, 23, 42, 0.9));
       border-color: rgba(56, 189, 248, 0.34);
     }
     .entry-url {
-      display: inline-block;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 0.82rem;
       color: #a5b4fc;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
+      display: inline-block;
     }
     .entry-card.hub .entry-url { color: #7dd3fc; }
-    .entry-card h3 { font-size: 1.38rem; margin-bottom: 10px; }
-    .entry-card p { color: var(--text-soft); font-size: 0.94rem; margin-bottom: 20px; }
+    .entry-card h3 { font-size: 1.32rem; margin-bottom: 8px; }
+    .entry-card p { font-size: 0.92rem; color: var(--text-soft); }
 
     /* Downloads */
     .dl-card {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 14px;
+      gap: 18px;
     }
-    .dl-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
+    .dl-links { display: flex; flex-wrap: wrap; gap: 8px; }
     .dl-meta {
-      margin-top: 22px;
+      margin-top: 20px;
       padding: 16px 20px;
       border-radius: 14px;
       background: rgba(15, 23, 42, 0.75);
       border: 1px solid var(--border);
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       color: var(--text-muted);
       display: flex;
       flex-wrap: wrap;
@@ -521,9 +689,9 @@
     /* Footer */
     footer {
       border-top: 1px solid var(--border);
-      padding: 44px 0 56px;
+      padding: 40px 0 54px;
       color: var(--text-muted);
-      font-size: 0.88rem;
+      font-size: 0.86rem;
     }
     .footer-inner {
       display: flex;
@@ -532,25 +700,23 @@
       justify-content: space-between;
       gap: 20px;
     }
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 20px;
-    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 22px; }
     .footer-links a:hover { color: #fff; }
 
-    @media (max-width: 960px) {
+    @media (max-width: 1020px) {
       .nav-links { display: none; }
-      .showcase-body { grid-template-columns: 1fr; }
-      .mock-sidebar, .mock-right { border: none; border-bottom: 1px solid var(--border); }
-      .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .portal-banner, .grid-2 { grid-template-columns: 1fr; }
+      .tour-shell { grid-template-columns: 1fr; }
+      .tour-tabs { flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+      .tour-tab { min-width: 220px; flex-shrink: 0; }
+      .cluster-grid, .grid-3 { grid-template-columns: 1fr; }
+      .metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    @media (max-width: 600px) {
-      .hero { padding: 56px 0 40px; }
-      .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    @media (max-width: 640px) {
+      .hero { padding: 44px 0 36px; }
+      section { padding: 56px 0; }
+      .grid-2, .plugin-list { grid-template-columns: 1fr; }
       .nav-actions .hide-sm { display: none; }
+      .cinema-controls { padding: 10px 12px; }
     }
   </style>
 </head>
@@ -558,10 +724,11 @@
   <div class="nebula-bg"></div>
   <div class="grid-overlay"></div>
 
+  <!-- Top Navigation -->
   <header>
     <div class="container nav">
       <a href="#top" class="brand">
-        <svg viewBox="0 0 512 512" width="34" height="34" fill="none" aria-label="NebulaLoom">
+        <svg viewBox="0 0 512 512" width="32" height="32" fill="none" aria-label="NebulaLoom">
           <defs>
             <linearGradient id="nl-bg" x1="36" y1="24" x2="476" y2="488" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="#1E1B4B"/><stop offset="52%" stop-color="#4338CA"/><stop offset="100%" stop-color="#6D28D9"/>
@@ -582,269 +749,418 @@
       </a>
 
       <nav class="nav-links">
-        <a href="#features" data-zh="核心能力" data-en="Features">核心能力</a>
-        <a href="#plugins" data-zh="插件生态" data-en="Plugins">插件生态</a>
-        <a href="#environments" data-zh="在线体验与 Hub" data-en="Live & Hub">在线体验与 Hub</a>
+        <a href="#demo" data-zh="实机演示" data-en="Demo">实机演示</a>
+        <a href="#showcase" data-zh="核心场景" data-en="Tour">核心场景</a>
+        <a href="#plugins" data-zh="14 大模块" data-en="14 Plugins">14 大模块</a>
+        <a href="#architecture" data-zh="安全与部署" data-en="Security">安全与部署</a>
         <a href="#download" data-zh="客户端下载" data-en="Download">客户端下载</a>
-        <a href="#license" data-zh="开源协议" data-en="License">开源协议</a>
       </nav>
 
       <div class="nav-actions">
         <button id="langToggle" class="btn btn-ghost btn-sm" type="button">EN</button>
         <a class="btn btn-ghost btn-sm hide-sm" href="https://github.com/nebulaloom/nebulaloom" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="进入测试实例 →" data-en="Live Demo →">进入测试实例 →</a>
+        <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="1 秒在线体验 →" data-en="Live Demo →">1 秒在线体验 →</a>
       </div>
     </div>
   </header>
 
   <main id="top">
-    <!-- Hero -->
+    <!-- Hero + Real 1080p Product Demo Cinema -->
     <section class="hero">
       <div class="container">
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="releaseBadge" data-zh="NebulaLoom v0.1.0 · 同服多团队隔离 · 全平台客户端已发布" data-en="NebulaLoom v0.1.0 · Multi-Workspace Isolation · 7-Platform Clients">NebulaLoom v0.1.0 · 同服多团队隔离 · 全平台客户端已发布</span>
+          <span id="releaseBadge" data-zh="NebulaLoom v0.1.11 · 开源自部署 · 14 大插件 · 七端原生客户端" data-en="NebulaLoom v0.1.11 · Self-Hosted · 14 Plugins · 7 Native Clients">NebulaLoom v0.1.11 · 开源自部署 · 14 大插件 · 七端原生客户端</span>
         </div>
 
-        <h1 data-zh="AI 原生、永不过时的模块化组织操作系统" data-en="The AI-Native, Never-Obsolete Modular Organization OS">AI 原生、永不过时的模块化组织操作系统</h1>
+        <h1 data-zh="AI 原生、模块化可自部署的组织操作系统" data-en="The AI-Native, Modular Self-Hosted Organization OS">AI 原生、模块化可自部署的组织操作系统</h1>
 
         <p class="hero-sub"
-           data-zh="一个统一客户端，承载团队即时沟通、多格式协同知识库（Word / Excel / PDF）、高清音视频与会中文档演示、审批待办及 OpenClaw AI 智能体。基于插件微内核与同服多团队隔离，开源可自部署。"
-           data-en="One unified client uniting team messaging, multi-format collaborative docs (Word / Excel / PDF), HD audio/video meetings with stage presentation, approvals, tasks, and OpenClaw AI agents — built on a secure plugin microkernel with multi-workspace isolation.">
-          一个统一客户端，承载团队即时沟通、多格式协同知识库（Word / Excel / PDF）、高清音视频与会中文档演示、审批待办及 OpenClaw AI 智能体。基于插件微内核与同服多团队隔离，开源可自部署。
+           data-zh="一个统一客户端，融合团队沟通、协同文档与真公式表格、零成本 P2P 与 TyTalk 高清会议、审批看板及多主体 OpenClaw 智能体。同服多团队严格隔离，跨成员隐私默认守护。"
+           data-en="One unified self-hosted client uniting team chat, collaborative docs & Univer spreadsheets, Free P2P & TyTalk HD meetings with QR guest join, approvals, and multi-owner OpenClaw AI agents — with strict cross-member privacy.">
+          一个统一客户端，融合团队沟通、协同文档与真公式表格、零成本 P2P 与 TyTalk 高清会议、审批看板及多主体 OpenClaw 智能体。同服多团队严格隔离，跨成员隐私默认守护。
         </p>
 
         <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="立即进入在线测试实例" data-en="Launch Live Demo">立即进入在线测试实例</a>
-          <a class="btn btn-secondary btn-lg" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="访问官方插件市场 Hub" data-en="Explore Plugin Hub">访问官方插件市场 Hub</a>
-          <a class="btn btn-ghost btn-lg" href="#download" data-zh="下载桌面与移动客户端" data-en="Download Clients">下载桌面与移动客户端</a>
+          <a class="btn btn-primary btn-lg" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="1 秒免注册在线体验" data-en="Launch 1-Click Live Demo">1 秒免注册在线体验</a>
+          <a class="btn btn-secondary btn-lg" href="#download" data-zh="下载全平台客户端" data-en="Download Clients">下载全平台客户端</a>
+          <a class="btn btn-ghost btn-lg" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="探索插件市场 Hub →" data-en="Explore Plugin Hub →">探索插件市场 Hub →</a>
         </div>
 
-        <div class="cmd-box">
-          <span class="prompt">$</span>
-          <code id="quickCmd">git clone https://github.com/nebulaloom/nebulaloom.git &amp;&amp; cd nebulaloom &amp;&amp; pnpm install &amp;&amp; pnpm build &amp;&amp; pnpm start</code>
-          <button class="cmd-copy" id="copyCmdBtn" type="button" data-zh="复制" data-en="Copy">复制</button>
-        </div>
-
-        <!-- Unified Client Mockup -->
-        <div class="showcase-wrap">
-          <div class="showcase">
-            <div class="showcase-bar">
-              <div class="traffic"><i></i><i></i><i></i></div>
-              <span>NebulaLoom Workspace · test.nebulaloom.com</span>
-              <span style="color:#34d399;">● E2E Encrypted &amp; Sandboxed</span>
-            </div>
-            <div class="showcase-body">
-              <div class="mock-sidebar">
-                <div class="ws-chip">
-                  <span>✦ Core Engineering</span>
-                  <span style="color:#818cf8;font-size:0.74rem;">▾</span>
-                </div>
-                <div class="mock-nav-item active"><span data-zh="💬 团队消息" data-en="💬 Team Chat">💬 团队消息</span><span class="badge-mini">3</span></div>
-                <div class="mock-nav-item"><span data-zh="📚 协同知识库" data-en="📚 Docs & Sheets">📚 协同知识库</span></div>
-                <div class="mock-nav-item"><span data-zh="🎥 高清会议" data-en="🎥 HD Meetings">🎥 高清会议</span><span class="badge-mini">LIVE</span></div>
-                <div class="mock-nav-item"><span data-zh="✅ 审批与待办" data-en="✅ Approvals & Tasks">✅ 审批与待办</span></div>
-                <div class="mock-nav-item"><span data-zh="🤖 AI Studio &amp; OpenClaw" data-en="🤖 AI Studio &amp; OpenClaw">🤖 AI Studio &amp; OpenClaw</span></div>
-                <div class="mock-nav-item"><span data-zh="🧩 插件市场 Hub" data-en="🧩 Plugin Hub">🧩 插件市场 Hub</span></div>
+        <!-- 1080p Real Product Demo Video -->
+        <div class="cinema-wrap" id="demo">
+          <div class="cinema-glow"></div>
+          <div class="cinema-frame">
+            <div class="cinema-inner">
+              <div class="cinema-bar">
+                <div class="traffic"><i></i><i></i><i></i></div>
+                <span class="cinema-bar-title" data-zh="NebulaLoom 1080p 实机效果演示 · 42 秒速览全栈协作能力" data-en="NebulaLoom 1080p Live Product Walkthrough · 42s Overview">NebulaLoom 1080p 实机效果演示 · 42 秒速览全栈协作能力</span>
+                <span style="color:#34d399;font-weight:600;white-space:nowrap;">● HD 1080p</span>
               </div>
-
-              <div class="mock-main">
-                <div class="mock-msg">
-                  <div class="meta"><b>Alice</b><span>#product-launch · 14:20</span></div>
-                  <div data-zh="Q4 发布预算表（Univer Excel）和架构文档都已同步到团队知识库，会议里可以直接推上主舞台演示。" data-en="The Q4 budget spreadsheet (Univer Excel) and architecture docs are live in Docs — ready to present directly on the meeting stage.">Q4 发布预算表（Univer Excel）和架构文档都已同步到团队知识库，会议里可以直接推上主舞台演示。</div>
-                </div>
-                <div class="a2ui-card">
-                  <div class="a2ui-card-head">
-                    <span data-zh="⚡ A2UI 交互卡片 · 生产发布审批" data-en="⚡ A2UI Card · Production Release Approval">⚡ A2UI 交互卡片 · 生产发布审批</span>
-                    <span class="badge-mini">a2ui/v1</span>
-                  </div>
-                  <div style="color:#cbd5e1;" data-zh="OpenClaw Bot 已完成 24 个自动化测试套件校验，请求批准发布 v0.1.0 至全平台。" data-en="OpenClaw Bot verified all 24 test suites and requests human-in-the-loop sign-off for v0.1.0.">OpenClaw Bot 已完成 24 个自动化测试套件校验，请求批准发布 v0.1.0 至全平台。</div>
-                  <div class="a2ui-btns">
-                    <span class="ok" data-zh="批准发布" data-en="Approve">批准发布</span>
-                    <span class="sec" data-zh="查看审计链" data-en="Audit Trail">查看审计链</span>
-                  </div>
-                </div>
-                <div class="mock-msg">
-                  <div class="meta"><b>OpenClaw Agent</b><span style="color:#34d399;">● Channel Online</span></div>
-                  <div data-zh="已通过 Workspace 隔离校验，正在生成跨团队只读发布纪要并同步至会议文件抽屉…" data-en="Workspace isolation verified. Generating release summary and syncing it to the meeting files drawer…">已通过 Workspace 隔离校验，正在生成跨团队只读发布纪要并同步至会议文件抽屉…</div>
-                </div>
+              <div class="cinema-stage">
+                <video
+                  id="demoVideo"
+                  src="/nebulaloom-demo.mp4"
+                  poster="/demo-poster.jpg"
+                  playsinline
+                  muted
+                  loop
+                  autoplay
+                  preload="metadata"
+                ></video>
               </div>
+              <div class="cinema-controls">
+                <div class="cinema-ctrl-group">
+                  <button id="playPauseBtn" class="ctrl-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                    <span id="playPauseLabel" data-zh="暂停" data-en="Pause">暂停</span>
+                  </button>
+                  <button id="muteBtn" class="ctrl-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                    <span id="muteLabel" data-zh="开启配乐" data-en="Unmute">开启配乐</span>
+                  </button>
+                </div>
 
-              <div class="mock-right">
-                <div class="mock-stat">
-                  <div class="k" data-zh="微内核隔离" data-en="Kernel Isolation">微内核隔离</div>
-                  <div class="v" data-zh="多团队 Schema + Worker 沙箱" data-en="Multi-Workspace + Worker Sandbox">多团队 Schema + Worker 沙箱</div>
+                <div class="cinema-progress-wrap">
+                  <div class="cinema-scrub" id="videoScrub" title="Seek">
+                    <div class="cinema-scrub-fill" id="videoScrubFill"></div>
+                  </div>
+                  <span class="cinema-time" id="videoTime">0:00 / 0:42</span>
                 </div>
-                <div class="mock-stat">
-                  <div class="k" data-zh="插件签名与安全" data-en="Supply-Chain Security">插件签名与安全</div>
-                  <div class="v">Ed25519 + SHA-256 Audit Chain</div>
-                </div>
-                <div class="mock-stat">
-                  <div class="k" data-zh="全端原生支持" data-en="Unified Clients">全端原生支持</div>
-                  <div class="v">macOS · Win · Linux · Android · iOS</div>
+
+                <div class="cinema-ctrl-group">
+                  <button id="fullscreenBtn" class="ctrl-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    <span data-zh="全屏" data-en="Fullscreen">全屏</span>
+                  </button>
+                  <a class="ctrl-btn" href="/nebulaloom-demo.mp4" download="NebulaLoom-Product-Demo-1080p.mp4">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span data-zh="下载 MP4" data-en="Download MP4">下载 MP4</span>
+                  </a>
                 </div>
               </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- Live Environments -->
-    <section id="environments" style="padding-top: 28px;">
-      <div class="container">
-        <div class="portal-banner">
-          <div class="entry-card">
-            <span class="entry-url">https://test.nebulaloom.com</span>
-            <h3 data-zh="在线测试实例（Live Demo）" data-en="Official Live Demo Instance">在线测试实例（Live Demo）</h3>
-            <p data-zh="无需本地安装，立即在浏览器或客户端中体验 NebulaLoom 完整组织操作系统：创建独立团队、邀请码加入、实时单聊/群聊、协同文档与表格、高清音视频会议与 AI Studio。"
-               data-en="Try the full NebulaLoom OS right in your browser or connect from the desktop/mobile client: create isolated workspaces, join by invite code, test team chat, live docs & spreadsheets, HD meetings, and AI Studio.">
-              无需本地安装，立即在浏览器或客户端中体验 NebulaLoom 完整组织操作系统：创建独立团队、邀请码加入、实时单聊/群聊、协同文档与表格、高清音视频会议与 AI Studio。
-            </p>
-            <a class="btn btn-primary" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="打开 test.nebulaloom.com →" data-en="Open test.nebulaloom.com →">打开 test.nebulaloom.com →</a>
+        <!-- Concise Metrics Strip -->
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <div class="metric-val">533 KB</div>
+            <div class="metric-lbl" data-zh="极速首屏 JS（23× 提速 · 0ms 热缓存）" data-en="Initial JS bundle (23x faster · 0ms hot cache)">极速首屏 JS（23× 提速 · 0ms 热缓存）</div>
           </div>
-
-          <div class="entry-card hub">
-            <span class="entry-url">https://hub.nebulaloom.com</span>
-            <h3 data-zh="官方插件市场（NebulaLoom Hub）" data-en="Official Plugin Marketplace (Hub)">官方插件市场（NebulaLoom Hub）</h3>
-            <p data-zh="发现、发布并一键安装带 Ed25519 数字签名的官方与社区插件；支持静态安全扫描、多版本管理、企业私有源同步以及离线商业 License 签发。"
-               data-en="Discover, publish, and 1-click install Ed25519-signed plugins with automated security scanning, semantic versioning, private org mirrors, and offline commercial licensing.">
-              发现、发布并一键安装带 Ed25519 数字签名的官方与社区插件；支持静态安全扫描、多版本管理、企业私有源同步以及离线商业 License 签发。
-            </p>
-            <a class="btn btn-secondary" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="打开 hub.nebulaloom.com →" data-en="Open hub.nebulaloom.com →">打开 hub.nebulaloom.com →</a>
+          <div class="metric-item">
+            <div class="metric-val">14 <span style="font-size:0.9rem;font-weight:600;" data-zh="大模块" data-en="Modules">大模块</span></div>
+            <div class="metric-lbl" data-zh="官方插件开箱即用，可按需自由启停扩展" data-en="Official hot-pluggable modules out of the box">官方插件开箱即用，可按需自由启停扩展</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-val">7 <span style="font-size:0.9rem;font-weight:600;" data-zh="大平台" data-en="Platforms">大平台</span></div>
+            <div class="metric-lbl" data-zh="macOS / Win / Linux / Android / iOS / Web / PWA" data-en="Native Desktop, Mobile, Web & PWA clients">macOS / Win / Linux / Android / iOS / Web / PWA</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-val" data-zh="零成本" data-en="Zero-Cost">零成本</div>
+            <div class="metric-lbl" data-zh="内置免费 WebRTC P2P 直连与个人自部署免费" data-en="Built-in Free WebRTC P2P + free non-commercial self-hosting">内置免费 WebRTC P2P 直连与个人自部署免费</div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Core Features -->
-    <section id="features">
+    <!-- Interactive Real-UI Product Tour -->
+    <section id="showcase">
       <div class="container">
         <div class="sec-head">
-          <span class="sec-eyebrow" data-zh="CORE ARCHITECTURE" data-en="CORE ARCHITECTURE">CORE ARCHITECTURE</span>
-          <h2 data-zh="为长期演进而生的组织级基础设施" data-en="Built to Evolve Without Ever Becoming Obsolete">为长期演进而生的组织级基础设施</h2>
-          <p data-zh="从单人本地秒启到企业多团队高可用集群，一套架构平滑演进。" data-en="From zero-config local startup to multi-workspace enterprise HA clusters — one unified architecture.">从单人本地秒启到企业多团队高可用集群，一套架构平滑演进。</p>
+          <span class="sec-eyebrow">INTERACTIVE WALKTHROUGH</span>
+          <h2 data-zh="五大高频核心场景，真实界面一屏尽览" data-en="Five Everyday Workflows in One Crisp Interface">五大高频核心场景，真实界面一屏尽览</h2>
+          <p data-zh="点击切换不同业务场景，查看 NebulaLoom 线上真实运行效果与隐私权限设计。" data-en="Switch tabs below to inspect real screenshots from a live NebulaLoom workspace.">点击切换不同业务场景，查看 NebulaLoom 线上真实运行效果与隐私权限设计。</p>
+        </div>
+
+        <div class="tour-shell">
+          <div class="tour-tabs" id="tourTabs">
+            <button class="tour-tab active" type="button" data-tour="workbench">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+                </span>
+                <span data-zh="可定制工作台与导航栏" data-en="Customizable Workbench">可定制工作台与导航栏</span>
+              </div>
+              <div class="tour-tab-desc" data-zh="左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。" data-en="Drag-reorder or pin/unpin any sidebar app, instant 0ms hot-cache reloads, and unified KPIs.">左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。</div>
+            </button>
+
+            <button class="tour-tab" type="button" data-tour="im">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                </span>
+                <span data-zh="团队消息与 A2UI 卡片" data-en="Team Chat & A2UI Cards">团队消息与 A2UI 卡片</span>
+              </div>
+              <div class="tour-tab-desc" data-zh="单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。" data-en="DMs, groups, read receipts, Range video playback, and inline A2UI approval & meeting cards.">单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。</div>
+            </button>
+
+            <button class="tour-tab" type="button" data-tour="docs">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                </span>
+                <span data-zh="多格式协同知识库" data-en="Docs, Excel & PDF">多格式协同知识库</span>
+              </div>
+              <div class="tour-tab-desc" data-zh="文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。" data-en="Nested document-as-folder trees with rich text, Word (.docx), Univer Excel, and PDF annotation.">文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。</div>
+            </button>
+
+            <button class="tour-tab" type="button" data-tour="meetings">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                </span>
+                <span data-zh="高清会议与扫码免登录入会" data-en="HD Meetings & QR Guest Join">高清会议与扫码免登录入会</span>
+              </div>
+              <div class="tour-tab-desc" data-zh="内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。" data-en="Free WebRTC P2P + TyTalk Cloud meetings with offline QR code & zero-login Chrome join.">内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。</div>
+            </button>
+
+            <button class="tour-tab" type="button" data-tour="openclaw">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
+                </span>
+                <span data-zh="OpenClaw 多主体接入与控权" data-en="Multi-Owner OpenClaw Bots">OpenClaw 多主体接入与控权</span>
+              </div>
+              <div class="tour-tab-desc" data-zh="每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。" data-en="Every member can connect multiple OpenClaw bots with private/shared scopes & 5-tier DM ACLs.">每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。</div>
+            </button>
+          </div>
+
+          <div class="tour-stage">
+            <div class="tour-stage-media">
+              <img id="tourImg" src="/screens/workbench.jpg" alt="NebulaLoom Workspace Preview" />
+            </div>
+            <div class="tour-stage-foot">
+              <div class="tour-pills" id="tourPills"></div>
+              <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="亲自上手体验 →" data-en="Try It Live →">亲自上手体验 →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 14 Official Modular Plugins -->
+    <section id="plugins">
+      <div class="container">
+        <div class="sec-head">
+          <span class="sec-eyebrow">MODULAR PLUGIN ECOSYSTEM</span>
+          <h2 data-zh="14 大官方模块，全部基于标准插件协议" data-en="14 Official Modules Built on Open Plugin Contracts">14 大官方模块，全部基于标准插件协议</h2>
+          <p data-zh="所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。" data-en="Every official module runs on the versioned cap:*/v1 capability bus — enable what you need, extend cleanly, or install community plugins from Hub.">所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。</p>
+        </div>
+
+        <div class="cluster-grid">
+          <!-- Cluster 1 -->
+          <div class="cluster-card">
+            <div class="cluster-title">
+              <h3>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <span data-zh="沟通、会议与邮箱" data-en="Messaging, Meetings & Mail">沟通、会议与邮箱</span>
+              </h3>
+              <span class="cluster-count">4 Plugins</span>
+            </div>
+            <div class="plugin-list">
+              <div class="plugin-item">
+                <span class="plugin-code">official.im</span>
+                <h4 data-zh="团队即时消息" data-en="Team Messaging">团队即时消息</h4>
+                <p data-zh="单聊/群聊、已读回执、引用回复、媒体灯箱、@快捷交互与 A2UI 卡片。" data-en="DMs, groups, read receipts, rich media, @mentions & A2UI cards.">单聊/群聊、已读回执、引用回复、媒体灯箱、@快捷交互与 A2UI 卡片。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.rtc-tytalk</span>
+                <h4 data-zh="TyTalk 云会议" data-en="TyTalk Cloud RTC">TyTalk 云会议</h4>
+                <p data-zh="高清音视频、窗口与系统音频共享、会中文档投屏与 Chrome 扫码入会。" data-en="HD SFU meetings, window/system audio share, stage docs & QR guest join.">高清音视频、窗口与系统音频共享、会中文档投屏与 Chrome 扫码入会。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.rtc-p2p</span>
+                <h4 data-zh="免费 WebRTC P2P" data-en="Free WebRTC P2P">免费 WebRTC P2P</h4>
+                <p data-zh="零媒体服务器成本的直连音视频，同样支持共享屏幕、网络诊断与访客扫码。" data-en="Zero-cost peer-to-peer calls with screen share, ICE probe & web QR share.">零媒体服务器成本的直连音视频，同样支持共享屏幕、网络诊断与访客扫码。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.mail</span>
+                <h4 data-zh="团队邮箱" data-en="Team Mail">团队邮箱</h4>
+                <p data-zh="支持 Gmail / Outlook / 企业 IMAP+SMTP 加密接入，个人邮箱与组织共享邮箱隔离。" data-en="Encrypted IMAP/SMTP for Gmail, Outlook & custom domains with personal/shared isolation.">支持 Gmail / Outlook / 企业 IMAP+SMTP 加密接入，个人邮箱与组织共享邮箱隔离。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cluster 2 -->
+          <div class="cluster-card">
+            <div class="cluster-title">
+              <h3>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span data-zh="知识库、多维表与日程" data-en="Knowledge, Base & Calendar">知识库、多维表与日程</span>
+              </h3>
+              <span class="cluster-count">4 Plugins</span>
+            </div>
+            <div class="plugin-list">
+              <div class="plugin-item">
+                <span class="plugin-code">official.docs</span>
+                <h4 data-zh="多格式协同知识库" data-en="Collaborative Docs">多格式协同知识库</h4>
+                <p data-zh="文档即目录、Word (.docx)、Univer 真公式 Excel、PDF 批注与版本回滚。" data-en="Doc-as-folder tree, Word, Univer Excel formulas, PDF annotations & history.">文档即目录、Word (.docx)、Univer 真公式 Excel、PDF 批注与版本回滚。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.base</span>
+                <h4 data-zh="多维表格 Base" data-en="Multi-Base">多维表格 Base</h4>
+                <p data-zh="结构化数据表、多视图筛选分组与业务看板，灵活搭建轻量化项目台账。" data-en="Structured tables, views, filters & lightweight team trackers.">结构化数据表、多视图筛选分组与业务看板，灵活搭建轻量化项目台账。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.minutes</span>
+                <h4 data-zh="AI 会议纪要" data-en="AI Meeting Minutes">AI 会议纪要</h4>
+                <p data-zh="逐字稿整理、AI 提炼决议/风险/待办并一键派发，严格按参与关系隐私隔离。" data-en="Transcripts, AI summaries/decisions/action items with strict participant privacy.">逐字稿整理、AI 提炼决议/风险/待办并一键派发，严格按参与关系隐私隔离。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.calendar</span>
+                <h4 data-zh="团队日历" data-en="Team Calendar">团队日历</h4>
+                <p data-zh="个人与团队日程视图、会议室预约联动与一键拉起音视频会议。" data-en="Personal & team schedules linked directly to instant audio/video meetings.">个人与团队日程视图、会议室预约联动与一键拉起音视频会议。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cluster 3 -->
+          <div class="cluster-card">
+            <div class="cluster-title">
+              <h3>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span data-zh="流程审批与自动化" data-en="Workflows & Automation">流程审批与自动化</span>
+              </h3>
+              <span class="cluster-count">3 Plugins</span>
+            </div>
+            <div class="plugin-list">
+              <div class="plugin-item">
+                <span class="plugin-code">official.oa-approval</span>
+                <h4 data-zh="智能 OA 审批" data-en="OA Approvals">智能 OA 审批</h4>
+                <p data-zh="群聊内实时交互审批卡片、Hook 规则扩展，普通成员仅见本人审批单。" data-en="Inline chat approval cards, hook policies & applicant-scoped privacy.">群聊内实时交互审批卡片、Hook 规则扩展，普通成员仅见本人审批单。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.tasks</span>
+                <h4 data-zh="协同任务看板" data-en="Tasks & Kanban">协同任务看板</h4>
+                <p data-zh="支持列表与多列看板，聊天消息与会议纪要待办一键派发同步跟踪。" data-en="Kanban & list views with 1-click task dispatch from chat and meeting minutes.">支持列表与多列看板，聊天消息与会议纪要待办一键派发同步跟踪。</p>
+              </div>
+              <div class="plugin-item" style="grid-column: span 2;">
+                <span class="plugin-code">official.automation</span>
+                <h4 data-zh="自动化工作流引擎" data-en="Automation Flows">自动化工作流引擎</h4>
+                <p data-zh="自然语言创建定时任务与事件触发流，组合 JS 沙箱、AI 节点、插件动作与审批门控，持续自动完成周报汇总与业务巡检。" data-en="Build cron and event-driven automation flows via natural language combining AI nodes, sandboxed scripts, plugin actions & human approval gates.">自然语言创建定时任务与事件触发流，组合 JS 沙箱、AI 节点、插件动作与审批门控，持续自动完成周报汇总与业务巡检。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cluster 4 -->
+          <div class="cluster-card">
+            <div class="cluster-title">
+              <h3>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/></svg>
+                <span data-zh="AI 智能体、组织与开放集成" data-en="AI Agents, Org & Integrations">AI 智能体、组织与开放集成</span>
+              </h3>
+              <span class="cluster-count">3 Plugins</span>
+            </div>
+            <div class="plugin-list">
+              <div class="plugin-item" style="grid-column: span 2;">
+                <span class="plugin-code">official.openclaw</span>
+                <h4 data-zh="OpenClaw 多主体频道桥接" data-en="Multi-Owner OpenClaw Channel">OpenClaw 多主体频道桥接</h4>
+                <p data-zh="每位成员都可接入多个属于自己的 OpenClaw，支持私有 / 指定同事 / 全员共享，5 档单聊权限精准限制，群内随时 @对话且桥接日志零正文脱敏。" data-en="Every member can attach multiple OpenClaw bots with private/shared scopes, 5-tier DM allowlists, group @mentions & content-redacted diagnostics.">每位成员都可接入多个属于自己的 OpenClaw，支持私有 / 指定同事 / 全员共享，5 档单聊权限精准限制，群内随时 @对话且桥接日志零正文脱敏。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.auth-org</span>
+                <h4 data-zh="多团队组织与 RBAC" data-en="Multi-Workspace RBAC">多团队组织与 RBAC</h4>
+                <p data-zh="同服多团队隔离、成员资料与角色编辑、邀请码管理及动态权限矩阵。" data-en="Multi-workspace memberships, profile & role editing, invite codes & dynamic RBAC.">同服多团队隔离、成员资料与角色编辑、邀请码管理及动态权限矩阵。</p>
+              </div>
+              <div class="plugin-item">
+                <span class="plugin-code">official.integrations</span>
+                <h4 data-zh="机器人与 Webhook" data-en="Bots & Webhooks">机器人与 Webhook</h4>
+                <p data-zh="入站自定义群机器人与 HMAC-SHA256 签名出站事件推送，内置 SSRF 防护。" data-en="Inbound custom bots & HMAC-SHA256 signed webhooks with SSRF firewall.">入站自定义群机器人与 HMAC-SHA256 签名出站事件推送，内置 SSRF 防护。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy, Security & Self-Hosting Architecture -->
+    <section id="architecture">
+      <div class="container">
+        <div class="sec-head">
+          <span class="sec-eyebrow">SECURITY &amp; ARCHITECTURE</span>
+          <h2 data-zh="面向真实企业办公的隐私与纵深安全架构" data-en="Privacy-First Architecture Built for Real Organizations">面向真实企业办公的隐私与纵深安全架构</h2>
+          <p data-zh="从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。" data-en="Start locally with zero setup, scale smoothly to HA PostgreSQL + Redis + S3 — always keeping full data sovereignty.">从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。</p>
         </div>
 
         <div class="grid-3">
           <div class="card">
-            <div class="icon-box">🏢</div>
-            <h3 data-zh="同服多团队严格隔离" data-en="Multi-Workspace Isolation">同服多团队严格隔离</h3>
-            <p data-zh="单台服务器即可承载多个独立团队；内核级 AsyncLocalStorage 自动按 workspaceId 隔离数据库、实时事件与 Cmd+K 搜索，支持邀请码加入与管理员建队策略控制。"
-               data-en="Run multiple independent teams on one server with kernel-enforced workspace isolation across DB queries, realtime streams, and global search, plus invite codes and configurable creation policies.">单台服务器即可承载多个独立团队；内核级 AsyncLocalStorage 自动按 workspaceId 隔离数据库、实时事件与 Cmd+K 搜索，支持邀请码加入与管理员建队策略控制。</p>
+            <div class="icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3 data-zh="全站跨成员隐私严格隔离" data-en="Strict Cross-Member Privacy">全站跨成员隐私严格隔离</h3>
+            <p data-zh="单聊通话、会议历史、AI 会议纪要、非审批人 OA 申请、个人上传文件及 OpenClaw 桥接日志均按参与关系严格隔离，日志零明文落库并自动脱敏。" data-en="1-on-1 calls, meeting histories, minutes, personal files, non-approver OA requests, and OpenClaw bridge logs are strictly participant-scoped with zero-plaintext telemetry.">单聊通话、会议历史、AI 会议纪要、非审批人 OA 申请、个人上传文件及 OpenClaw 桥接日志均按参与关系严格隔离，日志零明文落库并自动脱敏。</p>
           </div>
 
           <div class="card">
-            <div class="icon-box">📄</div>
-            <h3 data-zh="多格式实时协同知识库" data-en="Multi-Format Collaborative Docs">多格式实时协同知识库</h3>
-            <p data-zh="文档即目录多级树形管理，支持富文本与 Word (.docx) 双向导入导出、Univer Sheets 真公式在线 Excel (.xlsx/.csv)、原生 PDF 批注、多人协同与不可变版本回滚。"
-               data-en="Nested document-as-folder trees with rich text, Word (.docx) import/export, Univer Sheets formula-accurate Excel (.xlsx/.csv), native PDF annotations, live co-editing, and immutable history.">文档即目录多级树形管理，支持富文本与 Word (.docx) 双向导入导出、Univer Sheets 真公式在线 Excel (.xlsx/.csv)、原生 PDF 批注、多人协同与不可变版本回滚。</p>
+            <div class="icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <h3 data-zh="七层纵深防护与签名校验" data-en="7-Layer Defense in Depth">七层纵深防护与签名校验</h3>
+            <p data-zh="Worker 独立沙箱、插件级 DB Schema 隔离、SSRF 出站防火墙、AES-256-GCM 密钥库、Ed25519 插件签名验证与 SHA-256 防篡改哈希审计链。" data-en="Worker-thread sandboxing, per-plugin DB schemas, SSRF egress guard, AES-256-GCM vault, Ed25519 plugin signing, and tamper-evident SHA-256 audit chains.">Worker 独立沙箱、插件级 DB Schema 隔离、SSRF 出站防火墙、AES-256-GCM 密钥库、Ed25519 插件签名验证与 SHA-256 防篡改哈希审计链。</p>
           </div>
 
           <div class="card">
-            <div class="icon-box">🎥</div>
-            <h3 data-zh="高清会议与会中文档演示" data-en="HD Meetings & Stage Docs">高清会议与会中文档演示</h3>
-            <p data-zh="支持单聊/群聊呼叫、窗口/屏幕与系统音频共享、横竖屏自适应与网络质量指示，并内置会中文件抽屉与主舞台同步文档/表格/PDF 演示。"
-               data-en="1-on-1 & group calls, native window/screen & system audio capture, adaptive orientation, live network quality badges, plus in-meeting file drawer and synchronized stage document presentation.">支持单聊/群聊呼叫、窗口/屏幕与系统音频共享、横竖屏自适应与网络质量指示，并内置会中文件抽屉与主舞台同步文档/表格/PDF 演示。</p>
+            <div class="icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            </div>
+            <h3 data-zh="同服多团队与一键高可用扩容" data-en="Multi-Workspace & 1-Env HA Scale">同服多团队与一键高可用扩容</h3>
+            <p data-zh="单机内置 PGlite 与本地存储一条命令启动；团队壮大后只需调整 .env 即可无缝切至 PostgreSQL + Redis + S3 兼容对象存储多节点集群。" data-en="Zero-config PGlite startup out of the box; scale horizontally to PostgreSQL, Redis, and S3-compatible object storage with a single .env change.">单机内置 PGlite 与本地存储一条命令启动；团队壮大后只需调整 .env 即可无缝切至 PostgreSQL + Redis + S3 兼容对象存储多节点集群。</p>
+          </div>
+        </div>
+
+        <div class="deploy-bar">
+          <div class="deploy-cmd">
+            <span class="prompt">$</span>
+            <code id="quickCmd">git clone https://github.com/nebulaloom/nebulaloom.git &amp;&amp; cd nebulaloom &amp;&amp; pnpm install &amp;&amp; pnpm build &amp;&amp; pnpm start</code>
+          </div>
+          <button id="copyCmdBtn" class="btn btn-secondary btn-sm" type="button" data-zh="复制一键自部署命令" data-en="Copy Quickstart">复制一键自部署命令</button>
+        </div>
+
+        <div class="grid-2" style="margin-top:24px;">
+          <div class="entry-card">
+            <div>
+              <span class="entry-url">https://test.nebulaloom.com</span>
+              <h3 data-zh="官方多团队在线体验环境" data-en="Official Multi-Tenant Live Demo">官方多团队在线体验环境</h3>
+              <p data-zh="1 秒点击免注册生成你的专属隔离体验空间，完整体验建群、知识库、真公式表格、免费 P2P / TyTalk 扫码会议与 OpenClaw 接入。" data-en="Generate an isolated sandbox workspace in 1 click without registration — test team chat, docs & Excel, QR meetings, and OpenClaw bots immediately.">1 秒点击免注册生成你的专属隔离体验空间，完整体验建群、知识库、真公式表格、免费 P2P / TyTalk 扫码会议与 OpenClaw 接入。</p>
+            </div>
+            <div>
+              <a class="btn btn-primary" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="立即打开 test.nebulaloom.com →" data-en="Open test.nebulaloom.com →">立即打开 test.nebulaloom.com →</a>
+            </div>
           </div>
 
-          <div class="card">
-            <div class="icon-box">🧩</div>
-            <h3 data-zh="插件扩展插件 + A2UI 引擎" data-en="Recursive Plugins & A2UI">插件扩展插件 + A2UI 引擎</h3>
-            <p data-zh="基于版本化能力契约（cap:*/v1）、Hook 管道、UI 插槽、A2UI 交互卡片与动态页面引擎（a2ui/page-v1），任何业务能力都能作为插件热插拔演进。"
-               data-en="Versioned capability contracts (cap:*/v1), hook pipelines, UI slots, A2UI interactive cards, and dynamic page engine (a2ui/page-v1) let plugins extend other plugins cleanly.">基于版本化能力契约（cap:*/v1）、Hook 管道、UI 插槽、A2UI 交互卡片与动态页面引擎（a2ui/page-v1），任何业务能力都能作为插件热插拔演进。</p>
-          </div>
-
-          <div class="card">
-            <div class="icon-box">🤖</div>
-            <h3 data-zh="AI Harness 与 OpenClaw 桥接" data-en="AI Harness & OpenClaw">AI Harness 与 OpenClaw 桥接</h3>
-            <p data-zh="模型中立网关（DeepSeek / OpenAI / Anthropic / Ollama），自动发现插件工具并对高危操作触发人工审批；内置 Plugin Studio 与原生 OpenClaw 频道机器人插件。"
-               data-en="Model-agnostic AI gateway with automatic permission-scoped tool discovery, human-in-the-loop approval for critical actions, natural-language Plugin Studio, and native OpenClaw bot channels.">模型中立网关（DeepSeek / OpenAI / Anthropic / Ollama），自动发现插件工具并对高危操作触发人工审批；内置 Plugin Studio 与原生 OpenClaw 频道机器人插件。</p>
-          </div>
-
-          <div class="card">
-            <div class="icon-box">🛡️</div>
-            <h3 data-zh="七层纵深安全与无痛扩容" data-en="7-Layer Security & HA Scale">七层纵深安全与无痛扩容</h3>
-            <p data-zh="Worker 独立线程沙箱、PostgreSQL Schema 隔离、SSRF 出站防火墙、AES-256-GCM 密钥库、Ed25519 防重放签名与哈希链审计；单机 PGlite 可按 .env 一键切 PostgreSQL + Redis + S3。"
-               data-en="Worker-thread sandboxing, per-plugin DB schema isolation, SSRF firewall, AES-256-GCM Secret Vault, Ed25519 anti-replay signing, hash-chained audit logs, and 1-env upgrade to Postgres + Redis + S3.">Worker 独立线程沙箱、PostgreSQL Schema 隔离、SSRF 出站防火墙、AES-256-GCM 密钥库、Ed25519 防重放签名与哈希链审计；单机 PGlite 可按 .env 一键切 PostgreSQL + Redis + S3。</p>
+          <div class="entry-card hub">
+            <div>
+              <span class="entry-url">https://hub.nebulaloom.com</span>
+              <h3 data-zh="官方插件市场（NebulaLoom Hub）" data-en="Official Plugin Marketplace (Hub)">官方插件市场（NebulaLoom Hub）</h3>
+              <p data-zh="浏览并一键安装带 Ed25519 数字签名与安全审计的官方/社区插件，支持企业自建私有源镜像、锁文件同步与离线商业许可证。" data-en="Discover and 1-click install Ed25519-signed plugins with security scanning, private org mirrors, lockfile sync & offline enterprise licenses.">浏览并一键安装带 Ed25519 数字签名与安全审计的官方/社区插件，支持企业自建私有源镜像、锁文件同步与离线商业许可证。</p>
+            </div>
+            <div>
+              <a class="btn btn-secondary" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="访问 hub.nebulaloom.com →" data-en="Open hub.nebulaloom.com →">访问 hub.nebulaloom.com →</a>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Official Plugin Ecosystem -->
-    <section id="plugins">
-      <div class="container">
-        <div class="sec-head">
-          <span class="sec-eyebrow">PLUGIN ECOSYSTEM</span>
-          <h2 data-zh="8 大官方核心插件，开箱即用" data-en="8 Official Workplace Plugins, Ready Out of the Box">8 大官方核心插件，开箱即用</h2>
-          <p data-zh="每个官方功能本身都是标准 NebulaLoom 插件，您可自由启停、二次扩展，或前往 Hub 安装社区与商业插件。" data-en="Every core module is a standard NebulaLoom plugin — enable, customize, extend, or install more from Hub.">每个官方功能本身都是标准 NebulaLoom 插件，您可自由启停、二次扩展，或前往 Hub 安装社区与商业插件。</p>
-        </div>
-
-        <div class="grid-4">
-          <div class="card">
-            <span class="plugin-id">official.auth-org</span>
-            <h3 data-zh="多团队组织与权限" data-en="Multi-Workspace RBAC">多团队组织与权限</h3>
-            <p data-zh="账号体系、多团队归属与切换、邀请码、部门树及动态角色权限矩阵。" data-en="Accounts, multi-workspace memberships, invite codes, org tree & dynamic RBAC.">账号体系、多团队归属与切换、邀请码、部门树及动态角色权限矩阵。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.im</span>
-            <h3 data-zh="团队即时通讯" data-en="Team Messaging">团队即时通讯</h3>
-            <p data-zh="单聊/群聊、已读未读回执、引用回复、媒体灯箱、语音消息、@提及与 A2UI 卡片。" data-en="DMs, groups, read receipts, quote replies, rich media, voice notes & A2UI cards.">单聊/群聊、已读未读回执、引用回复、媒体灯箱、语音消息、@提及与 A2UI 卡片。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.docs</span>
-            <h3 data-zh="协同知识库" data-en="Knowledge & Sheets">协同知识库</h3>
-            <p data-zh="多级文档树、Word (.docx)、Univer Excel (.xlsx) 公式表、PDF 批注与历史版本。" data-en="Nested trees, Word (.docx), Univer Excel (.xlsx), PDF annotations & history.">多级文档树、Word (.docx)、Univer Excel (.xlsx) 公式表、PDF 批注与历史版本。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.rtc-tytalk</span>
-            <h3 data-zh="实时音视频会议" data-en="HD Audio/Video RTC">实时音视频会议</h3>
-            <p data-zh="单人/群组呼叫、桌面/移动端屏幕与声音共享、会中文件共享与主舞台协同演示。" data-en="Calls, screen & system audio share, meeting file drawer & stage doc sync.">单人/群组呼叫、桌面/移动端屏幕与声音共享、会中文件共享与主舞台协同演示。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.oa-approval</span>
-            <h3 data-zh="智能审批流" data-en="OA Approvals">智能审批流</h3>
-            <p data-zh="群聊内交互式审批卡片、Hook 审批规则扩展与 AI 高危操作拦截确认。" data-en="Interactive chat approval cards, hook rules & critical AI action sign-off.">群聊内交互式审批卡片、Hook 审批规则扩展与 AI 高危操作拦截确认。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.tasks</span>
-            <h3 data-zh="协同任务看板" data-en="Tasks & Kanban">协同任务看板</h3>
-            <p data-zh="100% 由 a2ui/page-v1 渲染的看板与列表视图，支持聊天消息一键派单同步。" data-en="100% a2ui/page-v1 driven Kanban board with bidirectional chat task sync.">100% 由 a2ui/page-v1 渲染的看板与列表视图，支持聊天消息一键派单同步。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.integrations</span>
-            <h3 data-zh="机器人与 Webhook" data-en="Bots & Webhooks">机器人与 Webhook</h3>
-            <p data-zh="入站自定义群机器人与出站 HMAC-SHA256 签名事件推送，内置 SSRF 保护。" data-en="Inbound custom bots and HMAC-SHA256 signed outbound webhooks with SSRF guard.">入站自定义群机器人与出站 HMAC-SHA256 签名事件推送，内置 SSRF 保护。</p>
-          </div>
-          <div class="card">
-            <span class="plugin-id">official.openclaw</span>
-            <h3 data-zh="OpenClaw 智能体频道" data-en="OpenClaw Channel">OpenClaw 智能体频道</h3>
-            <p data-zh="原生 OpenClaw Channel 长连接插件，让个人与企业 AI 助手直连单聊与群聊。" data-en="Native OpenClaw WebSocket channel plugin for 1-on-1 DM & group chat AI bots.">原生 OpenClaw Channel 长连接插件，让个人与企业 AI 助手直连单聊与群聊。</p>
-          </div>
-        </div>
-
-        <div style="text-align:center; margin-top: 32px;">
-          <a class="btn btn-secondary btn-lg" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="前往 NebulaLoom Hub 浏览全部插件 →" data-en="Browse All Plugins on NebulaLoom Hub →">前往 NebulaLoom Hub 浏览全部插件 →</a>
-        </div>
-      </div>
-    </section>
-
-    <!-- Download Section -->
+    <!-- 7-Platform Client Download Hub -->
     <section id="download">
       <div class="container">
         <div class="sec-head">
-          <span class="sec-eyebrow">UNIFIED CLIENTS</span>
-          <h2 data-zh="全平台原生客户端下载" data-en="Download Native Clients for Every Platform">全平台原生客户端下载</h2>
-          <p data-zh="一个客户端即可连接并自由切换多个自部署 NebulaLoom 服务器，支持桌面端与 Android 应用内一键自动更新。" data-en="One native app connects to any self-hosted NebulaLoom server with built-in multi-server switching and 1-click in-app auto-updates.">一个客户端即可连接并自由切换多个自部署 NebulaLoom 服务器，支持桌面端与 Android 应用内一键自动更新。</p>
+          <span class="sec-eyebrow">UNIFIED NATIVE CLIENTS</span>
+          <h2 data-zh="全平台原生客户端下载" data-en="Native Clients for Every Device">全平台原生客户端下载</h2>
+          <p data-zh="一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。" data-en="Switch freely between self-hosted servers in one unified app, with automatic update detection, release highlights, and 1-click in-app installation.">一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。</p>
         </div>
 
         <div class="grid-3">
           <div class="card dl-card">
             <div>
-              <div class="icon-box"></div>
+              <div class="icon-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </div>
               <h3>macOS</h3>
-              <p data-zh="Tauri v2 原生桌面端，支持 Apple Silicon (M1–M4) 与 Intel 芯片、原生屏幕窗口与系统音频采集。" data-en="Native Tauri v2 desktop app for Apple Silicon (M1–M4) and Intel with native ScreenCaptureKit window & system audio sharing.">Tauri v2 原生桌面端，支持 Apple Silicon (M1–M4) 与 Intel 芯片、原生屏幕窗口与系统音频采集。</p>
+              <p data-zh="Tauri v2 轻量原生桌面端，支持 Apple Silicon (M1–M4) 与 Intel，原生窗口/屏幕与系统音频共享采集。" data-en="Lightweight Tauri v2 native app for Apple Silicon (M1–M4) and Intel with native ScreenCaptureKit window & system audio sharing.">Tauri v2 轻量原生桌面端，支持 Apple Silicon (M1–M4) 与 Intel，原生窗口/屏幕与系统音频共享采集。</p>
             </div>
             <div class="dl-links">
               <a id="dl-mac-arm" class="btn btn-primary btn-sm" href="https://github.com/nebulaloom/nebulaloom/releases/latest" target="_blank" rel="noopener">Apple Silicon (.dmg)</a>
@@ -854,9 +1170,11 @@
 
           <div class="card dl-card">
             <div>
-              <div class="icon-box">⊞</div>
+              <div class="icon-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
+              </div>
               <h3>Windows &amp; Linux</h3>
-              <p data-zh="支持 Windows 10/11 (x64) 安装包与 Linux Debian / Ubuntu (.deb) 及便携 .AppImage。" data-en="Supports Windows 10/11 (x64) Setup & MSI installers plus Linux .deb and portable .AppImage.">支持 Windows 10/11 (x64) 安装包与 Linux Debian / Ubuntu (.deb) 及便携 .AppImage。</p>
+              <p data-zh="支持 Windows 10/11 (x64) 安装包、Linux Debian/Ubuntu (.deb) 与便携免安装 .AppImage，全端共享更新摘要。" data-en="Windows 10/11 (x64) installer, Linux Debian/Ubuntu (.deb) and portable .AppImage with unified in-app updater.">支持 Windows 10/11 (x64) 安装包、Linux Debian/Ubuntu (.deb) 与便携免安装 .AppImage，全端共享更新摘要。</p>
             </div>
             <div class="dl-links">
               <a id="dl-win-exe" class="btn btn-primary btn-sm" href="https://github.com/nebulaloom/nebulaloom/releases/latest" target="_blank" rel="noopener">Windows (.exe)</a>
@@ -867,9 +1185,11 @@
 
           <div class="card dl-card">
             <div>
-              <div class="icon-box">📱</div>
+              <div class="icon-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              </div>
               <h3>Android &amp; iOS / PWA</h3>
-              <p data-zh="永久签名 Android APK（支持后台保活、来电全屏响铃、横竖屏共享与应用内静默更新），iOS 支持 IPA 与浏览器 PWA。" data-en="Permanently signed Android APK with background keep-alive, full-screen call ring, landscape screen sharing & in-app updater; iOS IPA & PWA.">永久签名 Android APK（支持后台保活、来电全屏响铃、横竖屏共享与应用内静默更新），iOS 支持 IPA 与浏览器 PWA。</p>
+              <p data-zh="永久签名 Android APK，支持系统消息通知、来电响铃、横竖屏共享与应用内 SHA-256 校验安装；iOS 支持 IPA 与 PWA。" data-en="Permanently signed Android APK with notifications, landscape screen share & SHA-256 verified in-app updates; iOS IPA & PWA.">永久签名 Android APK，支持系统消息通知、来电响铃、横竖屏共享与应用内 SHA-256 校验安装；iOS 支持 IPA 与 PWA。</p>
             </div>
             <div class="dl-links">
               <a id="dl-android" class="btn btn-primary btn-sm" href="https://github.com/nebulaloom/nebulaloom/releases/latest" target="_blank" rel="noopener">Android (.apk)</a>
@@ -880,39 +1200,33 @@
 
         <div class="dl-meta">
           <div>
-            <strong data-zh="macOS 首次打开提示：" data-en="macOS First Launch:">macOS 首次打开提示：</strong>
-            <span data-zh="开源社区版尚未公证，拖入「应用程序」后执行：" data-en="Community builds are not Apple-notarized yet. Drag to /Applications and run:">开源社区版尚未公证，拖入「应用程序」后执行：</span>
+            <strong data-zh="macOS 社区版首次打开：" data-en="macOS Community Build:">macOS 社区版首次打开：</strong>
+            <span data-zh="拖入「应用程序」后如遇未公证提示，请执行：" data-en="Drag to /Applications and run if Gatekeeper prompts:">拖入「应用程序」后如遇未公证提示，请执行：</span>
             <code>xattr -dr com.apple.quarantine /Applications/NebulaLoom.app</code>
           </div>
-          <a class="btn btn-ghost btn-sm" href="https://github.com/nebulaloom/nebulaloom/releases" target="_blank" rel="noopener" data-zh="查看全部 Releases 与 SHA-256 →" data-en="All Releases &amp; SHA-256 →">查看全部 Releases 与 SHA-256 →</a>
+          <a class="btn btn-ghost btn-sm" href="https://github.com/nebulaloom/nebulaloom/releases" target="_blank" rel="noopener" data-zh="全部 Releases 与校验和 →" data-en="All Releases &amp; SHA-256 →">全部 Releases 与校验和 →</a>
         </div>
       </div>
     </section>
 
     <!-- License -->
-    <section id="license">
+    <section id="license" style="padding-top: 32px;">
       <div class="container">
-        <div class="sec-head">
-          <span class="sec-eyebrow">OPEN SOURCE &amp; COMMERCIAL</span>
-          <h2 data-zh="透明双许可授权协议" data-en="Transparent Dual Licensing">透明双许可授权协议</h2>
-          <p data-zh="源代码全部公开托管在 GitHub，兼顾开源社区自由创新与企业商用可持续演进。" data-en="100% source-available on GitHub — free for personal & non-commercial use, with MIT plugin SDKs and commercial enterprise licensing.">源代码全部公开托管在 GitHub，兼顾开源社区自由创新与企业商用可持续演进。</p>
-        </div>
-
         <div class="grid-2">
           <div class="card">
-            <h3 data-zh="开源非商用免费 · PolyForm Noncommercial 1.0.0 + MIT SDK" data-en="Free for Non-Commercial · PolyForm Noncommercial 1.0.0 + MIT SDK">开源非商用免费 · PolyForm Noncommercial 1.0.0 + MIT SDK</h3>
-            <p data-zh="个人自部署、技术学习、高校科研及非盈利组织可完全免费使用全部源码；插件开发协议与 SDK（@nebulaloom/protocol、@nebulaloom/sdk）采用完全宽松的 MIT 协议，开发者可自由发布开源或商业插件。"
-               data-en="Free for personal self-hosting, education, academic research, and non-profit organizations. Core plugin SDKs (@nebulaloom/protocol & @nebulaloom/sdk) are MIT-licensed for both open-source and commercial plugins.">个人自部署、技术学习、高校科研及非盈利组织可完全免费使用全部源码；插件开发协议与 SDK（@nebulaloom/protocol、@nebulaloom/sdk）采用完全宽松的 MIT 协议，开发者可自由发布开源或商业插件。</p>
+            <span class="sec-eyebrow" style="margin-bottom:8px;">OPEN SOURCE</span>
+            <h3 data-zh="个人与非商用免费 · PolyForm Noncommercial + MIT SDK" data-en="Free Non-Commercial · PolyForm Noncommercial + MIT SDK">个人与非商用免费 · PolyForm Noncommercial + MIT SDK</h3>
+            <p data-zh="源代码全部公开托管于 GitHub：个人自部署、技术学习、高校科研与非盈利组织可完全免费使用；插件协议与 SDK 采用宽松的 MIT 协议，支持自由开发开源或商业插件。" data-en="100% source-available on GitHub. Free for personal self-hosting, research, and non-profits; plugin SDKs (@nebulaloom/protocol & @nebulaloom/sdk) are MIT-licensed.">源代码全部公开托管于 GitHub：个人自部署、技术学习、高校科研与非盈利组织可完全免费使用；插件协议与 SDK 采用宽松的 MIT 协议，支持自由开发开源或商业插件。</p>
           </div>
 
           <div class="card">
-            <h3 data-zh="企业商用与私有定制 · Commercial License" data-en="Enterprise & Commercial License">企业商用与私有定制 · Commercial License</h3>
-            <p data-zh="用于企业生产办公、商业 SaaS 运营、私有化交付或 OEM 白标场景，请联系作者获取商业授权与离线 Ed25519 企业许可证书："
-               data-en="For commercial production deployment, SaaS operations, OEM white-labeling, or dedicated enterprise support, contact us for a commercial license:">用于企业生产办公、商业 SaaS 运营、私有化交付或 OEM 白标场景，请联系作者获取商业授权与离线 Ed25519 企业许可证书：</p>
-            <p style="margin-top:12px;">
+            <span class="sec-eyebrow" style="margin-bottom:8px;">ENTERPRISE</span>
+            <h3 data-zh="企业商用授权与私有化交付 · Commercial License" data-en="Enterprise & Commercial License">企业商用授权与私有化交付 · Commercial License</h3>
+            <p data-zh="面向企业正式办公、商业 SaaS 运营、私有化集群交付或白标 OEM 合作，欢迎联系获取正式商业授权与离线 Ed25519 企业许可证书：" data-en="For commercial production use, SaaS operations, dedicated deployment, or OEM white-labeling, contact us for an enterprise license:">面向企业正式办公、商业 SaaS 运营、私有化集群交付或白标 OEM 合作，欢迎联系获取正式商业授权与离线 Ed25519 企业许可证书：</p>
+            <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px;">
               <a class="btn btn-secondary btn-sm" href="mailto:stephen@orangelab.cn">stephen@orangelab.cn</a>
-              <a class="btn btn-ghost btn-sm" style="margin-left:8px;" href="https://github.com/nebulaloom/nebulaloom/blob/main/COMMERCIAL-LICENSE.md" target="_blank" rel="noopener" data-zh="查看商用条款" data-en="Read Commercial Terms">查看商用条款</a>
-            </p>
+              <a class="btn btn-ghost btn-sm" href="https://github.com/nebulaloom/nebulaloom/blob/main/COMMERCIAL-LICENSE.md" target="_blank" rel="noopener" data-zh="阅读商用协议" data-en="Commercial Terms">阅读商用协议</a>
+            </div>
           </div>
         </div>
       </div>
@@ -939,13 +1253,131 @@
     (function () {
       let lang = (navigator.language || 'zh-CN').toLowerCase().startsWith('zh') ? 'zh' : 'en';
       const toggleBtn = document.getElementById('langToggle');
+
+      const TOUR_DATA = {
+        workbench: {
+          img: '/screens/workbench.jpg',
+          pillsZh: ['左侧栏全项可拖拽排序与移除', '0ms 热缓存刷新无闪屏', '全局 ⌘K 命令面板', '14 模块一站式启动'],
+          pillsEn: ['Drag-sort & unpin any nav item', '0ms hot-cache reload', 'Global ⌘K Command Palette', '14-module unified launcher'],
+        },
+        im: {
+          img: '/screens/im.jpg',
+          pillsZh: ['A2UI 群内交互审批与会议卡片', '已读/未读明细弹卡', '历史视频/图片永久播放', '跨成员私聊严格隔离'],
+          pillsEn: ['Inline A2UI approval & meeting cards', 'Compact read-receipt popover', 'Permanent historical media playback', 'Strict private DM isolation'],
+        },
+        docs: {
+          img: '/screens/docs.jpg',
+          pillsZh: ['文档即目录多级树', 'Word (.docx) 双向导入导出', 'Univer 真公式在线 Excel', 'PDF 原生批注与版本回滚'],
+          pillsEn: ['Nested doc-as-folder tree', 'Word (.docx) import/export', 'Univer formula Excel (.xlsx)', 'PDF annotation & version history'],
+        },
+        meetings: {
+          img: '/screens/meetings-qr.jpg',
+          pillsZh: ['TyTalk 云会议 + 免费 WebRTC P2P', '离线二维码与 /meet/:token 链接', 'Chrome 免登录扫码入会', '窗口 + 系统音频同步共享'],
+          pillsEn: ['TyTalk Cloud + Free WebRTC P2P', 'Offline QR & /meet/:token link', 'Zero-login Chrome guest join', 'Window + system audio share'],
+        },
+        openclaw: {
+          img: '/screens/openclaw.jpg',
+          pillsZh: ['每位成员可接多个 OpenClaw', '私有 / 指定共享 / 全员三级可见', '5 档单聊权限白名单', '群内随时 @协作 · 日志零正文脱敏'],
+          pillsEn: ['Multiple personal bots per member', 'Private / Shared / Workspace scopes', '5-tier 1-on-1 DM allowlists', 'Group @mention · Zero-plaintext logs'],
+        },
+      };
+
+      let activeTour = 'workbench';
+      const tourImg = document.getElementById('tourImg');
+      const tourPills = document.getElementById('tourPills');
+
+      function renderTour() {
+        const item = TOUR_DATA[activeTour] || TOUR_DATA.workbench;
+        tourImg.src = item.img;
+        const list = lang === 'zh' ? item.pillsZh : item.pillsEn;
+        tourPills.innerHTML = list.map((t) => `<span class="mini-pill">✓ ${t}</span>`).join('');
+        document.querySelectorAll('.tour-tab').forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-tour') === activeTour);
+        });
+      }
+
+      document.querySelectorAll('.tour-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeTour = btn.getAttribute('data-tour') || 'workbench';
+          renderTour();
+        });
+      });
+
       function applyLang() {
         document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
         toggleBtn.textContent = lang === 'zh' ? 'EN' : '中文';
         document.querySelectorAll('[data-zh][data-en]').forEach((el) => {
           el.textContent = el.getAttribute(lang === 'zh' ? 'data-zh' : 'data-en');
         });
+        updateVideoLabels();
+        renderTour();
       }
+
+      // Cinema Video Player Controls
+      const video = document.getElementById('demoVideo');
+      const playPauseBtn = document.getElementById('playPauseBtn');
+      const playPauseLabel = document.getElementById('playPauseLabel');
+      const muteBtn = document.getElementById('muteBtn');
+      const muteLabel = document.getElementById('muteLabel');
+      const fullscreenBtn = document.getElementById('fullscreenBtn');
+      const scrub = document.getElementById('videoScrub');
+      const scrubFill = document.getElementById('videoScrubFill');
+      const timeLabel = document.getElementById('videoTime');
+
+      function fmtTime(sec) {
+        if (!Number.isFinite(sec)) return '0:00';
+        const s = Math.max(0, Math.floor(sec));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      }
+
+      function updateVideoLabels() {
+        if (playPauseLabel) {
+          playPauseLabel.textContent = video.paused
+            ? (lang === 'zh' ? '播放' : 'Play')
+            : (lang === 'zh' ? '暂停' : 'Pause');
+        }
+        if (muteLabel) {
+          muteLabel.textContent = video.muted
+            ? (lang === 'zh' ? '开启配乐' : 'Unmute')
+            : (lang === 'zh' ? '静音' : 'Mute');
+        }
+      }
+
+      playPauseBtn.addEventListener('click', () => {
+        if (video.paused) void video.play();
+        else video.pause();
+        updateVideoLabels();
+      });
+      video.addEventListener('click', () => {
+        if (video.paused) void video.play();
+        else video.pause();
+        updateVideoLabels();
+      });
+      muteBtn.addEventListener('click', () => {
+        video.muted = !video.muted;
+        if (!video.muted && video.paused) void video.play();
+        updateVideoLabels();
+      });
+      fullscreenBtn.addEventListener('click', () => {
+        if (video.requestFullscreen) void video.requestFullscreen();
+        else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+      });
+      video.addEventListener('play', updateVideoLabels);
+      video.addEventListener('pause', updateVideoLabels);
+      video.addEventListener('timeupdate', () => {
+        const dur = video.duration || 42;
+        const pct = Math.min(100, Math.max(0, (video.currentTime / dur) * 100));
+        scrubFill.style.width = `${pct.toFixed(2)}%`;
+        timeLabel.textContent = `${fmtTime(video.currentTime)} / ${fmtTime(dur)}`;
+      });
+      scrub.addEventListener('click', (e) => {
+        const rect = scrub.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.currentTime = ratio * video.duration;
+        }
+      });
+
       toggleBtn.addEventListener('click', () => {
         lang = lang === 'zh' ? 'en' : 'zh';
         applyLang();
@@ -959,7 +1391,7 @@
           await navigator.clipboard.writeText(cmdEl.textContent.trim());
           copyBtn.textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
           setTimeout(() => {
-            copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy';
+            copyBtn.textContent = lang === 'zh' ? '复制一键自部署命令' : 'Copy Quickstart';
           }, 1800);
         } catch {}
       });
@@ -974,8 +1406,8 @@
           const tag = rel.tag_name;
           const badge = document.getElementById('releaseBadge');
           if (badge) {
-            badge.setAttribute('data-zh', `NebulaLoom ${tag} · 同服多团队隔离 · 全平台客户端已发布`);
-            badge.setAttribute('data-en', `NebulaLoom ${tag} · Multi-Workspace Isolation · 7-Platform Clients`);
+            badge.setAttribute('data-zh', `NebulaLoom ${tag} · 开源自部署 · 14 大插件 · 七端原生客户端`);
+            badge.setAttribute('data-en', `NebulaLoom ${tag} · Self-Hosted · 14 Plugins · 7 Native Clients`);
             applyLang();
           }
           const findAsset = (suffix) => rel.assets.find((a) => typeof a.name === 'string' && a.name.endsWith(suffix));
