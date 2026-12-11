@@ -305,13 +305,13 @@ export function resolveMediaUrl(path: string): string {
     : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
 
   // For cross-origin native WebViews, <img>/<video>/<iframe> cannot attach Authorization headers or SameSite=Strict cookies.
-  // Append the active session token when loading authenticated /api/storage/files/* without an HMAC ?sig=.
+  // Always append the active session token when loading /api/storage/files/* (even if an older ?sig= is present and may have expired).
   const token = getActiveServerToken();
   if (
     token &&
     (base || isNativeClient()) &&
     resolved.includes('/api/storage/files/') &&
-    !/[?&](sig|token)=/i.test(resolved)
+    !/[?&]token=/i.test(resolved)
   ) {
     resolved += `${resolved.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
   }

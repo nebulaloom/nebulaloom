@@ -1270,17 +1270,28 @@ export async function createNebulaLoomServer(
     const sig = c.req.query('sig') ?? '';
     const meta = await kernel.storage.getObjectMeta(id);
 
-    if (sig) {
-      if (!kernel.storage.verifyDownloadToken(id, sig)) {
-        return c.json({ error: 'Invalid or expired HMAC download signature' }, 403);
-      }
-    } else {
-      // Allow authenticated workspace sessions (Cookie, Authorization Bearer, or ?token= for native WebView <img>/<video>)
+    // Authorize via valid non-expired HMAC signature OR authenticated member session of the same workspace
+    // (critical so historical chat videos/images with expired ?sig= keep playing/downloading for logged-in members).
+    let authorized = Boolean(sig && kernel.storage.verifyDownloadToken(id, sig));
+    if (!authorized && meta) {
       const token = extractToken(c) ?? c.req.query('token')?.trim() ?? null;
-      const principal = token ? await kernel.resolvePrincipal(token) : null;
-      if (!principal || !meta || principal.workspaceId !== meta.workspaceId) {
-        return c.json({ error: 'Invalid or expired HMAC download signature' }, 403);
+      const preferredWs = extractPreferredWorkspaceId(c);
+      const principal = token
+        ? await kernel.resolvePrincipal(token, preferredWs ?? meta.workspaceId)
+        : null;
+      if (principal && principal.workspaceId === meta.workspaceId) {
+        authorized = true;
+      } else if (token && preferredWs && preferredWs !== meta.workspaceId) {
+        // User may have switched active workspace while viewing a link from another workspace they belong to
+        const targetPrincipal = await kernel.resolvePrincipal(token, meta.workspaceId);
+        if (targetPrincipal && targetPrincipal.workspaceId === meta.workspaceId) {
+          authorized = true;
+        }
       }
+    }
+
+    if (!authorized) {
+      return c.json({ error: 'Invalid or expired HMAC download signature' }, 403);
     }
 
     if (!meta) return c.json({ error: 'File not found' }, 404);
@@ -1296,10 +1307,20 @@ export async function createNebulaLoomServer(
     };
 
     const rangeHeader = c.req.header('range');
-    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    if (rangeHeader && rangeHeader.startsWith('bytes=') && total > 0) {
       const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
-      const start = startStr ? Math.max(0, Number(startStr)) : 0;
-      const end = endStr ? Math.min(total - 1, Number(endStr)) : total - 1;
+      let start = 0;
+      let end = total - 1;
+      if (!startStr && endStr) {
+        const suffixLen = Number(endStr);
+        if (Number.isFinite(suffixLen) && suffixLen > 0) {
+          start = Math.max(0, total - suffixLen);
+          end = total - 1;
+        }
+      } else {
+        start = startStr ? Math.max(0, Number(startStr)) : 0;
+        end = endStr ? Math.min(total - 1, Number(endStr)) : total - 1;
+      }
       if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < total) {
         const rangeObj = await kernel.storage.getObjectRange(id, start, end);
         if (!rangeObj) return c.json({ error: 'File not found' }, 404);

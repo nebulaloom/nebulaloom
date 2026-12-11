@@ -384,6 +384,26 @@ export const imPlugin = definePlugin({
       throw err;
     };
 
+    const refreshSignedAttachmentUrl = (rawUrl: string): string => {
+      if (!rawUrl || !rawUrl.includes('/api/storage/files/')) return rawUrl;
+      const storage = ctx.capabilities.get<{
+        signDownloadToken?: (blobId: string) => string;
+      }>('cap:storage/v1');
+      if (!storage?.signDownloadToken) return rawUrl;
+      return rawUrl.replace(
+        /(\/api\/storage\/files\/)([^?&\s#]+)(?:\?[^#\s]*)?/,
+        (_full, prefix: string, rawId: string) => {
+          try {
+            const blobId = decodeURIComponent(rawId);
+            const freshSig = storage.signDownloadToken!(blobId);
+            return `${prefix}${encodeURIComponent(blobId)}?sig=${encodeURIComponent(freshSig)}`;
+          } catch {
+            return _full;
+          }
+        }
+      );
+    };
+
     const serializeMessage = (
       r: MessageRow,
       replyLookup?: Map<string, MessageRow>
@@ -392,7 +412,11 @@ export const imPlugin = definePlugin({
       if (!r.recalled && r.attachments_json) {
         try {
           const parsed = JSON.parse(r.attachments_json) as ChatAttachment[];
-          if (Array.isArray(parsed) && parsed.length > 0) attachments = parsed;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            attachments = parsed.map((att) =>
+              att?.url ? { ...att, url: refreshSignedAttachmentUrl(att.url) } : att
+            );
+          }
         } catch {
           // ignore
         }
