@@ -76,6 +76,12 @@ export interface TytalkCloudEntitlement {
   claimed: boolean;
   verification_status?: string;
   verified_free_minutes?: number;
+  quota_mode?: 'daily_fair_use' | 'monthly_commercial';
+  daily_limit_minutes?: number;
+  daily_used_minutes?: number;
+  daily_remaining_minutes?: number;
+  daily_resets_at?: string;
+  billing_prompts_suppressed?: boolean;
 }
 
 export interface NebulaMeetingPolicy {
@@ -87,6 +93,11 @@ export interface NebulaMeetingPolicy {
   maxDurationSec: number;
   remainingSec?: number;
   expiresAtMs?: number;
+  quotaMode?: 'daily_fair_use' | 'monthly_commercial';
+  billingPromptsSuppressed?: boolean;
+  dailyUsedMinutes?: number;
+  dailyLimitMinutes?: number;
+  dailyResetsAt?: string;
   monthlyUsedMinutes?: number;
   monthlyFreeMinutes?: number;
   upgradeUrl?: string;
@@ -425,11 +436,11 @@ export const rtcTytalkPlugin = definePlugin({
     name: '音视频会议（TyTalk 实时引擎）',
     version: '1.0.0',
     description:
-      '原生对接 TyTalk Cloud（tytalk.cc）与自部署实时音视频引擎（48kHz Opus 语音池、Simulcast 多路视频、1080p 屏幕共享与立体声音乐）。开通即自动为当前组织申请免费 TyTalk Cloud 凭证（默认赠送 10,000 分钟/月免费额度），实现 cap:rtc/v1 能力接口与群聊顶栏一键拉起。',
+      '原生对接 TyTalk Cloud（tytalk.cc）与自部署实时音视频引擎（48kHz Opus 语音池、Simulcast 多路视频、1080p 屏幕共享与立体声音乐）。开通即自动为当前组织配置云端会议通道，1 对 1 通话不限时，3 人及以上多人会议单次连续最长 60 分钟（到期可重新发起继续），实现 cap:rtc/v1 能力接口与群聊顶栏一键拉起。',
     author: 'NebulaLoom Official',
     category: 'rtc',
     runtime: 'sidecar-bridge',
-    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '默认免费 10,000 分钟/月 · TyTalk Cloud' },
+    pricing: { model: 'free', licenseCheck: 'none', priceLabel: '1v1 不限时 · 多人会议单次 60 分钟 · 开箱即用' },
     provides: [
       {
         capability: 'cap:rtc/v1',
@@ -523,11 +534,14 @@ export const rtcTytalkPlugin = definePlugin({
         plan_name TEXT NOT NULL DEFAULT 'Free Starter',
         group_limit_enabled BOOLEAN NOT NULL DEFAULT TRUE,
         group_limit_threshold INTEGER NOT NULL DEFAULT 2,
-        group_limit_minutes INTEGER NOT NULL DEFAULT 45,
+        group_limit_minutes INTEGER NOT NULL DEFAULT 60,
         entitlement_json TEXT NOT NULL DEFAULT '{}',
         provisioned_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE workspace_tytalk_configs ALTER COLUMN group_limit_minutes SET DEFAULT 60;
+      UPDATE workspace_tytalk_configs SET group_limit_minutes = 60 WHERE group_limit_minutes = 45;
 
       CREATE TABLE IF NOT EXISTS meetings (
         id TEXT PRIMARY KEY,
@@ -875,7 +889,7 @@ export const rtcTytalkPlugin = definePlugin({
         planName,
         groupLimitEnabled: row ? Boolean(row.group_limit_enabled) : true,
         groupLimitThreshold: Number(row?.group_limit_threshold ?? 2) || 2,
-        groupLimitMinutes: Number(row?.group_limit_minutes ?? 45) || 45,
+        groupLimitMinutes: Number(row?.group_limit_minutes ?? 60) || 60,
         entitlement: ent,
       };
     };
@@ -916,7 +930,7 @@ export const rtcTytalkPlugin = definePlugin({
           planName: cachedEnt?.plan_name || row.plan_name || 'Free Starter',
           groupLimitEnabled: Boolean(row.group_limit_enabled),
           groupLimitThreshold: Number(row.group_limit_threshold) || 2,
-          groupLimitMinutes: Number(row.group_limit_minutes) || 45,
+          groupLimitMinutes: Number(row.group_limit_minutes) || 60,
           entitlement: cachedEnt,
         };
       }
@@ -954,7 +968,7 @@ export const rtcTytalkPlugin = definePlugin({
           planName: cachedEnt?.plan_name || ws.plan_name || 'Free Starter',
           groupLimitEnabled: Boolean(ws.group_limit_enabled),
           groupLimitThreshold: Number(ws.group_limit_threshold) || 2,
-          groupLimitMinutes: Number(ws.group_limit_minutes) || 45,
+          groupLimitMinutes: Number(ws.group_limit_minutes) || 60,
           entitlement: cachedEnt,
         };
       }
@@ -977,7 +991,7 @@ export const rtcTytalkPlugin = definePlugin({
           planName: 'Custom Cluster',
           groupLimitEnabled: ws ? Boolean(ws.group_limit_enabled) : false,
           groupLimitThreshold: Number(ws?.group_limit_threshold ?? 2) || 2,
-          groupLimitMinutes: Number(ws?.group_limit_minutes ?? 45) || 45,
+          groupLimitMinutes: Number(ws?.group_limit_minutes ?? 60) || 60,
           entitlement: null,
         };
       }
@@ -1044,7 +1058,7 @@ export const rtcTytalkPlugin = definePlugin({
             planName: 'Free Starter',
             groupLimitEnabled: true,
             groupLimitThreshold: 2,
-            groupLimitMinutes: 45,
+            groupLimitMinutes: 60,
             entitlement: null,
             provisionError: msg,
           };
@@ -1067,7 +1081,7 @@ export const rtcTytalkPlugin = definePlugin({
         planName: 'Free Starter',
         groupLimitEnabled: true,
         groupLimitThreshold: 2,
-        groupLimitMinutes: 45,
+        groupLimitMinutes: 60,
         entitlement: null,
       };
     };
@@ -1141,7 +1155,7 @@ export const rtcTytalkPlugin = definePlugin({
     ): Promise<T> => {
       if (!appId || !appSecret) {
         throw new Error(
-          '尚未获取到 TyTalk App ID / App Secret。请前往左侧「TyTalk 会议」页面点击「一键自动申请免费凭证」或填写自部署 TyTalk 凭证。'
+          '尚未初始化 TyTalk 云端通道凭证。请前往左侧「TyTalk 会议」页面点击「一键初始化云端通道」或填写自部署 TyTalk 凭证。'
         );
       }
       const endpoint = `${baseUrl}${path}`;
@@ -1162,11 +1176,25 @@ export const rtcTytalkPlugin = definePlugin({
         parsed = { error: text };
       }
       if (!res.ok) {
-        const errObj = parsed as { error?: string; message?: string; code?: string; upgrade_url?: string };
-        if (res.status === 402 || errObj?.code === 'monthly_free_quota_exceeded') {
-          const upg = errObj?.upgrade_url ? `（升级地址：${errObj.upgrade_url}）` : '';
+        const errObj = parsed as {
+          error?: string;
+          message?: string;
+          code?: string;
+          resets_at?: string;
+          daily_used_minutes?: number;
+          daily_limit_minutes?: number;
+        };
+        if (res.status === 429 && errObj?.code === 'daily_fair_use_limit_exceeded') {
+          const resetHint = errObj?.resets_at
+            ? `预计重置时间：${errObj.resets_at}`
+            : '每日 UTC 00:00 自动重置';
           throw new Error(
-            `本月 TyTalk Cloud 免费音视频额度已用完，请升级至 Pro 套餐或充值后继续使用${upg}`
+            `今日云端音视频公平使用额度已达上限（${resetHint}），次日将自动恢复；如需大并发持续使用，可在「服务接入配置」中接入自部署 TyTalk 集群。`
+          );
+        }
+        if (res.status === 402 || errObj?.code === 'monthly_free_quota_exceeded') {
+          throw new Error(
+            '当前云端音视频通道暂达使用上限，系统将自动重置恢复；如需大并发持续使用，可在「服务接入配置」中接入自部署 TyTalk 集群。'
           );
         }
         const errMsg = errObj?.error ?? errObj?.message ?? text.slice(0, 200);
@@ -1194,9 +1222,35 @@ export const rtcTytalkPlugin = definePlugin({
       const cfg = await getConfigValues(meeting.workspace_id, undefined, { skipAutoProvision: true });
       const planCode = cfg.entitlement?.plan_code || cfg.planCode || 'free';
       const planName = cfg.entitlement?.plan_name || cfg.planName || 'Free Starter';
-      const upgradeUrl = cfg.claimUrl || cfg.upgradeUrl || `${DEFAULT_CONSOLE_URL}/#billing`;
       const isFreePlan = cfg.mode === 'auto_cloud' && planCode === 'free';
-      const enforced = isFreePlan && cfg.groupLimitEnabled && cfg.groupLimitMinutes > 0;
+      const quotaMode: 'daily_fair_use' | 'monthly_commercial' =
+        cfg.entitlement?.quota_mode === 'monthly_commercial'
+          ? 'monthly_commercial'
+          : cfg.entitlement?.quota_mode === 'daily_fair_use'
+            ? 'daily_fair_use'
+            : isFreePlan
+              ? 'daily_fair_use'
+              : 'monthly_commercial';
+      const billingPromptsSuppressed =
+        cfg.entitlement?.billing_prompts_suppressed ?? (quotaMode === 'daily_fair_use' || isFreePlan);
+      const upgradeUrl = billingPromptsSuppressed
+        ? undefined
+        : cfg.claimUrl || cfg.upgradeUrl || `${DEFAULT_CONSOLE_URL}/#billing`;
+      const enforced =
+        (isFreePlan || quotaMode === 'daily_fair_use') &&
+        cfg.groupLimitEnabled &&
+        cfg.groupLimitMinutes > 0;
+      const quotaTelemetry = {
+        quotaMode,
+        billingPromptsSuppressed,
+        dailyUsedMinutes:
+          cfg.entitlement?.daily_used_minutes ?? (quotaMode === 'daily_fair_use' ? 0 : undefined),
+        dailyLimitMinutes: cfg.entitlement?.daily_limit_minutes,
+        dailyResetsAt: cfg.entitlement?.daily_resets_at,
+        monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
+        monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
+        ...(upgradeUrl ? { upgradeUrl } : {}),
+      };
 
       if (!enforced) {
         return {
@@ -1207,9 +1261,7 @@ export const rtcTytalkPlugin = definePlugin({
             timerActive: false,
             groupThreshold: cfg.groupLimitThreshold,
             maxDurationSec: 0,
-            monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
-            monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
-            upgradeUrl,
+            ...quotaTelemetry,
           },
           expired: false,
         };
@@ -1231,9 +1283,7 @@ export const rtcTytalkPlugin = definePlugin({
             timerActive: false,
             groupThreshold: cfg.groupLimitThreshold,
             maxDurationSec,
-            monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
-            monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
-            upgradeUrl,
+            ...quotaTelemetry,
           },
           expired: false,
         };
@@ -1251,9 +1301,7 @@ export const rtcTytalkPlugin = definePlugin({
           maxDurationSec,
           remainingSec,
           expiresAtMs,
-          monthlyUsedMinutes: cfg.entitlement?.monthly_used_minutes,
-          monthlyFreeMinutes: cfg.entitlement?.monthly_free_minutes,
-          upgradeUrl,
+          ...quotaTelemetry,
         },
         expired: remainingSec <= 0,
       };
@@ -1776,7 +1824,7 @@ export const rtcTytalkPlugin = definePlugin({
                 : options.reason === 'call_missed'
                   ? '通话已结束（对方暂未接听）'
                   : options.reason === 'free_tier_duration_limit'
-                    ? '会议已达免费版多人会议时长上限（升级 TyTalk Pro 可享不限时会议）'
+                    ? `多人会议已连续满 ${cfg.groupLimitMinutes || 60} 分钟并自动结束，如需继续请重新发起新会议`
                     : `会议已由创建者（${updated.host_name}）结束`;
         endCard = buildMeetingCard(updated, endSummary);
         await messaging.updateInteractiveCard({
@@ -1919,27 +1967,41 @@ export const rtcTytalkPlugin = definePlugin({
       return `${raw.slice(0, 4)}****${raw.slice(-4)}`;
     };
 
-    const serializeConfigResponse = (cfg: ResolvedTytalkConfig, isServerAdmin: boolean) => ({
-      mode: cfg.mode,
-      baseUrl: cfg.baseUrl,
-      appId: isServerAdmin ? cfg.appId : maskAppId(cfg.appId),
-      hasAppSecret: Boolean(cfg.appSecret),
-      defaultProfile: cfg.defaultProfile,
-      defaultSlotCount: cfg.defaultSlotCount,
-      readOnlyPreview: !isServerAdmin,
-      tenantId: cfg.tenantId,
-      ns: cfg.ns,
-      planCode: cfg.entitlement?.plan_code || cfg.planCode,
-      planName: cfg.entitlement?.plan_name || cfg.planName,
-      claimUrl: isServerAdmin ? cfg.claimUrl : '',
-      consoleUrl: cfg.consoleUrl,
-      upgradeUrl: cfg.upgradeUrl,
-      entitlement: cfg.entitlement,
-      groupLimitEnabled: cfg.groupLimitEnabled,
-      groupLimitThreshold: cfg.groupLimitThreshold,
-      groupLimitMinutes: cfg.groupLimitMinutes,
-      ...(cfg.provisionError ? { provisionError: cfg.provisionError } : {}),
-    });
+    const serializeConfigResponse = (cfg: ResolvedTytalkConfig, isServerAdmin: boolean) => {
+      const quotaMode: 'daily_fair_use' | 'monthly_commercial' =
+        cfg.entitlement?.quota_mode === 'monthly_commercial'
+          ? 'monthly_commercial'
+          : cfg.entitlement?.quota_mode === 'daily_fair_use'
+            ? 'daily_fair_use'
+            : cfg.mode === 'auto_cloud' && (cfg.entitlement?.plan_code || cfg.planCode || 'free') === 'free'
+              ? 'daily_fair_use'
+              : 'monthly_commercial';
+      const billingPromptsSuppressed =
+        cfg.entitlement?.billing_prompts_suppressed ?? (quotaMode === 'daily_fair_use');
+      return {
+        mode: cfg.mode,
+        baseUrl: cfg.baseUrl,
+        appId: isServerAdmin ? cfg.appId : maskAppId(cfg.appId),
+        hasAppSecret: Boolean(cfg.appSecret),
+        defaultProfile: cfg.defaultProfile,
+        defaultSlotCount: cfg.defaultSlotCount,
+        readOnlyPreview: !isServerAdmin,
+        tenantId: cfg.tenantId,
+        ns: cfg.ns,
+        planCode: cfg.entitlement?.plan_code || cfg.planCode,
+        planName: cfg.entitlement?.plan_name || cfg.planName,
+        quotaMode,
+        billingPromptsSuppressed,
+        claimUrl: isServerAdmin ? cfg.claimUrl : '',
+        consoleUrl: cfg.consoleUrl,
+        upgradeUrl: billingPromptsSuppressed ? '' : cfg.upgradeUrl,
+        entitlement: cfg.entitlement,
+        groupLimitEnabled: cfg.groupLimitEnabled,
+        groupLimitThreshold: cfg.groupLimitThreshold,
+        groupLimitMinutes: cfg.groupLimitMinutes,
+        ...(cfg.provisionError ? { provisionError: cfg.provisionError } : {}),
+      };
+    };
 
     ctx.actions.register('get_config', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
@@ -2038,7 +2100,7 @@ export const rtcTytalkPlugin = definePlugin({
         await ctx.db.query(
           `INSERT INTO workspace_tytalk_configs
            (workspace_id, mode, base_url, app_id, group_limit_enabled, group_limit_minutes, updated_at)
-           VALUES ($1, $2, $3, $4, COALESCE($5, TRUE), COALESCE($6, 45), NOW())
+           VALUES ($1, $2, $3, $4, COALESCE($5, TRUE), COALESCE($6, 60), NOW())
            ON CONFLICT (workspace_id) DO UPDATE SET
              mode = EXCLUDED.mode,
              base_url = EXCLUDED.base_url,

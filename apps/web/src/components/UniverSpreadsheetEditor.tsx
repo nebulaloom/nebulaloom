@@ -285,10 +285,10 @@ export default function UniverSpreadsheetEditor({
   onSnapshotPatch?: (next: SpreadsheetWorkbook) => void;
   onSelectAnchor?: (anchor: string) => void;
 }) {
-  const { locale } = useI18n();
+  const { isZh } = useI18n();
   const { effectiveTheme } = useTheme();
   const isDark = effectiveTheme === 'dark' || effectiveTheme === 'ocean';
-  const univerLocale = locale === 'en' ? LocaleType.EN_US : LocaleType.ZH_CN;
+  const univerLocale = isZh ? LocaleType.ZH_CN : LocaleType.EN_US;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const univerApiRef = useRef<ReturnType<typeof createUniver>['univerAPI'] | null>(null);

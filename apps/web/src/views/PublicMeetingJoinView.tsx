@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  Globe,
   Loader2,
   LogIn,
   Mic,
@@ -23,6 +22,7 @@ import {
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
+import { LocaleSelector } from '../components/LocaleSelector';
 import { MeetingShareModal } from '../components/MeetingShareModal';
 import { P2pRoomPanel, type P2pJoinSession } from '../components/P2pRoomPanel';
 import { TytalkRoomPanel, type TytalkJoinSession } from '../components/TytalkRoomPanel';
@@ -68,7 +68,7 @@ function getOrCreateGuestId(): string {
 }
 
 export function PublicMeetingJoinView({ token }: { token: string }) {
-  const { l, locale, toggleLocale, localizeText } = useI18n();
+  const { l, brandName, localizeText } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const [info, setInfo] = useState<PublicMeetingInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -247,7 +247,7 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
               <NebulaLoomLogo size={30} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold text-white">NebulaLoom</span>
+                  <span className="text-sm font-bold text-white">{brandName}</span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                     {info?.providerPluginId === 'official.rtc-p2p' ? 'Free P2P RTC' : 'TyTalk RTC'}
                   </span>
@@ -278,14 +278,7 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
                   <Moon className="w-4 h-4 text-indigo-300" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={toggleLocale}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-700 text-xs font-mono text-slate-300 cursor-pointer"
-              >
-                <Globe className="w-3.5 h-3.5 text-indigo-400" />
-                <span>{locale === 'en' ? '中文' : 'EN'}</span>
-              </button>
+              <LocaleSelector align="right" compact />
               <a
                 href="/"
                 className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-medium text-indigo-300"

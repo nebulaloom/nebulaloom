@@ -1,13 +1,13 @@
 import { Sparkles } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { getIntlLocaleTag, useI18n, type Locale } from '../i18n';
 import { formatBytes, parseReleaseNotesSummary } from '../lib/desktop-updater';
 
-function formatReleaseDate(iso?: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string | null {
+function formatReleaseDate(iso?: string, locale: Locale = 'zh-CN'): string | null {
   if (!iso) return null;
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return null;
   try {
-    return dt.toLocaleDateString(locale === 'en' ? 'en-US' : 'zh-CN', {
+    return dt.toLocaleDateString(getIntlLocaleTag(locale), {
       month: 'short',
       day: 'numeric',
     });

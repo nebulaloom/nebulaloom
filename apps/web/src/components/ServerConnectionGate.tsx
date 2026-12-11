@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Globe,
   Loader2,
   Moon,
   Plus,
@@ -20,6 +19,7 @@ import {
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NebulaLoomLogo } from './NebulaLoomLogo';
+import { LocaleSelector } from './LocaleSelector';
 import { ClientUpdateStrip } from './ClientUpdateStrip';
 import { setServerClientUpdateSources } from '../lib/app-version';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
@@ -51,7 +51,7 @@ export function ServerConnectionGate({
   onConnected: () => void;
   onCancel?: () => void;
 }) {
-  const { locale, toggleLocale, l } = useI18n();
+  const { l } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const native = isNativeClient();
   const platform = getClientPlatform();
@@ -235,14 +235,7 @@ export function ServerConnectionGate({
                 <Moon className="w-3.5 h-3.5 text-indigo-400" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-slate-200 cursor-pointer"
-            >
-              <Globe className="w-3 h-3 text-indigo-400" />
-              {locale === 'en' ? '中文' : 'EN'}
-            </button>
+            <LocaleSelector align="right" compact />
             {canDismiss && onCancel && (
               <button
                 type="button"

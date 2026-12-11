@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
-  ExternalLink,
   Hash,
   Lock,
   LogIn,
@@ -44,6 +43,12 @@ interface TytalkCloudEntitlementView {
   claimed: boolean;
   verification_status?: string;
   verified_free_minutes?: number;
+  quota_mode?: 'daily_fair_use' | 'monthly_commercial';
+  daily_limit_minutes?: number;
+  daily_used_minutes?: number;
+  daily_remaining_minutes?: number;
+  daily_resets_at?: string;
+  billing_prompts_suppressed?: boolean;
 }
 
 interface TytalkConfigState {
@@ -56,6 +61,8 @@ interface TytalkConfigState {
   tenantId?: string;
   planCode?: string;
   planName?: string;
+  quotaMode?: 'daily_fair_use' | 'monthly_commercial';
+  billingPromptsSuppressed?: boolean;
   claimUrl?: string;
   consoleUrl?: string;
   upgradeUrl?: string;
@@ -113,7 +120,7 @@ export function TytalkView({
         defaultSlotCount: 8,
         groupLimitEnabled: true,
         groupLimitThreshold: 2,
-        groupLimitMinutes: 45,
+        groupLimitMinutes: 60,
       }
   );
   const [appSecretInput, setAppSecretInput] = useState('');
@@ -214,8 +221,8 @@ export function TytalkView({
       setConfig(res.result);
       onToast(
         l(
-          '已自动为当前组织开通 TyTalk Cloud 免费凭证（赠送 10,000 分钟/月）',
-          'Auto-provisioned TyTalk Cloud Free credentials (10,000 min/mo included)'
+          '已自动初始化 TyTalk 云端会议通道（1 对 1 不限时 · 多人会议单次最长 60 分钟）',
+          'TyTalk Cloud meeting channel ready (unlimited 1v1 · 60-min group sessions)'
         )
       );
     } catch (err) {
@@ -234,7 +241,7 @@ export function TytalkView({
         {}
       );
       setConfig(res.result);
-      onToast(l('已同步最新 TyTalk Cloud 套餐与额度', 'Synced latest TyTalk Cloud plan & quota'));
+      onToast(l('已同步最新 TyTalk 服务状态', 'Synced latest TyTalk service status'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -390,7 +397,7 @@ export function TytalkView({
         </div>
       </div>
 
-      {/* TyTalk Cloud Plan & Monthly Free Minutes Status Bar */}
+      {/* TyTalk Service Status & Continuous Session Policy Bar (zero billing prompts) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0 flex-1 w-full">
           <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 mt-0.5">
@@ -400,42 +407,33 @@ export function TytalkView({
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-white">
                 {config.mode === 'custom'
-                  ? l('TyTalk 自定义 / 自部署集群', 'TyTalk Custom / Self-Hosted Cluster')
-                  : `TyTalk Cloud · ${config.planName || config.planCode || 'Free Starter'}`}
+                  ? l('TyTalk 自部署集群', 'TyTalk Self-Hosted Cluster')
+                  : l('TyTalk 云端实时音视频', 'TyTalk Cloud Real-Time Meetings')}
               </span>
               {config.hasAppSecret && (
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   {config.mode === 'custom'
                     ? l('已连接', 'Connected')
-                    : l('零配置自动托管', 'Zero-Touch Provisioned')}
+                    : l('已就绪 · 开箱即用', 'Ready · Out of the Box')}
                 </span>
               )}
               {config.entitlement?.quota_exhausted && (
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                  {l('本月免费额度已用尽', 'Monthly Quota Exhausted')}
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  {l('今日公平使用额度暂满 · 次日自动重置', 'Daily Fair-Use Cap Reached · Resets Daily')}
                 </span>
               )}
-              {config.entitlement?.plan_code === 'free' &&
-                config.entitlement.verification_status &&
-                config.entitlement.verification_status !== 'verified' && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    {l(
-                      `试用池 ${Number(config.entitlement.monthly_free_minutes || 2000).toLocaleString()} 分钟 · 认领认证解锁 10,000 分钟`,
-                      `Trial ${Number(config.entitlement.monthly_free_minutes || 2000).toLocaleString()} min · Claim & verify for 10,000`
-                    )}
-                  </span>
-                )}
             </div>
-            {config.entitlement ? (
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
-                  <span>
-                    {l('本月语音等价分钟：', 'Monthly Voice-Equiv Min: ')}
-                    <strong className="text-slate-200 font-mono">
-                      {Number(config.entitlement.monthly_used_minutes || 0).toLocaleString()} /{' '}
-                      {Number(config.entitlement.monthly_free_minutes || 0).toLocaleString()}
-                    </strong>
-                  </span>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                <span className="text-slate-300">
+                  {config.mode === 'custom' && config.groupLimitEnabled === false
+                    ? l('自部署集群 · 会议时长不限', 'Self-hosted cluster · Unlimited session duration')
+                    : l(
+                        `1 对 1 不限时 · ${(config.groupLimitThreshold ?? 2) + 1} 人及以上会议单次最长 ${config.groupLimitMinutes ?? 60} 分钟（到期可重开新会议继续）`,
+                        `1v1 unlimited · ${(config.groupLimitThreshold ?? 2) + 1}+ users up to ${config.groupLimitMinutes ?? 60} min per session (start a new room to continue)`
+                      )}
+                </span>
+                {config.entitlement?.max_participants_per_room ? (
                   <span>
                     {l('单房上限：', 'Room Cap: ')}
                     <strong className="text-slate-200">
@@ -445,51 +443,52 @@ export function TytalkView({
                       )}
                     </strong>
                   </span>
-                  {config.entitlement.plan_code === 'free' && config.groupLimitEnabled !== false && (
-                    <span className="text-amber-300/90">
-                      {l(
-                        `1v1 不限时 · ${(config.groupLimitThreshold ?? 2) + 1}人及以上会议限时 ${config.groupLimitMinutes ?? 45} 分钟`,
-                        `1v1 unlimited · ${(config.groupLimitThreshold ?? 2) + 1}+ users ${config.groupLimitMinutes ?? 45}m limit`
-                      )}
-                    </span>
-                  )}
+                ) : null}
+              </div>
+              {config.provisionError && !config.hasAppSecret && (
+                <div className="text-[11px] text-amber-300/90">
+                  {`${l('云端通道初始化暂未完成：', 'Cloud channel initialization pending: ')}${config.provisionError}`}
                 </div>
-                <div className="text-[10px] text-slate-500">
-                  {l(
-                    '折算规则：纯语音 1×（默认 Opus DTX）· 音乐 2.5× · 720p 视频 4× · 1080p 屏幕共享 8×',
-                    'Pool multipliers: Voice 1× (Opus DTX) · Music 2.5× · 720p Video 4× · 1080p Screen 8×'
-                  )}
-                </div>
-                <div className="w-full max-w-md h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      config.entitlement.quota_exhausted ? 'bg-rose-500' : 'bg-emerald-500'
-                    }`}
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        config.entitlement.monthly_free_minutes > 0
-                          ? Math.round(
-                              (config.entitlement.monthly_used_minutes /
-                                config.entitlement.monthly_free_minutes) *
+              )}
+              {config.entitlement &&
+                typeof config.entitlement.daily_limit_minutes === 'number' &&
+                config.entitlement.daily_limit_minutes > 0 &&
+                (config.entitlement.quota_exhausted ||
+                  (config.entitlement.daily_used_minutes ?? 0) >=
+                    config.entitlement.daily_limit_minutes * 0.7) && (
+                  <div className="space-y-1 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                      <span>
+                        {l('今日公平使用池：', 'Today Fair-Use Pool: ')}
+                        <strong className="text-slate-200 font-mono">
+                          {Number(config.entitlement.daily_used_minutes ?? 0).toLocaleString()} /{' '}
+                          {Number(config.entitlement.daily_limit_minutes).toLocaleString()} {l('分钟', 'min')}
+                        </strong>
+                      </span>
+                      <span>
+                        {l('每日自动重置', 'Auto-resets daily')}
+                      </span>
+                    </div>
+                    <div className="w-full max-w-md h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          config.entitlement.quota_exhausted ? 'bg-amber-500' : 'bg-emerald-500'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              ((config.entitlement.daily_used_minutes ?? 0) /
+                                config.entitlement.daily_limit_minutes) *
                                 100
                             )
-                          : 0
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="text-[11px] text-slate-400">
-                {config.provisionError
-                  ? `${l('自动开通暂未完成：', 'Auto-provision pending: ')}${config.provisionError}`
-                  : l(
-                      '每个 NebulaLoom 组织默认赠送 2,000 分钟自动试用额度，前往控制台认领并通过认证即可免费解锁 10,000 语音等价分钟/月（或升级 Pro 含 35 万分钟）。',
-                      'Every NebulaLoom workspace starts with 2,000 free trial minutes; claim & verify in console to unlock 10,000 voice-equiv min/month.'
-                    )}
-              </div>
-            )}
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
@@ -500,7 +499,7 @@ export function TytalkView({
               onClick={() => void handleRefreshEntitlement()}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
-              <RefreshCw className="w-3 h-3 shrink-0" /> {l('刷新额度', 'Sync Quota')}
+              <RefreshCw className="w-3 h-3 shrink-0" /> {l('刷新状态', 'Sync Status')}
             </button>
           )}
           {canConfigure && (!config.hasAppSecret || config.mode === 'custom') && (
@@ -511,20 +510,9 @@ export function TytalkView({
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <Sparkles className="w-3 h-3 shrink-0" />{' '}
-              {l('一键接入 TyTalk Cloud 免费版', 'Auto-Provision TyTalk Cloud')}
+              {l('一键初始化云端通道', 'Auto-Connect TyTalk Cloud')}
             </button>
           )}
-          <a
-            href={config.claimUrl || config.upgradeUrl || config.consoleUrl || 'https://console.tytalk.cc'}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-[11px] font-semibold text-indigo-300 whitespace-nowrap"
-          >
-            {config.claimUrl
-              ? l('认领组织 / 升级 Pro', 'Claim Org / Upgrade Pro')
-              : l('管理套餐 / 升级 Pro', 'Manage Plan / Pro')}
-            <ExternalLink className="w-3 h-3" />
-          </a>
         </div>
       </div>
 
@@ -639,8 +627,8 @@ export function TytalkView({
                 />
                 <span>
                   {l(
-                    '免费版多人会议时长保护（3人及以上默认限时 45 分钟，升级 Pro 后自动解除）',
-                    'Free-tier group meeting limit (45m for 3+ users; auto-lifted on Pro)'
+                    '多人会议连续时长保护（3 人及以上单次默认最长 60 分钟，到期可重开新会议继续）',
+                    'Group meeting continuous session limit (60 min for 3+ users; start a new room to continue)'
                   )}
                 </span>
               </label>
@@ -651,7 +639,7 @@ export function TytalkView({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] text-emerald-300 cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3 h-3" />
-                {l('自动申请/重置 TyTalk Cloud 免费凭证', 'Auto-Provision Cloud Free')}
+                {l('自动初始化/重置 TyTalk 云端凭证', 'Auto-Connect / Reset Cloud')}
               </button>
             </div>
           )}

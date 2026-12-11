@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData, type NavItem } from '../api';
 import { readHotCache, writeHotCache } from '../lib/client-cache';
-import { useI18n } from '../i18n';
+import { getIntlLocaleTag, useI18n } from '../i18n';
 import { useCategorizedNavigation } from '../lib/nav-preferences';
 
 interface TaskLite {
@@ -261,7 +261,7 @@ export function HomeDashboardView({
         ? l('下午好', 'Good afternoon')
         : l('晚上好', 'Good evening');
 
-  const dateLabel = new Date().toLocaleDateString(locale === 'en' ? 'en-US' : 'zh-CN', {
+  const dateLabel = new Date().toLocaleDateString(getIntlLocaleTag(locale), {
     month: 'long',
     day: 'numeric',
     weekday: 'long',

@@ -14,7 +14,6 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
-  Globe,
   GripVertical,
   Home,
   LayoutGrid,
@@ -121,6 +120,7 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
 import { NebulaLoomLogo } from './components/NebulaLoomLogo';
+import { LocaleSelector } from './components/LocaleSelector';
 import type { P2pJoinSession } from './components/P2pRoomPanel';
 import { ServerConnectionGate } from './components/ServerConnectionGate';
 import type { TytalkJoinSession } from './components/TytalkRoomPanel';
@@ -334,7 +334,7 @@ function normalizeBootstrapData(raw: BootstrapData | null): BootstrapData | null
 }
 
 function AuthenticatedWorkspaceApp() {
-  const { locale, toggleLocale, l, localizeNavLabel, localizeText } = useI18n();
+  const { locale, isEn, brandName, toggleLocale, l, localizeNavLabel, localizeText } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const desktopUpdater = useDesktopUpdater();
   const macDesktop = isMacDesktop();
@@ -938,28 +938,21 @@ function AuthenticatedWorkspaceApp() {
         const reason = typeof p.endReason === 'string' ? p.endReason : undefined;
         const endMsg =
           reason === 'peer_left'
-            ? locale === 'en'
-              ? 'Peer left — call ended'
-              : '对方已离开，通话已结束'
+            ? l('对方已离开，通话已结束', 'Peer left — call ended')
             : reason === 'call_declined'
-              ? locale === 'en'
-                ? 'Call declined'
-                : '对方已拒绝接听'
+              ? l('对方已拒绝接听', 'Call declined')
               : reason === 'call_missed'
-                ? locale === 'en'
-                  ? 'No answer — call ended'
-                  : '对方暂未接听，通话已结束'
+                ? l('对方暂未接听，通话已结束', 'No answer — call ended')
                 : reason === 'all_left'
-                  ? locale === 'en'
-                    ? 'All participants left — meeting ended'
-                    : '所有成员已离开，会议已自动结束'
+                  ? l('所有成员已离开，会议已自动结束', 'All participants left — meeting ended')
                   : reason === 'creator_ended'
-                    ? locale === 'en'
-                      ? 'Host ended the meeting'
-                      : '主持人已结束会议'
-                    : locale === 'en'
-                      ? 'Call / meeting ended'
-                      : '通话或会议已结束';
+                    ? l('主持人已结束会议', 'Host ended the meeting')
+                    : reason === 'group_duration_limit' || reason === 'free_tier_duration_limit'
+                      ? l(
+                          '本次多人会议已达 60 分钟上限并自动结束，可随时重开新会议继续',
+                          'Group meeting reached the 60-minute limit and ended — start a new meeting to continue'
+                        )
+                      : l('通话或会议已结束', 'Call / meeting ended');
         if (ev.topic === 'rtc.p2p.ended') {
           setActiveP2pSession((cur) => {
             if (cur && (cur.meetingId === endedMeetingId || cur.roomId === p.roomId)) {
@@ -1022,20 +1015,20 @@ function AuthenticatedWorkspaceApp() {
         let body = '';
         let targetRoute = '/home';
         if (ev.topic === 'im.message.created' || ev.topic === 'im.message') {
-          title = locale === 'en' ? 'New Team Message' : '收到新的群聊/私聊消息';
+          title = l('收到新的群聊/私聊消息', 'New Team Message');
           body = `${String(p.senderName ?? '')}${p.text ? `: ${String(p.text)}` : ''}`.trim();
           targetRoute = '/im';
         } else if (ev.topic === 'im.card.updated') {
-          title = locale === 'en' ? 'Chat Card Updated' : '会话卡片状态已更新';
+          title = l('会话卡片状态已更新', 'Chat Card Updated');
           const card = p.card as { header?: { title?: string; badge?: string } } | undefined;
           body = [card?.header?.title, card?.header?.badge].filter(Boolean).join(' · ');
           targetRoute = '/im';
         } else if (ev.topic === 'rtc.call.incoming') {
-          title = locale === 'en' ? 'Incoming Call' : '收到语音/视频通话呼叫';
+          title = l('收到语音/视频通话呼叫', 'Incoming Call');
           body = `${String(p.inviterName ?? '')} · ${String(p.roomName ?? '')}`;
           targetRoute = p.channelId ? '/im' : '/tytalk';
         } else if (ev.topic === 'rtc.tytalk.ended' || ev.topic === 'rtc.p2p.ended') {
-          title = locale === 'en' ? 'Call / Meeting Ended' : '通话或会议已结束';
+          title = l('通话或会议已结束', 'Call / Meeting Ended');
           body = String(p.roomName ?? '');
           targetRoute = p.channelId
             ? '/im'
@@ -1043,23 +1036,23 @@ function AuthenticatedWorkspaceApp() {
               ? '/rtc-p2p'
               : '/tytalk';
         } else if (ev.topic === 'oa.approval') {
-          title = locale === 'en' ? 'Approval Workflow Update' : 'OA 审批状态更新';
+          title = l('OA 审批状态更新', 'Approval Workflow Update');
           body = String(p.title ?? p.approvalId ?? '');
           targetRoute = '/oa';
         } else if (ev.topic === 'tasks.updated') {
-          title = locale === 'en' ? 'Task Board Updated' : '协同待办看板有更新';
+          title = l('协同待办看板有更新', 'Task Board Updated');
           body = `${String(p.action ?? 'update')} · ${String(p.taskId ?? '')}`;
           targetRoute = '/tasks';
         } else if (ev.topic === 'docs.comment' || ev.topic === 'docs.updated') {
-          title = locale === 'en' ? 'Knowledge Base Activity' : '知识库文档协同动态';
+          title = l('知识库文档协同动态', 'Knowledge Base Activity');
           body = `${String(p.action ?? 'update')} · ${String(p.docId ?? '')}`;
           targetRoute = p.docId ? `/docs?doc=${encodeURIComponent(String(p.docId))}` : '/docs';
         } else if (ev.topic === 'rtc.tytalk.started') {
-          title = locale === 'en' ? 'Meeting Started' : '新的视频会议已发起';
+          title = l('新的视频会议已发起', 'Meeting Started');
           body = String(p.roomName ?? '');
           targetRoute = '/tytalk';
         } else if (ev.topic === 'kernel.plugin.changed') {
-          title = locale === 'en' ? 'Plugin Lifecycle Changed' : '插件运行状态变更';
+          title = l('插件运行状态变更', 'Plugin Lifecycle Changed');
           body = `${String(p.pluginId ?? '')} → ${String(p.status ?? '')}`;
           targetRoute = '/plugins';
         }
@@ -1091,7 +1084,7 @@ function AuthenticatedWorkspaceApp() {
             ? String(p.senderName || title)
             : title;
           const notifBody = isIncomingMessage
-            ? String(p.text || (locale === 'en' ? '[New message]' : '[收到一条新消息/卡片]'))
+            ? String(p.text || l('[收到一条新消息/卡片]', '[New message]'))
             : body;
           void notifyDesktopActivity({
             title: notifTitle,
@@ -1226,7 +1219,7 @@ function AuthenticatedWorkspaceApp() {
               ? l('偏好设置', 'Settings')
               : (() => {
                   const found = bootstrap?.navItems.find((n) => n.route === baseRoute);
-                  return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
+                  return found ? localizeNavLabel(found.id, found.label) : brandName;
                 })();
     void syncDesktopWindowBadgeAndTitle({ sectionTitle: section, unreadCount: imUnreadTotal });
   }, [route, bootstrap?.navItems, imUnreadTotal, locale]);
@@ -1440,7 +1433,7 @@ function AuthenticatedWorkspaceApp() {
     if (routePath === '/plugins') return l('插件与安全中心', 'Plugins & Security');
     if (routePath === '/settings') return l('外观与偏好设置', 'Themes & Settings');
     const found = bootstrap.navItems.find((n) => n.route === routePath);
-    return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
+    return found ? localizeNavLabel(found.id, found.label) : brandName;
   })();
 
   const isMoreWorkspaceActive = moreWorkspaceItems.some((item) => item.route === routePath);
@@ -1747,7 +1740,7 @@ function AuthenticatedWorkspaceApp() {
                 <NebulaLoomLogo size={32} />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-bold text-white">NebulaLoom</span>
+                    <span className="text-sm font-bold text-white">{brandName}</span>
                     <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
                       {CLIENT_VERSION_TAG}
                     </span>
@@ -1803,14 +1796,7 @@ function AuthenticatedWorkspaceApp() {
                 <ThemeModeIcon theme={effectiveTheme} />
                 <span>{l('主题', 'Theme')}</span>
               </button>
-              <button
-                type="button"
-                onClick={toggleLocale}
-                className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-slate-300 cursor-pointer"
-              >
-                <Globe className="w-3 h-3 text-indigo-400" />
-                <span>{locale === 'en' ? '中文' : 'EN'}</span>
-              </button>
+              <LocaleSelector align="left" compact className="flex justify-center" />
               <button
                 type="button"
                 onClick={() => {
@@ -2093,13 +2079,13 @@ function AuthenticatedWorkspaceApp() {
             type="button"
             onClick={() => navigateTo('/home')}
             className="flex items-center gap-2.5 min-w-0 cursor-pointer group"
-            title="NebulaLoom"
+            title={brandName}
           >
             <NebulaLoomLogo size={32} className="shadow-md rounded-xl group-hover:scale-105 transition shrink-0" />
             {sidebarExpanded && (
               <div className="min-w-0 text-left">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold text-white tracking-tight truncate">NebulaLoom</span>
+                  <span className="text-sm font-bold text-white tracking-tight truncate">{brandName}</span>
                   <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
                     {CLIENT_VERSION_TAG}
                   </span>
@@ -3166,15 +3152,7 @@ function AuthenticatedWorkspaceApp() {
             >
               <ThemeModeIcon theme={effectiveTheme} />
             </button>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              title={l('Switch to English', '切换为简体中文')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300 cursor-pointer"
-            >
-              <Globe className="w-3 h-3 text-indigo-400" />
-              <span>{locale === 'en' ? '中文' : 'EN'}</span>
-            </button>
+            <LocaleSelector align="right" compact />
             <button
               type="button"
               onClick={() => setNotifOpen(true)}

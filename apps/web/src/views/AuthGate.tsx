@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Globe, Loader2, Moon, Server, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
+import { Loader2, Moon, Server, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
 import {
   apiRequest,
   createGuestDemoSessionApi,
@@ -7,6 +7,7 @@ import {
   setActiveServerToken,
 } from '../api';
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
+import { LocaleSelector } from '../components/LocaleSelector';
 import { ClientUpdateStrip } from '../components/ClientUpdateStrip';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
 import { getActiveServerProfile, getActiveServerUrl } from '../lib/server-connection';
@@ -32,12 +33,12 @@ export function AuthGate({
   onAuthenticated: () => void;
   onSwitchServer?: () => void;
 }) {
-  const { locale, toggleLocale, l } = useI18n();
+  const { isEn, l } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState(requiresSetupAdmin ? 'admin' : initialUsername ?? '');
   const [displayName, setDisplayName] = useState(
-    requiresSetupAdmin ? (locale === 'en' ? 'Super Admin' : '超级管理员') : ''
+    requiresSetupAdmin ? (isEn ? 'Super Admin' : '超级管理员') : ''
   );
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -154,14 +155,7 @@ export function AuthGate({
                 <Moon className="w-3.5 h-3.5 text-indigo-400" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-slate-200 cursor-pointer"
-            >
-              <Globe className="w-3 h-3 text-indigo-400" />
-              {locale === 'en' ? '中文' : 'EN'}
-            </button>
+            <LocaleSelector align="right" compact />
           </div>
         </div>
 

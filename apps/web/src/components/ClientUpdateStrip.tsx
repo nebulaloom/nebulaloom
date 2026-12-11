@@ -32,7 +32,7 @@ import { ReleaseNotesSummary } from './ReleaseNotesSummary';
  * check, download, verify, and install client updates right from the login page.
  */
 export function ClientUpdateStrip() {
-  const { locale, l } = useI18n();
+  const { locale, brandName, l } = useI18n();
   const updater = useDesktopUpdater();
 
   const isBusy =
@@ -244,7 +244,7 @@ export function ClientUpdateStrip() {
       {/* Version + Manual Check Trigger */}
       <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
         <span className="truncate">
-          NebulaLoom {detectClientPlatform(locale)} · {CLIENT_VERSION_TAG} ({CLIENT_COMMIT})
+          {brandName} {detectClientPlatform(locale)} · {CLIENT_VERSION_TAG} ({CLIENT_COMMIT})
         </span>
         <button
           type="button"

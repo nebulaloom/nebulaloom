@@ -118,7 +118,7 @@ export function WorkspaceCopilotDrawer({
     }
   };
 
-  const presets = locale === 'en' ? QUICK_PROMPTS_EN : QUICK_PROMPTS_ZH;
+  const presets = locale === 'zh-CN' || locale === 'zh-TW' ? QUICK_PROMPTS_ZH : QUICK_PROMPTS_EN;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]" onClick={onClose}>

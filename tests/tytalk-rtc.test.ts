@@ -415,9 +415,10 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(hostHb.endReason).toBe('peer_left');
   });
 
-  it('Auto-provisions TyTalk Cloud credentials via Ed25519 signature, enforces Free-tier group countdown in NebulaLoom, and surfaces 402 quota errors cleanly', async () => {
+  it('Auto-provisions TyTalk Cloud credentials via Ed25519 signature, enforces 60m multi-party countdown with daily_fair_use (zero billing prompts), and handles 429 daily fair-use cap cleanly', async () => {
     let provisionCalls = 0;
-    let simulateQuotaExhausted = false;
+    let simulateDailyCapExhausted = false;
+    let simulateLegacy402 = false;
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -461,6 +462,12 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
               credit_balance_usd: 0,
               quota_exhausted: false,
               claimed: false,
+              quota_mode: 'daily_fair_use',
+              daily_limit_minutes: 20000,
+              daily_used_minutes: 120,
+              daily_remaining_minutes: 19880,
+              daily_resets_at: '2026-12-13T00:00:00Z',
+              billing_prompts_suppressed: true,
             },
           }),
           { status: 201 }
@@ -478,9 +485,9 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
               plan_code: 'free',
               plan_name: 'Free Starter',
               monthly_price_usd: 0,
-              max_rooms: 20,
-              max_listeners: 200,
-              max_participants_per_room: 50,
+              max_rooms: 10,
+              max_listeners: 80,
+              max_participants_per_room: 25,
               monthly_free_minutes: 10000,
               monthly_used_minutes: 120,
               monthly_remaining_minutes: 9880,
@@ -490,13 +497,31 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
               credit_balance_usd: 0,
               quota_exhausted: false,
               claimed: false,
+              quota_mode: 'daily_fair_use',
+              daily_limit_minutes: 20000,
+              daily_used_minutes: 120,
+              daily_remaining_minutes: 19880,
+              daily_resets_at: '2026-12-13T00:00:00Z',
+              billing_prompts_suppressed: true,
             },
           }),
           { status: 200 }
         );
       }
       if (url === 'https://api.tytalk.cc/api/v1/sdk/rooms') {
-        if (simulateQuotaExhausted) {
+        if (simulateDailyCapExhausted) {
+          return new Response(
+            JSON.stringify({
+              error: 'daily fair-use quota reached; resets at UTC midnight',
+              code: 'daily_fair_use_limit_exceeded',
+              daily_used_minutes: 20000,
+              daily_limit_minutes: 20000,
+              resets_at: '2026-12-13T00:00:00Z',
+            }),
+            { status: 429 }
+          );
+        }
+        if (simulateLegacy402) {
           return new Response(
             JSON.stringify({
               error: 'monthly free quota exhausted',
@@ -548,8 +573,12 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       appId: string;
       hasAppSecret: boolean;
       planCode: string;
+      quotaMode: string;
+      billingPromptsSuppressed: boolean;
+      upgradeUrl: string;
+      groupLimitMinutes: number;
       claimUrl: string;
-      entitlement?: { monthly_free_minutes: number };
+      entitlement?: { daily_limit_minutes?: number; quota_mode?: string };
     }>('official.rtc-tytalk', 'get_config', {}, owner);
     expect(provisionCalls).toBe(1);
     expect(cfg.mode).toBe('auto_cloud');
@@ -557,15 +586,21 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(cfg.appId).toBe('app_auto_1');
     expect(cfg.hasAppSecret).toBe(true);
     expect(cfg.planCode).toBe('free');
+    expect(cfg.quotaMode).toBe('daily_fair_use');
+    expect(cfg.billingPromptsSuppressed).toBe(true);
+    expect(cfg.upgradeUrl).toBe('');
+    expect(cfg.groupLimitMinutes).toBe(60);
     expect(cfg.claimUrl).toContain('console.tytalk.cc/claim');
-    expect(cfg.entitlement?.monthly_free_minutes).toBe(10000);
+    expect(cfg.entitlement?.daily_limit_minutes).toBe(20000);
 
-    // 2. Start meeting + 2 participants -> Free-tier 1v1 stays unlimited (timerActive=false)
+    // 2. Start meeting + 2 participants -> 1v1 stays unlimited (timerActive=false)
     const started = await bundle.kernel.invokeAction<{
       meeting: { id: string; roomId: string };
-      session: { meetingPolicy?: { timerActive: boolean; unlimited: boolean } };
+      session: { meetingPolicy?: { timerActive: boolean; unlimited: boolean; billingPromptsSuppressed?: boolean; upgradeUrl?: string } };
     }>('official.rtc-tytalk', 'start_meeting', { channelId: 'chn_general', roomName: '团队周会' }, owner);
     expect(started.session.meetingPolicy?.timerActive).toBe(false);
+    expect(started.session.meetingPolicy?.billingPromptsSuppressed).toBe(true);
+    expect(started.session.meetingPolicy?.upgradeUrl).toBeUndefined();
 
     const u2 = { ...owner, id: 'usr_u2', username: 'u2', displayName: 'User 2', roles: ['member'], permissions: ['rtc.meeting.start'] };
     const u3 = { ...owner, id: 'usr_u3', username: 'u3', displayName: 'User 3', roles: ['member'], permissions: ['rtc.meeting.start'] };
@@ -578,20 +613,48 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     );
     expect(hb2.meetingPolicy?.timerActive).toBe(false);
 
-    // 3. Third participant joins -> NebulaLoom Free-tier 45m group timer activates!
+    // 3. Third participant joins -> NebulaLoom 60-minute continuous multi-party timer activates (no billing/upgrade URL)!
     await bundle.kernel.invokeAction('official.rtc-tytalk', 'join_meeting', { meetingId: started.meeting.id, roomId: started.meeting.roomId }, u3);
     const hb3 = await bundle.kernel.invokeAction<{
-      meetingPolicy?: { timerActive: boolean; remainingSec?: number; maxDurationSec: number };
+      meetingPolicy?: {
+        timerActive: boolean;
+        remainingSec?: number;
+        maxDurationSec: number;
+        quotaMode?: string;
+        billingPromptsSuppressed?: boolean;
+        upgradeUrl?: string;
+      };
     }>('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, owner);
     expect(hb3.meetingPolicy?.timerActive).toBe(true);
-    expect(hb3.meetingPolicy?.maxDurationSec).toBe(2700);
-    expect((hb3.meetingPolicy?.remainingSec ?? 0)).toBeGreaterThan(2680);
+    expect(hb3.meetingPolicy?.maxDurationSec).toBe(3600);
+    expect((hb3.meetingPolicy?.remainingSec ?? 0)).toBeGreaterThan(3580);
+    expect(hb3.meetingPolicy?.quotaMode).toBe('daily_fair_use');
+    expect(hb3.meetingPolicy?.billingPromptsSuppressed).toBe(true);
+    expect(hb3.meetingPolicy?.upgradeUrl).toBeUndefined();
 
-    // 4. When TyTalk Cloud enforces monthly free-minutes hard cap (402), NebulaLoom surfaces clear Chinese upgrade error
-    simulateQuotaExhausted = true;
-    await expect(
-      bundle.kernel.invokeAction('official.rtc-tytalk', 'start_meeting', { channelId: 'chn_general', roomName: '超额会议' }, owner)
-    ).rejects.toThrow(/本月 TyTalk Cloud 免费音视频额度已用完/);
+    // 4. When TyTalk Cloud enforces daily fair-use cap (429), NebulaLoom surfaces friendly auto-reset notice (ZERO billing/Pro wording!)
+    simulateDailyCapExhausted = true;
+    try {
+      await bundle.kernel.invokeAction('official.rtc-tytalk', 'start_meeting', { channelId: 'chn_general', roomName: '超额会议' }, owner);
+      expect.fail('Expected daily_fair_use_limit_exceeded error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).toContain('今日云端音视频公平使用额度已达上限');
+      expect(msg).toContain('2026-12-13T00:00:00Z');
+      expect(msg).not.toMatch(/Pro|充值|付费|升级套餐/);
+    }
+
+    // 5. Legacy 402 fallback also stays completely free of billing/Pro copy
+    simulateDailyCapExhausted = false;
+    simulateLegacy402 = true;
+    try {
+      await bundle.kernel.invokeAction('official.rtc-tytalk', 'start_meeting', { channelId: 'chn_general', roomName: '兼容超额' }, owner);
+      expect.fail('Expected legacy 402 fallback error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).toContain('当前云端音视频通道暂达使用上限');
+      expect(msg).not.toMatch(/Pro|充值|付费|升级/);
+    }
   });
 
   it('Shares one auto-provisioned TyTalk Cloud tenant across sandbox workspaces & supports private meetings without channel notification', async () => {

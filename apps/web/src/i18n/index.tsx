@@ -1,60 +1,52 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  LOCALE_OPTIONS,
+  STORAGE_KEY,
+  SUPPORTED_LOCALES,
+  detectInitialLocale,
+  getBrandName,
+  getIntlLocaleTag,
+  getLocaleOption,
+  isSupportedLocale,
+  isZhLocale,
+  normalizeLocaleTag,
+  type Locale,
+  type LocaleOption,
+} from './locales';
+import {
+  INTENT_LABELS,
+  NAV_LABELS,
+  SLOT_LABELS,
+  localizeBrandInCopy,
+  toTraditionalChinese,
+  translateInline,
+} from './translations';
 
-export type Locale = 'en' | 'zh-CN';
-
-const STORAGE_KEY = 'nebulaloom_locale';
-
-const NAV_LABELS_EN: Record<string, string> = {
-  'core-home': 'Workbench',
-  'core-studio': 'Plugin Studio',
-  'core-harness': 'AI Studio',
-  'core-plugins': 'Plugins & Security',
-  'core-settings': 'Themes & Settings',
-  'im-workspace': 'Team Chat',
-  'im-chat': 'Team Chat',
-  'oa-approvals': 'Approvals',
-  'tasks-board': 'Tasks & Kanban',
-  'docs-wiki': 'Knowledge Base',
-  'rtc-p2p': 'Free P2P Calls',
-  'tytalk-rtc': 'TyTalk Meetings',
-  'integrations-hub': 'Bots & Webhooks',
-  'openclaw-channel': 'OpenClaw Channel',
-  'automation-hub': 'Automation Flows',
-  'multi-base': 'Multi-Base',
-  'team-calendar': 'Team Calendar',
-  'ai-minutes': 'AI Minutes',
-  'org-mail': 'Team Mail',
-  'org-directory': 'Org & RBAC',
-  hub_announcements_nav: 'Announcements',
-  hub_okr_nav: 'OKR Goals',
-};
-
-const SLOT_LABELS_EN: Record<string, string> = {
-  p2p_start_meeting_in_chat: 'Free P2P Room',
-  tytalk_start_call_in_chat: 'Start Meeting',
-  oa_quick_approval_in_chat: 'Approval Card',
-  oa_send_approval_card: 'Approval Card',
-  tasks_quick_assign: 'Assign Task',
-  hub_ann_quick: 'Announcement',
-};
-
-const INTENT_LABELS_EN: Record<string, string> = {
-  run_automation_on_resource: 'Run Automation Flow',
-  save_to_base_record: 'Save to Multi-Base',
-  create_event_from_resource: 'Schedule Event',
-  save_to_docs: 'Save to Knowledge Base',
-  create_minute_from_event: 'Generate AI Minutes',
-  start_p2p_call: 'Start Free P2P Call',
-  create_task_from_resource: 'Convert to Task',
+export {
+  LOCALE_OPTIONS,
+  SUPPORTED_LOCALES,
+  detectInitialLocale,
+  getBrandName,
+  getIntlLocaleTag,
+  getLocaleOption,
+  isSupportedLocale,
+  isZhLocale,
+  localizeBrandInCopy,
+  normalizeLocaleTag,
+  toTraditionalChinese,
+  type Locale,
+  type LocaleOption,
 };
 
 const SYSTEM_TEXT_EN_EXACT: Record<string, string> = {
   'NebulaLoom 官方体验大厅': 'NebulaLoom Public Lobby',
+  '星织官方体验大厅': 'NebulaLoom Public Lobby',
   '官方体验大厅': 'Public Lobby',
   '默认工作空间': 'Default Workspace',
   '默认组织': 'Default Organization',
   '全员协同大厅': 'Team Lobby',
   'NebulaLoom 系统': 'NebulaLoom System',
+  '星织系统': 'NebulaLoom System',
   '团队知识库使用指南': 'Team Knowledge Base Guide',
   'NebulaLoom 多格式协同知识库': 'NebulaLoom Collaborative Knowledge Base',
   '行政审批与请假报销规范（2026 版）': 'Admin Approvals & Expense Policy (2026)',
@@ -87,28 +79,6 @@ const SYSTEM_TEXT_EN_EXACT: Record<string, string> = {
     'Open sandbox lobby: anyone can join in 1 click to test group chat, approvals, and live collaborative docs with others.',
 };
 
-export function detectInitialLocale(): Locale {
-  try {
-    const saved = window.localStorage?.getItem(STORAGE_KEY);
-    if (saved === 'en' || saved === 'zh-CN') return saved;
-  } catch {
-    // ignore storage restrictions
-  }
-  if (typeof navigator !== 'undefined') {
-    const candidates =
-      Array.isArray(navigator.languages) && navigator.languages.length > 0
-        ? navigator.languages
-        : [navigator.language || 'en'];
-    for (const raw of candidates) {
-      const lang = String(raw || '').toLowerCase();
-      if (!lang) continue;
-      if (lang.startsWith('zh')) return 'zh-CN';
-      return 'en';
-    }
-  }
-  return 'en';
-}
-
 let activeLocale: Locale = detectInitialLocale();
 
 export function getCurrentLocale(): Locale {
@@ -116,25 +86,40 @@ export function getCurrentLocale(): Locale {
 }
 
 export function tl(zh: string, en: string): string {
-  return activeLocale === 'en' ? en : zh;
+  return translateInline(zh, en, activeLocale);
 }
 
 /**
  * Localizes built-in / server-seeded system copy (workspace names, demo banner,
- * default channels, welcome docs/messages) when running in English mode,
- * while leaving user-authored content untouched.
+ * default channels, welcome docs/messages) across all 12 locales while leaving
+ * user-authored content untouched.
  */
 export function localizeSystemText(
   text: string | null | undefined,
-  forceEn?: boolean
+  forceEnOrLocale?: boolean | Locale
 ): string {
   if (!text) return '';
-  const isEn = forceEn ?? activeLocale === 'en';
-  if (!isEn) return text;
+  const targetLocale: Locale =
+    typeof forceEnOrLocale === 'string'
+      ? forceEnOrLocale
+      : forceEnOrLocale === true
+        ? 'en'
+        : forceEnOrLocale === false
+          ? isZhLocale(activeLocale)
+            ? activeLocale
+            : 'zh-CN'
+          : activeLocale;
+
+  if (targetLocale === 'zh-CN') {
+    return localizeBrandInCopy(text, 'zh-CN');
+  }
+  if (targetLocale === 'zh-TW') {
+    return toTraditionalChinese(localizeBrandInCopy(text, 'zh-TW'));
+  }
 
   const trimmed = text.trim();
   if (SYSTEM_TEXT_EN_EXACT[trimmed]) {
-    return SYSTEM_TEXT_EN_EXACT[trimmed];
+    return translateInline(trimmed, SYSTEM_TEXT_EN_EXACT[trimmed]!, targetLocale);
   }
 
   // Personal sandbox workspace: "<name> 的体验空间" -> "<name>'s Sandbox"
@@ -165,7 +150,7 @@ export function localizeSystemText(
   }
 
   // Seeded welcome message prefix in channel preview
-  if (trimmed.startsWith('欢迎使用 NebulaLoom 团队消息')) {
+  if (trimmed.startsWith('欢迎使用 NebulaLoom 团队消息') || trimmed.startsWith('欢迎使用 星织 团队消息')) {
     return SYSTEM_TEXT_EN_EXACT[
       '欢迎使用 NebulaLoom 团队消息！你可以在这里单聊、建群，点击下方扩展插槽直接发起群内交互审批卡片，或调用 AI 助手协同办公。'
     ]!;
@@ -176,10 +161,15 @@ export function localizeSystemText(
 
 export interface I18nContextValue {
   locale: Locale;
+  localeOption: LocaleOption;
+  brandName: string;
+  /** True for non-Chinese international locales (`en`, `ja`, `ko`, `th`, `vi`, `id`, `ms`, `es`, `fr`, `de`) */
   isEn: boolean;
+  /** True for Simplified or Traditional Chinese (`zh-CN`, `zh-TW`) */
+  isZh: boolean;
   setLocale: (next: Locale) => void;
   toggleLocale: () => void;
-  /** Concise inline bilingual helper: `l('中文文案', 'English text')` */
+  /** Inline translator across all 12 locales: `l('中文文案', 'English text')` */
   l: (zh: string, en: string) => string;
   localizeNavLabel: (navId: string, fallback: string) => string;
   localizeSlotLabel: (slotId: string, fallback: string) => string;
@@ -193,6 +183,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(detectInitialLocale);
 
   activeLocale = locale;
+  const localeOption = getLocaleOption(locale);
+  const brandName = getBrandName(locale);
 
   useEffect(() => {
     activeLocale = locale;
@@ -201,34 +193,52 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
-    document.documentElement.lang = locale;
+    const opt = getLocaleOption(locale);
+    document.documentElement.lang = opt.intlTag;
+    document.title = `${opt.brandName} — ${opt.brandTagline}`;
   }, [locale]);
 
   const setLocale = (next: Locale) => {
-    activeLocale = next;
-    setLocaleState(next);
+    const resolved = isSupportedLocale(next) ? next : (normalizeLocaleTag(next) ?? 'en');
+    activeLocale = resolved;
+    setLocaleState(resolved);
   };
+
   const toggleLocale = () =>
     setLocaleState((cur) => {
-      const next: Locale = cur === 'en' ? 'zh-CN' : 'en';
+      const next: Locale = isZhLocale(cur) ? 'en' : 'zh-CN';
       activeLocale = next;
       return next;
     });
-  const isEn = locale === 'en';
-  const l = (zh: string, en: string) => (isEn ? en : zh);
-  const localizeNavLabel = (navId: string, fallback: string) =>
-    isEn ? (NAV_LABELS_EN[navId] ?? fallback) : fallback;
-  const localizeSlotLabel = (slotId: string, fallback: string) =>
-    isEn ? (SLOT_LABELS_EN[slotId] ?? fallback) : fallback;
-  const localizeIntentLabel = (intentId: string, fallback: string) =>
-    isEn ? (INTENT_LABELS_EN[intentId] ?? fallback) : fallback;
-  const localizeText = (text: string | null | undefined) => localizeSystemText(text, isEn);
+
+  const isZh = isZhLocale(locale);
+  const isEn = !isZh;
+  const l = (zh: string, en: string) => translateInline(zh, en, locale);
+  const localizeNavLabel = (navId: string, fallback: string) => {
+    const mapped = NAV_LABELS[locale]?.[navId];
+    if (mapped) return mapped;
+    return isZh ? (locale === 'zh-TW' ? toTraditionalChinese(fallback) : fallback) : (NAV_LABELS.en[navId] ?? fallback);
+  };
+  const localizeSlotLabel = (slotId: string, fallback: string) => {
+    const mapped = SLOT_LABELS[locale]?.[slotId];
+    if (mapped) return mapped;
+    return isZh ? (locale === 'zh-TW' ? toTraditionalChinese(fallback) : fallback) : (SLOT_LABELS.en[slotId] ?? fallback);
+  };
+  const localizeIntentLabel = (intentId: string, fallback: string) => {
+    const mapped = INTENT_LABELS[locale]?.[intentId];
+    if (mapped) return mapped;
+    return isZh ? (locale === 'zh-TW' ? toTraditionalChinese(fallback) : fallback) : (INTENT_LABELS.en[intentId] ?? fallback);
+  };
+  const localizeText = (text: string | null | undefined) => localizeSystemText(text, locale);
 
   return (
     <I18nContext.Provider
       value={{
         locale,
+        localeOption,
+        brandName,
         isEn,
+        isZh,
         setLocale,
         toggleLocale,
         l,

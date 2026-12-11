@@ -97,6 +97,11 @@ export interface NebulaMeetingPolicyView {
   maxDurationSec: number;
   remainingSec?: number;
   expiresAtMs?: number;
+  quotaMode?: 'daily_fair_use' | 'monthly_commercial';
+  billingPromptsSuppressed?: boolean;
+  dailyUsedMinutes?: number;
+  dailyLimitMinutes?: number;
+  dailyResetsAt?: string;
   monthlyUsedMinutes?: number;
   monthlyFreeMinutes?: number;
   upgradeUrl?: string;
@@ -590,9 +595,12 @@ export function TytalkRoomPanel({
     }
     if (reason === 'creator_ended') return l('主持人已结束会议', 'Host ended the meeting');
     if (reason === 'free_tier_duration_limit') {
+      const mins = meetingPolicy?.maxDurationSec
+        ? Math.max(1, Math.round(meetingPolicy.maxDurationSec / 60))
+        : 60;
       return l(
-        '本次免费版多人会议已达时长上限并自动结束，升级 TyTalk Pro 可享不限时会议',
-        'Free-tier group meeting limit reached — upgrade to TyTalk Pro for unlimited meetings'
+        `本次多人会议已连续满 ${mins} 分钟并自动结束，如需继续请重新发起新会议`,
+        `Group meeting reached the ${mins}-minute continuous limit — start a new meeting to continue`
       );
     }
     if (reason === 'room_ttl_expired') {
@@ -854,16 +862,16 @@ export function TytalkRoomPanel({
                 warnedDurationRef.current.m5 = true;
                 onToast(
                   l(
-                    '免费版多人会议剩余不足 5 分钟，升级 TyTalk Pro 可享不限时会议',
-                    'Under 5 minutes left on Free-tier group meeting — upgrade to TyTalk Pro for unlimited duration'
+                    '多人会议本次时长剩余不足 5 分钟，结束后可随时重开新会议继续',
+                    'Under 5 minutes left in this group session — start a new meeting anytime to continue'
                   )
                 );
               } else if (mp.remainingSec <= 60 && mp.remainingSec > 0 && !warnedDurationRef.current.m1) {
                 warnedDurationRef.current.m1 = true;
                 onToast(
                   l(
-                    '免费版多人会议将在 1 分钟内自动结束',
-                    'Free-tier group meeting will end in under 1 minute'
+                    '多人会议将在 1 分钟内自动结束，结束后可重开新会议继续',
+                    'Group meeting will end in under 1 minute — start a new meeting to continue'
                   ),
                   'error'
                 );
@@ -1003,16 +1011,16 @@ export function TytalkRoomPanel({
                 warnedDurationRef.current.m5 = true;
                 onToast(
                   l(
-                    '免费版多人会议剩余不足 5 分钟，升级 TyTalk Pro 可享不限时会议',
-                    'Under 5 minutes left on Free-tier group meeting — upgrade to TyTalk Pro for unlimited duration'
+                    '多人会议本次时长剩余不足 5 分钟，结束后可随时重开新会议继续',
+                    'Under 5 minutes left in this group session — start a new meeting anytime to continue'
                   )
                 );
               } else if (mp.remainingSec <= 60 && mp.remainingSec > 0 && !warnedDurationRef.current.m1) {
                 warnedDurationRef.current.m1 = true;
                 onToast(
                   l(
-                    '免费版多人会议将在 1 分钟内自动结束',
-                    'Free-tier group meeting will end in under 1 minute'
+                    '多人会议将在 1 分钟内自动结束，结束后可重开新会议继续',
+                    'Group meeting will end in under 1 minute — start a new meeting to continue'
                   ),
                   'error'
                 );
@@ -2210,25 +2218,19 @@ export function TytalkRoomPanel({
           <div className="min-w-0 flex items-center gap-2">
             <div className="text-sm font-semibold text-white truncate">{localizeText(session.roomName)}</div>
             {meetingPolicy?.timerActive && typeof meetingPolicy.remainingSec === 'number' && (
-              <a
-                href={meetingPolicy.upgradeUrl || 'https://console.tytalk.cc/#billing'}
-                target="_blank"
-                rel="noreferrer"
+              <span
                 title={l(
-                  '免费版多人会议限时，点击前往 TyTalk Cloud 升级 Pro 解锁不限时',
-                  'Free-tier group meeting timer — click to upgrade to TyTalk Pro'
+                  `多人会议单次连续最长 ${Math.max(1, Math.round((meetingPolicy.maxDurationSec || 3600) / 60))} 分钟，到期后可重新发起新会议继续`,
+                  `Group sessions run up to ${Math.max(1, Math.round((meetingPolicy.maxDurationSec || 3600) / 60))} minutes continuously; start a new meeting anytime to continue`
                 )}
-                className={`hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-mono shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-mono shrink-0 ${
                   meetingPolicy.remainingSec <= 300
                     ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
                     : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
                 }`}
               >
                 <span>⏱ {formatDuration(meetingPolicy.remainingSec)}</span>
-                <span className="font-sans text-[10px] underline">
-                  {l('升级 Pro', 'Upgrade')}
-                </span>
-              </a>
+              </span>
             )}
           </div>
 

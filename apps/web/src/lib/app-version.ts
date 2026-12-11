@@ -399,8 +399,9 @@ export function evaluateServerClientCompatibility(
   };
 }
 
-export function detectClientPlatform(locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+export function detectClientPlatform(locale: string = 'zh-CN'): string {
   if (typeof window === 'undefined') return 'Web';
+  const isZh = locale === 'zh-CN' || locale === 'zh-TW';
   const w = window as unknown as {
     __TAURI_INTERNALS__?: unknown;
     __TAURI__?: unknown;
@@ -409,21 +410,21 @@ export function detectClientPlatform(locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   const ua = navigator.userAgent || '';
   const isTauri = Boolean(w.__TAURI_INTERNALS__ || w.__TAURI__);
   if (isTauri) {
-    if (/Mac|Darwin/i.test(ua)) return locale === 'en' ? 'macOS Desktop' : 'macOS 桌面端';
-    if (/Win/i.test(ua)) return locale === 'en' ? 'Windows Desktop' : 'Windows 桌面端';
-    if (/Linux/i.test(ua)) return locale === 'en' ? 'Linux Desktop' : 'Linux 桌面端';
-    return locale === 'en' ? 'Desktop Client' : '桌面客户端';
+    if (/Mac|Darwin/i.test(ua)) return isZh ? (locale === 'zh-TW' ? 'macOS 桌面端' : 'macOS 桌面端') : 'macOS Desktop';
+    if (/Win/i.test(ua)) return isZh ? 'Windows 桌面端' : 'Windows Desktop';
+    if (/Linux/i.test(ua)) return isZh ? 'Linux 桌面端' : 'Linux Desktop';
+    return isZh ? (locale === 'zh-TW' ? '桌面用戶端' : '桌面客户端') : 'Desktop Client';
   }
   if (w.Capacitor?.isNativePlatform?.()) {
     const plat = w.Capacitor.getPlatform?.();
-    if (plat === 'ios') return locale === 'en' ? 'iOS App' : 'iOS 客户端';
-    if (plat === 'android') return locale === 'en' ? 'Android App' : 'Android 客户端';
-    return locale === 'en' ? 'Mobile App' : '移动端 App';
+    if (plat === 'ios') return isZh ? (locale === 'zh-TW' ? 'iOS 用戶端' : 'iOS 客户端') : 'iOS App';
+    if (plat === 'android') return isZh ? (locale === 'zh-TW' ? 'Android 用戶端' : 'Android 客户端') : 'Android App';
+    return isZh ? (locale === 'zh-TW' ? '行動端 App' : '移动端 App') : 'Mobile App';
   }
   if (isNativeClient()) {
-    return locale === 'en' ? 'Native Client' : '原生客户端';
+    return isZh ? (locale === 'zh-TW' ? '原生用戶端' : '原生客户端') : 'Native Client';
   }
-  return locale === 'en' ? 'Web Client' : 'Web 浏览器端';
+  return isZh ? (locale === 'zh-TW' ? 'Web 瀏覽器端' : 'Web 浏览器端') : 'Web Client';
 }
 
 export function compareSemver(a: string, b: string): number {

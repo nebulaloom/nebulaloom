@@ -80,7 +80,7 @@ import {
   type PushGatewayPublicConfig,
   type RegisteredPushDevice,
 } from '../lib/mobile-push';
-import { useI18n } from '../i18n';
+import { LOCALE_OPTIONS, getIntlLocaleTag, useI18n } from '../i18n';
 import { useTheme, type AccentColor, type ThemeMode } from '../theme';
 import { usePreferredRtcPlugin } from '../lib/rtc-preference';
 
@@ -669,32 +669,40 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-300 inline-flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-indigo-400" />
-              {l('界面语言', 'Language')}
+          <div className="space-y-2 md:col-span-3 pt-2 border-t border-slate-800/80">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-medium text-slate-300 inline-flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-indigo-400" />
+                {l('界面语言与地区（不同语言自动匹配对应品牌名称，Logo 统一）', 'Language & Region')}
+              </div>
+              <span className="text-[10px] text-slate-500">
+                {LOCALE_OPTIONS.length} {l('种地区语言', 'regions')}
+              </span>
             </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setLocale('zh-CN')}
-                className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer border ${
-                  locale === 'zh-CN'
-                    ? 'bg-indigo-600 text-white border-indigo-500'
-                    : 'bg-slate-950 border-slate-800 text-slate-300'
-                }`}
-              >
-                简体中文
-              </button>
-              <button
-                onClick={() => setLocale('en')}
-                className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer border ${
-                  locale === 'en'
-                    ? 'bg-indigo-600 text-white border-indigo-500'
-                    : 'bg-slate-950 border-slate-800 text-slate-300'
-                }`}
-              >
-                English
-              </button>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+              {LOCALE_OPTIONS.map((opt) => {
+                const active = locale === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setLocale(opt.code)}
+                    className={`px-3 py-2 rounded-xl text-left cursor-pointer border transition ${
+                      active
+                        ? 'bg-indigo-600/20 text-white border-indigo-500 ring-1 ring-indigo-500/40'
+                        : 'bg-slate-950 hover:bg-slate-900 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold truncate">{opt.nativeName}</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800/90 text-indigo-300 shrink-0">
+                        {opt.brandName}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate mt-0.5">{opt.region}</div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -765,8 +773,8 @@ export function SettingsView({
               </div>
               <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
                 {l(
-                  '零配置自动开通 TyTalk Cloud（免费试用 2,000 分钟，认领后享 10,000 分钟/月）；云端 SFU 抗弱网转发，支持 48kHz 语音、Simulcast 高清视频与 1080p 屏幕共享。',
-                  'Zero-touch TyTalk Cloud auto-provisioning (2,000 free trial min; 10,000 min/mo once claimed) with global SFU relay, 48kHz audio, Simulcast HD video & 1080p screen share.'
+                  '零配置自动开通 TyTalk 云端会议（1 对 1 不限时，3 人及以上单次最长 60 分钟）；云端 SFU 抗弱网转发，支持 48kHz 语音、Simulcast 高清视频与 1080p 屏幕共享。',
+                  'Zero-touch TyTalk Cloud meetings (unlimited 1v1, 60-min continuous group sessions) with global SFU relay, 48kHz audio, Simulcast HD video & 1080p screen share.'
                 )}
               </p>
             </button>
@@ -1518,7 +1526,7 @@ export function SettingsView({
             <div className="text-sm font-bold font-mono text-white">{CLIENT_COMMIT}</div>
             <div className="text-[10px] font-mono text-slate-400 truncate">
               {CLIENT_BUILD_TIME
-                ? new Date(CLIENT_BUILD_TIME).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')
+                ? new Date(CLIENT_BUILD_TIME).toLocaleString(getIntlLocaleTag(locale))
                 : l('本地开发构建', 'Local build')}
             </div>
           </div>
