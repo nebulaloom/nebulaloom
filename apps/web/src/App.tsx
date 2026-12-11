@@ -271,6 +271,16 @@ function AuthenticatedWorkspaceApp() {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(() =>
     requiresServerOnboarding() ? null : normalizeBootstrapData(readHotCache<BootstrapData>('bootstrap'))
   );
+  const {
+    pinnedItems: pinnedNavItems,
+    moreWorkspaceItems,
+    adminPluginItems,
+    isCustomized: navPinsCustomized,
+    isPinned: isNavPinned,
+    togglePin: toggleNavPin,
+    resetPins: resetNavPins,
+    activeRtcRoute,
+  } = useCategorizedNavigation(bootstrap);
   const [serverGateOpen, setServerGateOpen] = useState<boolean>(() => requiresServerOnboarding());
   const [connectionError, setConnectionError] = useState<string>('');
   const [serverGeneration, setServerGeneration] = useState<number>(0);
@@ -939,17 +949,6 @@ function AuthenticatedWorkspaceApp() {
     const found = bootstrap.navItems.find((n) => n.route === routePath);
     return found ? localizeNavLabel(found.id, found.label) : 'NebulaLoom';
   })();
-
-  const {
-    pinnedItems: pinnedNavItems,
-    moreWorkspaceItems,
-    adminPluginItems,
-    isCustomized: navPinsCustomized,
-    isPinned: isNavPinned,
-    togglePin: toggleNavPin,
-    resetPins: resetNavPins,
-    activeRtcRoute,
-  } = useCategorizedNavigation(bootstrap);
 
   const isMoreWorkspaceActive = moreWorkspaceItems.some((item) => item.route === routePath);
   const isAdminRouteActive =
