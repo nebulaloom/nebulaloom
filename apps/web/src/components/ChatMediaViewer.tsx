@@ -130,7 +130,7 @@ export function RichChatText({
   // Split by URLs, @mentions, and inline `code`
   const parts = text.split(/(https?:\/\/[^\s]+|@[\w\u4e00-\u9fa5.-]+|`[^`]+`)/g);
   return (
-    <span className="whitespace-pre-wrap break-words">
+    <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {parts.map((part, idx) => {
         if (!part) return null;
         if (/^https?:\/\//i.test(part)) {
@@ -166,7 +166,7 @@ export function RichChatText({
           return (
             <code
               key={idx}
-              className={`px-1.5 py-0.5 rounded font-mono text-[12px] ${
+              className={`px-1.5 py-0.5 rounded font-mono text-[12px] break-all ${
                 isSelf ? 'bg-black/25 text-white' : 'bg-slate-950/80 text-emerald-300'
               }`}
             >
@@ -196,12 +196,12 @@ export function ChatAttachmentList({
   const others = attachments.filter((a) => a.kind !== 'image');
 
   return (
-    <div className="space-y-2 mt-1">
+    <div className="space-y-2 mt-1 max-w-full min-w-0">
       {/* Feishu / DingTalk Inline Image Grid with Lightbox Preview */}
       {images.length > 0 && (
         <div
-          className={`grid gap-1.5 ${
-            images.length === 1 ? 'grid-cols-1' : 'grid-cols-2 max-w-md'
+          className={`grid gap-1.5 max-w-full ${
+            images.length === 1 ? 'grid-cols-1' : 'grid-cols-2 sm:max-w-md'
           }`}
         >
           {images.map((img) => {
@@ -211,7 +211,7 @@ export function ChatAttachmentList({
                 key={img.id}
                 type="button"
                 onClick={() => onOpenImage(img)}
-                className="group relative rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950/60 cursor-zoom-in text-left block max-w-[300px]"
+                className="group relative rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950/60 cursor-zoom-in text-left block max-w-full sm:max-w-[300px]"
                 title={l('点击查看大图', 'Click to preview full image')}
               >
                 <img
@@ -219,7 +219,7 @@ export function ChatAttachmentList({
                   alt={img.filename}
                   loading="lazy"
                   className={`block object-cover transition duration-200 group-hover:scale-[1.02] ${
-                    images.length === 1 ? 'max-h-[260px] w-auto max-w-[300px]' : 'w-full h-36'
+                    images.length === 1 ? 'max-h-[260px] w-auto max-w-full sm:max-w-[300px]' : 'w-full h-36'
                   }`}
                 />
                 <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition flex items-center justify-center opacity-0 group-hover:opacity-100">
@@ -244,7 +244,7 @@ export function ChatAttachmentList({
           return (
             <div
               key={att.id}
-              className="rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950 max-w-[360px]"
+              className="rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950 w-full max-w-full sm:max-w-[360px]"
             >
               <video
                 src={src}
@@ -277,7 +277,7 @@ export function ChatAttachmentList({
           return (
             <div
               key={att.id}
-              className="rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-2.5 space-y-1.5 max-w-[320px]"
+              className="rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-2.5 space-y-1.5 w-full max-w-full sm:max-w-[320px]"
             >
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-200 truncate">
@@ -300,7 +300,7 @@ export function ChatAttachmentList({
         return (
           <div
             key={att.id}
-            className="w-64 sm:w-72 rounded-xl border border-slate-700/80 bg-slate-900/95 hover:border-indigo-500/50 transition p-3 flex items-center gap-3 shadow-sm"
+            className="w-full max-w-full sm:w-72 rounded-xl border border-slate-700/80 bg-slate-900/95 hover:border-indigo-500/50 transition p-3 flex items-center gap-3 shadow-sm"
           >
             <div
               className={`w-10 h-10 rounded-xl border flex flex-col items-center justify-center shrink-0 ${badge.bg}`}

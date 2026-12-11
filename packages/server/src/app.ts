@@ -896,6 +896,124 @@ export async function createNebulaLoomServer(
     }
   });
 
+  app.post('/api/openclaw/v1/files', async (c) => {
+    try {
+      const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+      if (!cap) {
+        return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+      }
+      const verified = await verifyOpenClawHttpToken(cap, c, false);
+      if (!verified.ok) {
+        return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+      }
+
+      const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+      let filename = '';
+      let mimeType = 'application/octet-stream';
+      let data: Buffer;
+
+      if (contentType.includes('multipart/form-data')) {
+        const form = await c.req.formData();
+        const filePart = form.get('file');
+        if (!filePart || typeof filePart === 'string') {
+          return c.json({ ok: false, error: 'multipart 表单缺少 file 文件字段' }, 400);
+        }
+        const explicitName = form.get('filename');
+        const explicitMime = form.get('mimeType');
+        filename =
+          (typeof explicitName === 'string' && explicitName.trim()) ||
+          filePart.name ||
+          'attachment';
+        mimeType =
+          (typeof explicitMime === 'string' && explicitMime.trim()) ||
+          filePart.type ||
+          'application/octet-stream';
+        data = Buffer.from(await filePart.arrayBuffer());
+      } else {
+        const body = (await c.req.json()) as {
+          filename?: string;
+          mimeType?: string;
+          dataBase64?: string;
+        };
+        filename = String(body.filename ?? '').trim();
+        let rawBase64 = String(body.dataBase64 ?? '').trim();
+        const dataUriMatch = rawBase64.match(/^data:([^;]+);base64,(.+)$/s);
+        if (dataUriMatch) {
+          if (!body.mimeType) mimeType = dataUriMatch[1]!;
+          rawBase64 = dataUriMatch[2]!;
+        }
+        if (body.mimeType?.trim()) mimeType = body.mimeType.trim();
+        if (!filename || !rawBase64) {
+          return c.json({ ok: false, error: 'filename 与 dataBase64 不能为空' }, 400);
+        }
+        data = Buffer.from(rawBase64, 'base64');
+      }
+
+      const botPrincipal = {
+        id: verified.bot.id,
+        type: 'bot' as const,
+        workspaceId: verified.bot.workspaceId,
+        username: verified.bot.handle,
+        displayName: verified.bot.name,
+        roles: ['bot'],
+        permissions: [],
+      };
+      const meta = await kernel.storage.putObject({
+        filename,
+        mimeType,
+        data,
+        principal: botPrincipal,
+      });
+      await kernel.audit.record({
+        workspaceId: verified.bot.workspaceId,
+        actorId: verified.bot.id,
+        actorType: 'bot',
+        action: 'openclaw.file.upload',
+        resource: meta.id,
+        decision: 'allow',
+        metadata: { filename: meta.filename, mimeType: meta.mimeType, sizeBytes: meta.sizeBytes },
+      });
+
+      const lowerMime = meta.mimeType.toLowerCase();
+      const lowerExt = meta.filename.toLowerCase().split('.').pop() ?? '';
+      const kind =
+        lowerMime.startsWith('image/') ||
+        ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'heic'].includes(lowerExt)
+          ? 'image'
+          : lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v'].includes(lowerExt)
+            ? 'video'
+            : lowerMime.startsWith('audio/') ||
+                ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'].includes(lowerExt)
+              ? 'audio'
+              : lowerMime === 'application/pdf' || lowerExt === 'pdf'
+                ? 'pdf'
+                : 'file';
+
+      return c.json(
+        {
+          ok: true,
+          file: {
+            id: meta.id,
+            filename: meta.filename,
+            mimeType: meta.mimeType,
+            sizeBytes: meta.sizeBytes,
+            url: `/api/storage/files/${meta.id}`,
+            signedPath: meta.signedPath,
+            kind,
+          },
+        },
+        201
+      );
+    } catch (err) {
+      const e = err as Error & { statusCode?: number };
+      const code =
+        typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600
+          ? e.statusCode
+          : 400;
+      return c.json({ ok: false, error: e.message || String(err) }, code as 400);
+    }
+  });
+
   app.post('/api/openclaw/v1/messages', async (c) => {
     try {
       const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
@@ -910,12 +1028,14 @@ export async function createNebulaLoomServer(
         channelId: string;
         text?: string;
         card?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['card'];
+        attachments?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['attachments'];
         replyToId?: string;
       };
       const sent = await cap.sendBotMessage(verified.bot.id, {
         channelId: body.channelId,
         text: body.text,
         card: body.card,
+        attachments: body.attachments,
         replyToId: body.replyToId,
       });
       return c.json(sent, 201);
@@ -1404,18 +1524,45 @@ export async function createNebulaLoomServer(
   app.post('/api/storage/upload', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const body = (await c.req.json()) as {
-        filename: string;
-        mimeType?: string;
-        dataBase64: string;
-      };
-      if (!body.filename || !body.dataBase64) {
-        return c.json({ error: 'filename 与 dataBase64 不能为空' }, 400);
+      const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+      let filename = '';
+      let mimeType: string | undefined;
+      let data: Buffer;
+
+      if (contentType.includes('multipart/form-data')) {
+        const form = await c.req.formData();
+        const filePart = form.get('file');
+        if (!filePart || typeof filePart === 'string') {
+          return c.json({ error: 'multipart 表单缺少 file 文件字段' }, 400);
+        }
+        const explicitName = form.get('filename');
+        const explicitMime = form.get('mimeType');
+        filename =
+          (typeof explicitName === 'string' && explicitName.trim()) ||
+          filePart.name ||
+          'attachment';
+        mimeType =
+          (typeof explicitMime === 'string' && explicitMime.trim()) ||
+          filePart.type ||
+          'application/octet-stream';
+        data = Buffer.from(await filePart.arrayBuffer());
+      } else {
+        const body = (await c.req.json()) as {
+          filename: string;
+          mimeType?: string;
+          dataBase64: string;
+        };
+        if (!body.filename || !body.dataBase64) {
+          return c.json({ error: 'filename 与 dataBase64 不能为空' }, 400);
+        }
+        filename = body.filename;
+        mimeType = body.mimeType;
+        data = Buffer.from(body.dataBase64, 'base64');
       }
-      const data = Buffer.from(body.dataBase64, 'base64');
+
       const meta = await kernel.storage.putObject({
-        filename: body.filename,
-        mimeType: body.mimeType,
+        filename,
+        mimeType,
         data,
         principal,
       });
@@ -1440,7 +1587,7 @@ export async function createNebulaLoomServer(
     const meta = await kernel.storage.getObjectMeta(id);
 
     // Authorize via valid non-expired HMAC signature OR authenticated member session of the same workspace
-    // (critical so historical chat videos/images with expired ?sig= keep playing/downloading for logged-in members).
+    // OR an active OpenClaw Bot Token belonging to the same workspace (strict workspace isolation).
     let authorized = Boolean(sig && kernel.storage.verifyDownloadToken(id, sig));
     if (!authorized && meta) {
       const token = extractToken(c) ?? c.req.query('token')?.trim() ?? null;
@@ -1455,6 +1602,23 @@ export async function createNebulaLoomServer(
         const targetPrincipal = await kernel.resolvePrincipal(token, meta.workspaceId);
         if (targetPrincipal && targetPrincipal.workspaceId === meta.workspaceId) {
           authorized = true;
+        }
+      }
+      if (!authorized) {
+        const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+        const botToken =
+          extractOpenClawToken(c) ??
+          c.req.query('botToken')?.trim() ??
+          (token && token.startsWith('ocl_') ? token : null);
+        if (cap && botToken) {
+          const verifiedBot = cap.verifyBotToken
+            ? await cap.verifyBotToken(botToken, { recordFailure: false })
+            : await cap.authenticateBotToken(botToken).then((b) =>
+                b ? ({ ok: true as const, bot: b }) : ({ ok: false as const })
+              );
+          if (verifiedBot.ok && verifiedBot.bot.workspaceId === meta.workspaceId) {
+            authorized = true;
+          }
         }
       }
     }
@@ -3481,6 +3645,7 @@ export async function createNebulaLoomServer(
                   text?: string;
                   replyToId?: string;
                   card?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['card'];
+                  attachments?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['attachments'];
                 };
                 if (msg.type === 'ping' && ws.readyState === 1) {
                   ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
@@ -3496,6 +3661,7 @@ export async function createNebulaLoomServer(
                       channelId: msg.channelId,
                       text: msg.text,
                       card: msg.card,
+                      attachments: msg.attachments,
                       replyToId: msg.replyToId,
                     });
                     if (ws.readyState === 1) {

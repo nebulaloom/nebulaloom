@@ -6,6 +6,7 @@ import type {
   ChatBotInboundMessage,
   ChatBotVisibility,
   InteractiveCard,
+  MessagingAttachment,
   MessagingCapabilityV1,
 } from '@nebulaloom/protocol';
 import { InteractiveCardSchema } from '@nebulaloom/protocol';
@@ -106,6 +107,7 @@ export interface OpenClawChannelCapabilityV1 {
       channelId: string;
       text?: string;
       card?: InteractiveCard;
+      attachments?: MessagingAttachment[];
       replyToId?: string;
     }
   ): Promise<{
@@ -156,6 +158,56 @@ function slugifyHandle(raw: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
   return cleaned || `openclaw-${randomUUID().slice(0, 4)}`;
+}
+
+function inferOpenClawAttachmentKind(
+  mimeType: string,
+  filename: string
+): MessagingAttachment['kind'] {
+  const mime = mimeType.toLowerCase();
+  const ext = filename.toLowerCase().split('.').pop() ?? '';
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'heic'].includes(ext)) {
+    return 'image';
+  }
+  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v'].includes(ext)) {
+    return 'video';
+  }
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'].includes(ext)) {
+    return 'audio';
+  }
+  if (mime === 'application/pdf' || ext === 'pdf') {
+    return 'pdf';
+  }
+  return 'file';
+}
+
+function normalizeOutboundAttachments(raw: unknown): MessagingAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+    .slice(0, 9)
+    .map((a) => {
+      const filename = String(a.filename ?? 'attachment').slice(0, 140);
+      const mimeType = String(a.mimeType ?? 'application/octet-stream').slice(0, 100);
+      const url = String(a.url ?? '').trim();
+      const kind =
+        a.kind === 'image' ||
+        a.kind === 'video' ||
+        a.kind === 'audio' ||
+        a.kind === 'pdf' ||
+        a.kind === 'file'
+          ? a.kind
+          : inferOpenClawAttachmentKind(mimeType, filename);
+      return {
+        id: String(a.id ?? `att_${randomUUID().slice(0, 8)}`),
+        filename,
+        mimeType,
+        sizeBytes: Math.max(0, Number(a.sizeBytes ?? 0) || 0),
+        url,
+        kind,
+      };
+    })
+    .filter((a) => Boolean(a.url));
 }
 
 function escapeRegExp(s: string): string {
@@ -731,6 +783,7 @@ export const openclawPlugin = definePlugin({
         channelId: string;
         text?: string;
         card?: InteractiveCard;
+        attachments?: MessagingAttachment[];
         replyToId?: string;
       }
     ) => {
@@ -741,6 +794,7 @@ export const openclawPlugin = definePlugin({
       const channelId = String(input.channelId ?? '').trim();
       if (!channelId) throw new Error('channelId 不能为空');
 
+      const attachments = normalizeOutboundAttachments(input.attachments);
       let sent: { messageId: string; seq: number; createdAt: string };
       let summary = '';
       if (input.card) {
@@ -754,15 +808,21 @@ export const openclawPlugin = definePlugin({
         summary = '已向频道投递交互卡片';
       } else {
         const text = String(input.text ?? '').trim();
-        if (!text) throw new Error('消息文本 text 或 card 不能同时为空');
+        if (!text && attachments.length === 0) {
+          throw new Error('消息文本 text、attachments 或 card 不能同时为空');
+        }
         sent = await messaging.sendTextMessage({
           channelId,
           senderId: bot.id,
           senderName: bot.name,
           text,
+          attachments: attachments.length > 0 ? attachments : undefined,
           replyToId: input.replyToId,
         });
-        summary = `已向频道回复消息（${text.length} 字符）`;
+        summary =
+          attachments.length > 0
+            ? `已向频道回复消息（${text.length} 字符，含 ${attachments.length} 个附件）`
+            : `已向频道回复消息（${text.length} 字符）`;
       }
 
       await ctx.db.query(
@@ -858,9 +918,21 @@ export const openclawPlugin = definePlugin({
         headers.Authorization = `Bearer ${gwToken}`;
       }
 
+      const attachments = Array.isArray(event.attachments) ? event.attachments : [];
+      const attachmentTextBlock =
+        attachments.length > 0
+          ? attachments
+              .map(
+                (att, idx) =>
+                  `[附件 ${idx + 1}: ${att.filename} (${att.mimeType}, ${att.sizeBytes} bytes, url=${att.url})]`
+              )
+              .join('\n')
+          : '';
+      const effectivePrompt = [cleanText, attachmentTextBlock].filter(Boolean).join('\n');
+
       const requestBody = useHooks
         ? {
-            message: cleanText,
+            message: effectivePrompt,
             name: `NebulaLoom:${event.channelName}`,
             agentId,
             sessionKey,
@@ -877,6 +949,7 @@ export const openclawPlugin = definePlugin({
               senderId: event.senderId,
               senderName: event.senderName,
               senderUsername: event.senderUsername,
+              attachments,
             },
           }
         : {
@@ -888,8 +961,8 @@ export const openclawPlugin = definePlugin({
                 role: 'user',
                 content:
                   event.channelType === 'group'
-                    ? `[群聊「${event.channelName}」中 ${event.senderName} (@${event.senderUsername}) 说]: ${cleanText}`
-                    : cleanText,
+                    ? `[群聊「${event.channelName}」中 ${event.senderName} (@${event.senderUsername}) 说]: ${effectivePrompt}`
+                    : effectivePrompt,
               },
             ],
           };

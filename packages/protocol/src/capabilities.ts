@@ -1,13 +1,23 @@
 import type { InteractiveCard } from './cards.js';
 import type { PluginManifest, RiskLevel } from './manifest.js';
 
+export interface MessagingAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  kind: 'image' | 'video' | 'audio' | 'pdf' | 'file';
+}
+
 /** cap:messaging/v1 — Standard messaging capability implemented by IM plugins */
 export interface MessagingCapabilityV1 {
   sendTextMessage(input: {
     channelId: string;
     senderId: string;
     senderName?: string;
-    text: string;
+    text?: string;
+    attachments?: MessagingAttachment[];
     replyToId?: string;
   }): Promise<{ messageId: string; seq: number; createdAt: string }>;
 

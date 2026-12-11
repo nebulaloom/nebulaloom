@@ -1,12 +1,18 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 /**
  * OpenClaw Channel Plugin for NebulaLoom (`channels.nebulaloom`).
  *
  * Implements the standard OpenClaw ChannelPlugin adapter contract:
  *  - `config`: resolves single-account or multi-account (`accounts`) credentials
  *  - `gateway.startAccount(ctx)`: connects over WebSocket to `${serverUrl}/ws/openclaw?token=${botToken}`
- *    with automatic exponential-backoff reconnect & heartbeat ping/pong
- *  - `outbound.sendText({ to, text, replyToId, accountId, cfg })`: posts replies via
- *    `POST ${serverUrl}/api/openclaw/v1/messages` directly into the NebulaLoom DM or Group as the Bot
+ *    with preflight diagnostics, automatic exponential-backoff reconnect & inbound media downloading
+ *  - `outbound.sendText` / `outbound.sendMedia`: posts text & uploaded attachments via
+ *    `POST ${serverUrl}/api/openclaw/v1/files` + `POST ${serverUrl}/api/openclaw/v1/messages`
  */
 
 let nebulaloomPluginRuntime = null;
@@ -237,9 +243,308 @@ export function getNebulaLoomChannelStatus(accountId = 'default') {
   return activeAccountStatuses.get(accountId) ?? null;
 }
 
-export async function sendNebulaLoomMessage({ serverUrl, botToken, channelId, text, replyToId, card }) {
+const DEFAULT_MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.heic': 'image/heic',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+  '.csv': 'text/csv',
+  '.zip': 'application/zip',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+const EXT_BY_MIME = Object.fromEntries(
+  Object.entries(MIME_BY_EXT).map(([ext, mime]) => [mime, ext])
+);
+
+export function inferMediaKind(mimeType = '', filename = '') {
+  const mime = String(mimeType || '').toLowerCase();
+  const ext = extname(String(filename || '')).toLowerCase().replace(/^\./, '');
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'heic'].includes(ext)) {
+    return 'image';
+  }
+  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v'].includes(ext)) {
+    return 'video';
+  }
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'].includes(ext)) {
+    return 'audio';
+  }
+  if (mime === 'application/pdf' || ext === 'pdf') {
+    return 'pdf';
+  }
+  return 'file';
+}
+
+function inferMimeFromFilename(filename = '', fallback = 'application/octet-stream') {
+  const ext = extname(String(filename || '')).toLowerCase();
+  return MIME_BY_EXT[ext] || fallback;
+}
+
+function sanitizeMediaFilename(rawName, mimeType = '') {
+  const cleaned = basename(String(rawName || 'attachment'))
+    .replace(/[/\\?%*:|"<>]/g, '_')
+    .replace(/\s+/g, '_')
+    .slice(0, 120);
+  const base = cleaned || 'attachment';
+  if (extname(base)) return base;
+  const normalizedMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = EXT_BY_MIME[normalizedMime] || '';
+  return `${base}${ext}`;
+}
+
+export function resolveDefaultInboundMediaDir() {
+  if (process.env.OPENCLAW_MEDIA_INBOUND_DIR?.trim()) {
+    return process.env.OPENCLAW_MEDIA_INBOUND_DIR.trim();
+  }
+  const openclawHome = join(homedir(), '.openclaw');
+  if (existsSync(openclawHome)) {
+    return join(openclawHome, 'media', 'inbound');
+  }
+  return join(tmpdir(), 'nebulaloom-openclaw-media');
+}
+
+export function resolveAttachmentDownloadUrl(serverUrl, rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
   const base = normalizeBaseUrl(serverUrl);
-  const res = await fetch(`${base}/api/openclaw/v1/messages`, {
+  if (!base) return trimmed;
+  return `${base}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+}
+
+export async function downloadNebulaLoomAttachment({
+  serverUrl,
+  botToken,
+  attachment,
+  messageId = 'msg',
+  index = 0,
+  core = null,
+  downloadDir = '',
+  fetchFn = globalThis.fetch,
+  timeoutMs = 30_000,
+  maxBytes = DEFAULT_MAX_MEDIA_BYTES,
+}) {
+  const rawUrl = String(attachment?.signedUrl || attachment?.signedPath || attachment?.url || '').trim();
+  const absoluteUrl = resolveAttachmentDownloadUrl(serverUrl, rawUrl);
+  const origName = String(attachment?.filename || 'attachment').trim() || 'attachment';
+  const declaredMime = String(attachment?.mimeType || '').trim();
+  const kind = attachment?.kind || inferMediaKind(declaredMime, origName);
+
+  if (!absoluteUrl) {
+    return {
+      id: attachment?.id || `att_${index}`,
+      filename: origName,
+      mimeType: declaredMime || inferMimeFromFilename(origName),
+      kind,
+      sizeBytes: Number(attachment?.sizeBytes || 0) || 0,
+      url: '',
+      localPath: null,
+      path: null,
+      error: 'Missing attachment URL',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Attachment download timed out after ${timeoutMs}ms`)),
+    timeoutMs
+  );
+  try {
+    const headers = { Accept: '*/*' };
+    if (botToken) {
+      headers.Authorization = `Bearer ${botToken}`;
+    }
+    const res = await fetchFn(absoluteUrl, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} downloading ${origName}`);
+    }
+    const headerMime = String(res.headers?.get?.('content-type') || '').split(';')[0].trim();
+    const mimeType = declaredMime || headerMime || inferMimeFromFilename(origName);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) {
+      throw new Error(`Downloaded attachment ${origName} is empty`);
+    }
+    if (buf.length > maxBytes) {
+      throw new Error(`Attachment ${origName} exceeds ${maxBytes} byte limit (${buf.length} bytes)`);
+    }
+
+    const safeName = sanitizeMediaFilename(origName, mimeType);
+    let localPath = null;
+
+    // Prefer OpenClaw's native inbound media store if available (saves straight to ~/.openclaw/media/inbound)
+    if (typeof core?.channel?.media?.saveMediaBuffer === 'function') {
+      try {
+        const saved = await core.channel.media.saveMediaBuffer(
+          buf,
+          mimeType,
+          'inbound',
+          maxBytes,
+          safeName
+        );
+        if (saved?.path) {
+          localPath = String(saved.path);
+        }
+      } catch {
+        // Fall through to direct disk write
+      }
+    }
+
+    if (!localPath) {
+      const targetDir = downloadDir || resolveDefaultInboundMediaDir();
+      await mkdir(targetDir, { recursive: true });
+      const safeMsg = String(messageId || 'msg').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+      localPath = join(targetDir, `${Date.now()}-${safeMsg}-${index}-${safeName}`);
+      await writeFile(localPath, buf);
+    }
+
+    return {
+      id: attachment?.id || `att_${index}`,
+      filename: safeName,
+      mimeType,
+      kind: inferMediaKind(mimeType, safeName),
+      sizeBytes: buf.length,
+      url: absoluteUrl,
+      localPath,
+      path: localPath,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function uploadNebulaLoomFile({
+  serverUrl,
+  botToken,
+  filePath,
+  mediaUrl,
+  buffer,
+  filename,
+  mimeType,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 30_000,
+}) {
+  const base = normalizeBaseUrl(serverUrl);
+  if (!base || !botToken) {
+    throw new Error('Missing serverUrl or botToken for NebulaLoom file upload');
+  }
+
+  let dataBuf = null;
+  let resolvedName = String(filename || '').trim();
+  let resolvedMime = String(mimeType || '').trim();
+
+  if (buffer) {
+    dataBuf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  } else {
+    const rawSource = String(filePath || mediaUrl || '').trim();
+    if (!rawSource) {
+      throw new Error('uploadNebulaLoomFile requires buffer, filePath, or mediaUrl');
+    }
+
+    if (/^data:([^;]+);base64,(.+)$/s.test(rawSource)) {
+      const m = rawSource.match(/^data:([^;]+);base64,(.+)$/s);
+      if (!resolvedMime && m?.[1]) resolvedMime = m[1];
+      dataBuf = Buffer.from(m?.[2] || '', 'base64');
+      if (!resolvedName) resolvedName = sanitizeMediaFilename('attachment', resolvedMime);
+    } else if (/^https?:\/\//i.test(rawSource)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('Remote media fetch timeout')), timeoutMs);
+      try {
+        const remoteRes = await fetchFn(rawSource, { method: 'GET', signal: controller.signal });
+        if (!remoteRes.ok) {
+          throw new Error(`Failed to fetch remote media (${remoteRes.status}): ${rawSource}`);
+        }
+        if (!resolvedMime) {
+          resolvedMime = String(remoteRes.headers?.get?.('content-type') || '').split(';')[0].trim();
+        }
+        if (!resolvedName) {
+          try {
+            const u = new URL(rawSource);
+            resolvedName = basename(decodeURIComponent(u.pathname)) || 'attachment';
+          } catch {
+            resolvedName = 'attachment';
+          }
+        }
+        dataBuf = Buffer.from(await remoteRes.arrayBuffer());
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      const diskPath = rawSource.startsWith('file://') ? fileURLToPath(rawSource) : rawSource;
+      dataBuf = await readFile(diskPath);
+      if (!resolvedName) resolvedName = basename(diskPath) || 'attachment';
+    }
+  }
+
+  if (!resolvedMime) {
+    resolvedMime = inferMimeFromFilename(resolvedName);
+  }
+  resolvedName = sanitizeMediaFilename(resolvedName || 'attachment', resolvedMime);
+
+  const form = new FormData();
+  form.append('file', new Blob([dataBuf], { type: resolvedMime }), resolvedName);
+  form.append('filename', resolvedName);
+  form.append('mimeType', resolvedMime);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('NebulaLoom file upload timeout')), timeoutMs);
+  try {
+    const res = await fetchFn(`${base}/api/openclaw/v1/files`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${botToken}`,
+      },
+      body: form,
+      signal: controller.signal,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.file) {
+      const codeSuffix = json?.code ? ` ${json.code}` : '';
+      throw new Error(json?.error || `NebulaLoom file upload failed (HTTP ${res.status}${codeSuffix})`);
+    }
+    return json.file;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function sendNebulaLoomMessage({
+  serverUrl,
+  botToken,
+  channelId,
+  text,
+  attachments,
+  replyToId,
+  card,
+  fetchFn = globalThis.fetch,
+}) {
+  const base = normalizeBaseUrl(serverUrl);
+  const res = await fetchFn(`${base}/api/openclaw/v1/messages`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -248,6 +553,7 @@ export async function sendNebulaLoomMessage({ serverUrl, botToken, channelId, te
     body: JSON.stringify({
       channelId,
       text,
+      attachments: Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
       replyToId,
       card,
     }),
@@ -273,7 +579,7 @@ export const nebulaloomChannelPlugin = {
     chatTypes: ['direct', 'group'],
     threads: true,
     reactions: false,
-    media: false,
+    media: true,
   },
   config: {
     listAccountIds: (cfg) => {
@@ -442,16 +748,88 @@ export const nebulaloomChannelPlugin = {
             typeof payload === 'string'
               ? payload.trim()
               : String(payload?.text ?? payload?.body ?? '').trim();
-          if (!replyText || replyText === 'NO_REPLY' || replyText === 'HEARTBEAT_OK') return;
+
+          const rawMediaItems = [];
+          if (payload && typeof payload === 'object') {
+            if (typeof payload.mediaUrl === 'string' && payload.mediaUrl.trim()) {
+              rawMediaItems.push({ mediaUrl: payload.mediaUrl.trim() });
+            }
+            if (typeof payload.mediaPath === 'string' && payload.mediaPath.trim()) {
+              rawMediaItems.push({ filePath: payload.mediaPath.trim() });
+            }
+            if (typeof payload.filePath === 'string' && payload.filePath.trim()) {
+              rawMediaItems.push({ filePath: payload.filePath.trim() });
+            }
+            if (Array.isArray(payload.mediaUrls)) {
+              for (const u of payload.mediaUrls) {
+                if (typeof u === 'string' && u.trim()) rawMediaItems.push({ mediaUrl: u.trim() });
+              }
+            }
+            const extraLists = [payload.attachments, payload.files, payload.media];
+            for (const list of extraLists) {
+              if (!Array.isArray(list)) continue;
+              for (const item of list) {
+                if (typeof item === 'string' && item.trim()) {
+                  rawMediaItems.push({ mediaUrl: item.trim() });
+                } else if (item && typeof item === 'object') {
+                  rawMediaItems.push(item);
+                }
+              }
+            }
+          }
+
+          const uploadedAttachments = [];
+          const seenSources = new Set();
+          for (const item of rawMediaItems) {
+            const existingUrl = String(item.url || '').trim();
+            if (existingUrl.startsWith('/api/storage/files/')) {
+              if (seenSources.has(existingUrl)) continue;
+              seenSources.add(existingUrl);
+              uploadedAttachments.push(item);
+              continue;
+            }
+            const sourceKey = String(item.filePath || item.path || item.mediaUrl || item.url || '');
+            if (sourceKey && seenSources.has(sourceKey)) continue;
+            if (sourceKey) seenSources.add(sourceKey);
+            try {
+              const uploaded = await uploadNebulaLoomFile({
+                serverUrl: account.serverUrl,
+                botToken: account.botToken,
+                filePath: item.filePath || item.path,
+                mediaUrl: item.mediaUrl || item.url,
+                buffer: item.buffer,
+                filename: item.filename || item.name,
+                mimeType: item.mimeType || item.contentType,
+                fetchFn,
+              });
+              uploadedAttachments.push(uploaded);
+            } catch (uploadErr) {
+              logWarn(
+                `Failed to upload outbound media (${sourceKey || item.filename || 'buffer'}): ${
+                  uploadErr instanceof Error ? uploadErr.message : String(uploadErr)
+                }`
+              );
+            }
+          }
+
+          const isSentinel = replyText === 'NO_REPLY' || replyText === 'HEARTBEAT_OK';
+          if ((isSentinel || !replyText) && uploadedAttachments.length === 0) return;
+
           await sendNebulaLoomMessage({
             serverUrl: account.serverUrl,
             botToken: account.botToken,
             channelId: frame.channelId,
-            text: replyText,
+            text: isSentinel ? '' : replyText,
+            attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
             replyToId: isGroup ? frame.messageId : undefined,
+            fetchFn,
           });
           deliveredCount += 1;
-          logInfo(`Delivered reply to ${frame.channelId} (${replyText.length} chars)`);
+          logInfo(
+            `Delivered reply to ${frame.channelId} (${replyText.length} chars${
+              uploadedAttachments.length > 0 ? `, ${uploadedAttachments.length} attachment(s)` : ''
+            })`
+          );
         };
 
         // OpenClaw 2026+ injects PluginRuntime into register(api.runtime), not startAccount(ctx.runtime)
@@ -459,6 +837,66 @@ export const nebulaloomChannelPlugin = {
         const replyRuntime = core?.channel?.reply;
         const routingRuntime = core?.channel?.routing;
         const sessionRuntime = core?.channel?.session;
+
+        // Download any inbound attachments into OpenClaw's inbound media dir so Agent vision & file tools can read them
+        const incomingAttachments = Array.isArray(frame.attachments) ? frame.attachments : [];
+        const downloadedAttachments = [];
+        for (let i = 0; i < incomingAttachments.length; i += 1) {
+          const att = incomingAttachments[i];
+          if (!att || typeof att !== 'object') continue;
+          try {
+            const saved = await downloadNebulaLoomAttachment({
+              serverUrl: account.serverUrl,
+              botToken: account.botToken,
+              attachment: att,
+              messageId: frame.messageId,
+              index: i,
+              core,
+              downloadDir: ctx.mediaInboundDir || '',
+              fetchFn,
+            });
+            downloadedAttachments.push(saved);
+            logInfo(
+              `Downloaded inbound attachment "${saved.filename}" (${saved.mimeType}, ${saved.sizeBytes} bytes) -> ${saved.localPath}`
+            );
+          } catch (dlErr) {
+            const fallbackUrl = resolveAttachmentDownloadUrl(account.serverUrl, att.url);
+            logWarn(
+              `Failed to download inbound attachment "${att.filename || 'attachment'}": ${
+                dlErr instanceof Error ? dlErr.message : String(dlErr)
+              }`
+            );
+            downloadedAttachments.push({
+              id: att.id || `att_${i}`,
+              filename: att.filename || 'attachment',
+              mimeType: att.mimeType || inferMimeFromFilename(att.filename),
+              kind: att.kind || inferMediaKind(att.mimeType, att.filename),
+              sizeBytes: Number(att.sizeBytes || 0) || 0,
+              url: fallbackUrl,
+              localPath: null,
+              path: null,
+            });
+          }
+        }
+
+        const mediaPaths = downloadedAttachments.map((a) => a.localPath).filter(Boolean);
+        const mediaUrls = downloadedAttachments.map((a) => a.url).filter(Boolean);
+        const mediaTypes = downloadedAttachments.map((a) => a.mimeType).filter(Boolean);
+        const attachmentNotes =
+          downloadedAttachments.length > 0
+            ? downloadedAttachments
+                .map((a, idx) => {
+                  const loc = a.localPath ? `localPath=${a.localPath}` : `url=${a.url}`;
+                  return `[附件 ${idx + 1}: ${a.filename} (${a.mimeType}, ${a.sizeBytes} bytes, ${loc})]`;
+                })
+                .join('\n')
+            : '';
+        const mediaFallbackLabel =
+          downloadedAttachments.length > 0
+            ? `[用户发送了 ${downloadedAttachments.length} 个${
+                downloadedAttachments.every((a) => a.kind === 'image') ? '图片' : '附件'
+              }: ${downloadedAttachments.map((a) => a.filename).join(', ')}]`
+            : '';
 
         if (typeof replyRuntime?.dispatchReplyWithBufferedBlockDispatcher === 'function') {
           let route = null;
@@ -507,11 +945,17 @@ export const nebulaloomChannelPlugin = {
           const timestampMs = Date.parse(frame.timestamp) || Date.now();
           const rawText = String(frame.rawText ?? frame.text ?? '');
           const cleanText = String(frame.text ?? rawText).trim();
+          const effectiveCleanText = cleanText || mediaFallbackLabel;
+          const bodyForAgent = attachmentNotes
+            ? cleanText
+              ? `${cleanText}\n\n${attachmentNotes}`
+              : `${mediaFallbackLabel}\n${attachmentNotes}`
+            : effectiveCleanText;
           const envelopeFrom = isGroup
             ? `${frame.channelName || frame.channelId}:${frame.senderName || frame.senderId}`
             : frame.senderName || frame.senderId;
 
-          let formattedBody = cleanText;
+          let formattedBody = bodyForAgent;
           if (typeof replyRuntime.formatAgentEnvelope === 'function') {
             try {
               const envelope =
@@ -523,18 +967,18 @@ export const nebulaloomChannelPlugin = {
                 from: envelopeFrom,
                 timestamp: new Date(timestampMs),
                 envelope,
-                body: cleanText,
+                body: bodyForAgent,
               });
             } catch {
-              formattedBody = cleanText;
+              formattedBody = bodyForAgent;
             }
           }
 
           const rawContext = {
             Body: formattedBody,
-            BodyForAgent: cleanText,
-            RawBody: rawText,
-            CommandBody: cleanText,
+            BodyForAgent: bodyForAgent,
+            RawBody: rawText || mediaFallbackLabel,
+            CommandBody: effectiveCleanText,
             From: `nebulaloom:${frame.senderId}`,
             To: `nebulaloom:${frame.channelId}`,
             SessionKey: sessionKey,
@@ -551,6 +995,15 @@ export const nebulaloomChannelPlugin = {
             MessageSid: frame.messageId,
             Timestamp: timestampMs,
             CommandAuthorized: true,
+            ...(mediaPaths.length > 0 ? { MediaPath: mediaPaths[0], MediaPaths: mediaPaths } : {}),
+            ...(mediaTypes.length > 0 ? { MediaType: mediaTypes[0], MediaTypes: mediaTypes } : {}),
+            ...(mediaUrls.length > 0 ? { MediaUrl: mediaUrls[0], MediaUrls: mediaUrls } : {}),
+            ...(downloadedAttachments.length > 0
+              ? {
+                  Attachments: downloadedAttachments,
+                  media: downloadedAttachments,
+                }
+              : {}),
           };
 
           const ctxPayload =
@@ -636,7 +1089,11 @@ export const nebulaloomChannelPlugin = {
             messageId: frame.messageId,
             senderId: frame.senderId,
             senderName: frame.senderName,
-            text: frame.text,
+            text: String(frame.text || '').trim() || mediaFallbackLabel,
+            attachments: downloadedAttachments,
+            mediaPaths,
+            mediaUrls,
+            mediaTypes,
           });
           if (out) await replyDeliver(out);
           return;
@@ -908,9 +1365,71 @@ export const nebulaloomChannelPlugin = {
           botToken: account.botToken,
           channelId: target,
           text: params.text,
+          attachments: params.attachments,
           replyToId: params.replyToId,
         });
         return { ok: true, messageId: res.messageId };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    async sendMedia(params) {
+      const account = params.account ?? resolveNebulaLoomAccount(params.cfg, params.accountId);
+      if (!account.serverUrl || !account.botToken) {
+        return { ok: false, error: 'NebulaLoom channel account is not configured' };
+      }
+      const target = String(params.to ?? '').replace(/^nebulaloom:/i, '').trim();
+      try {
+        const sources = [];
+        if (params.buffer || params.filePath || params.mediaPath || params.mediaUrl) {
+          sources.push({
+            buffer: params.buffer,
+            filePath: params.filePath || params.mediaPath,
+            mediaUrl: params.mediaUrl,
+            filename: params.filename,
+            mimeType: params.mimeType,
+          });
+        }
+        if (Array.isArray(params.mediaUrls)) {
+          for (const u of params.mediaUrls) {
+            if (typeof u === 'string' && u.trim()) sources.push({ mediaUrl: u.trim() });
+          }
+        }
+        if (Array.isArray(params.attachments)) {
+          for (const item of params.attachments) {
+            if (item && typeof item === 'object') sources.push(item);
+          }
+        }
+        if (sources.length === 0) {
+          return { ok: false, error: 'sendMedia requires mediaUrl, mediaPath, filePath, or buffer' };
+        }
+        const uploaded = [];
+        for (const src of sources) {
+          if (typeof src.url === 'string' && src.url.startsWith('/api/storage/files/')) {
+            uploaded.push(src);
+          } else {
+            uploaded.push(
+              await uploadNebulaLoomFile({
+                serverUrl: account.serverUrl,
+                botToken: account.botToken,
+                filePath: src.filePath || src.path,
+                mediaUrl: src.mediaUrl || src.url,
+                buffer: src.buffer,
+                filename: src.filename || src.name,
+                mimeType: src.mimeType || src.contentType,
+              })
+            );
+          }
+        }
+        const res = await sendNebulaLoomMessage({
+          serverUrl: account.serverUrl,
+          botToken: account.botToken,
+          channelId: target,
+          text: String(params.text ?? params.caption ?? '').trim(),
+          attachments: uploaded,
+          replyToId: params.replyToId,
+        });
+        return { ok: true, messageId: res.messageId, attachments: uploaded };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

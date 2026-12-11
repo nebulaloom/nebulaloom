@@ -171,7 +171,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
   return (
     <div
       id={`im-msg-${msg.id}`}
-      className={`im-msg-item space-y-2 rounded-xl transition-colors duration-200 ${
+      className={`im-msg-item min-w-0 max-w-full space-y-2 rounded-xl transition-colors duration-200 ${
         isHighlighted ? 'bg-indigo-500/15 ring-1 ring-indigo-500/40 p-1.5 -m-1.5' : ''
       }`}
     >
@@ -196,7 +196,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
           </div>
         </div>
       ) : (
-        <div className={`group flex items-start gap-2.5 ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
+        <div className={`group flex items-start gap-2 sm:gap-2.5 min-w-0 max-w-full ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
           <button
             type="button"
             onClick={(e) => {
@@ -216,9 +216,9 @@ export const ImMessageRow = React.memo(function ImMessageRow({
             {initials(msg.senderName)}
           </button>
 
-          <div className={`flex flex-col max-w-[78%] min-w-0 ${isSelf ? 'items-end' : 'items-start'}`}>
+          <div className={`flex flex-col flex-1 max-w-[calc(100%-3rem)] sm:max-w-[78%] min-w-0 ${isSelf ? 'items-end' : 'items-start'}`}>
             {/* Sender Name (click to @ in group chat, click to inspect profile in DM) + Time + Hover Quick Toolbar */}
-            <div className={`flex items-center gap-2 mb-1 ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
+            <div className={`flex items-center flex-wrap gap-x-2 gap-y-0.5 mb-1 max-w-full min-w-0 ${isSelf ? 'flex-row-reverse' : 'flex-row'}`}>
               <button
                 type="button"
                 onClick={(e) => {
@@ -239,7 +239,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                     ? l(`点击 @${msg.senderName}`, `Click to @${msg.senderName}`)
                     : l(`查看 ${msg.senderName} 的资料`, `View ${msg.senderName}'s profile`)
                 }
-                className={`text-[11px] font-medium transition cursor-pointer ${
+                className={`text-[11px] font-medium whitespace-nowrap truncate max-w-[160px] sm:max-w-[240px] transition cursor-pointer ${
                   !isDirectChannel && !isSelf
                     ? 'text-slate-400 hover:text-indigo-400 hover:underline decoration-indigo-400/60 underline-offset-2'
                     : 'text-slate-400 hover:text-slate-200'
@@ -248,11 +248,11 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                 {localizeSystemText(msg.senderName, _locale === 'en')}
               </button>
               {msg.senderIsBot && (
-                <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium">
+                <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium shrink-0">
                   {msg.senderBotProvider === 'openclaw' ? 'OpenClaw' : 'BOT'}
                 </span>
               )}
-              <span className="text-[10px] text-slate-500">
+              <span className="text-[10px] text-slate-500 shrink-0">
                 {new Date(msg.createdAt).toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',
@@ -260,7 +260,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                 })}
               </span>
 
-              <div className="opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-slate-900 border border-slate-700/80 shadow-md">
+              <div className="hidden sm:inline-flex opacity-0 group-hover:opacity-100 transition items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-slate-900 border border-slate-700/80 shadow-md shrink-0">
                 {QUICK_REACTIONS.map((em) => (
                   <button
                     key={em}
@@ -306,7 +306,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
             {/* Content: Card OR Text/Media Bubble */}
             {msg.type === 'card' && msg.card ? (
               <div
-                className="w-full max-w-md"
+                className="w-full max-w-full sm:max-w-md min-w-0"
                 onContextMenu={(e) =>
                   actionsRef.current.onOpenContextMenu(
                     e,
@@ -325,14 +325,14 @@ export const ImMessageRow = React.memo(function ImMessageRow({
               </div>
             ) : (
               <div
-                className={`space-y-1.5 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
+                className={`w-full max-w-full min-w-0 space-y-1.5 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}
                 onContextMenu={(e) =>
                   actionsRef.current.onOpenContextMenu(e, msg, cleanText, canRecall, isSelf)
                 }
               >
                 {(cleanText || msg.replyTo) && (
                   <div
-                    className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
+                    className={`max-w-full min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
                       isSelf
                         ? 'bg-indigo-600 text-white rounded-tr-sm'
                         : 'bg-slate-900 border border-slate-800 text-slate-100 rounded-tl-sm'
@@ -356,7 +356,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                           '点击定位到原消息 · 右键打开快捷菜单',
                           'Click to jump to original · Right-click for actions'
                         )}
-                        className={`block w-full text-left mb-1.5 pl-2.5 py-0.5 rounded-r border-l-2 text-[11px] truncate max-w-sm transition cursor-pointer ${
+                        className={`block w-full text-left mb-1.5 pl-2.5 py-0.5 rounded-r border-l-2 text-[11px] truncate max-w-full sm:max-w-sm transition cursor-pointer ${
                           isSelf
                             ? 'border-white/50 text-white/80 hover:bg-white/10'
                             : 'border-indigo-400/70 text-slate-400 hover:bg-slate-800/70'
@@ -371,7 +371,7 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                       </button>
                     )}
                     {cleanText && (
-                      <div className="select-text">
+                      <div className="select-text max-w-full min-w-0 [overflow-wrap:anywhere]">
                         <RichChatText text={cleanText} isSelf={isSelf} />
                       </div>
                     )}

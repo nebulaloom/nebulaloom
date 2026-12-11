@@ -474,13 +474,54 @@ export const imPlugin = definePlugin({
 
     // Implement standard cap:messaging/v1 for cross-plugin interoperability
     const messagingCapability: MessagingCapabilityV1 = {
-      sendTextMessage: async ({ channelId, senderId, senderName: explicitName, text, replyToId }) => {
+      sendTextMessage: async ({
+        channelId,
+        senderId,
+        senderName: explicitName,
+        text,
+        attachments: rawAttachments,
+        replyToId,
+      }) => {
         const msgId = `msg_${randomUUID().slice(0, 10)}`;
         const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
+        const safeText = String(text ?? '').trim();
+        const attachments: ChatAttachment[] = Array.isArray(rawAttachments)
+          ? rawAttachments
+              .filter((a) => Boolean(a && typeof a === 'object' && a.url))
+              .slice(0, 9)
+              .map((a) => {
+                const filename = String(a.filename ?? 'attachment').slice(0, 140);
+                const mimeType = String(a.mimeType ?? 'application/octet-stream').slice(0, 100);
+                const kind =
+                  a.kind === 'image' ||
+                  a.kind === 'video' ||
+                  a.kind === 'audio' ||
+                  a.kind === 'pdf' ||
+                  a.kind === 'file'
+                    ? a.kind
+                    : inferAttachmentKind(mimeType, filename);
+                return {
+                  id: String(a.id ?? `att_${randomUUID().slice(0, 8)}`),
+                  filename,
+                  mimeType,
+                  sizeBytes: Math.max(0, Number(a.sizeBytes ?? 0) || 0),
+                  url: String(a.url).trim(),
+                  kind,
+                };
+              })
+          : [];
         const rows = await ctx.db.query<MessageRow>(
-          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, reply_to_id)
-           VALUES ($1, $2, $3, $4, 'text', $5, $6) RETURNING *`,
-          [msgId, channelId, senderId, senderName, text, replyToId ?? null]
+          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, attachments_json, reply_to_id)
+           VALUES ($1, $2, $3, $4, 'text', $5, $6, $7) RETURNING *`,
+          [
+            msgId,
+            channelId,
+            senderId,
+            senderName,
+            safeText,
+            attachments.length > 0 ? JSON.stringify(attachments) : null,
+            replyToId ?? null,
+          ]
         );
         let replyLookup: Map<string, MessageRow> | undefined;
         if (replyToId) {

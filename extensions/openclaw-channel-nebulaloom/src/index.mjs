@@ -12,11 +12,17 @@ export {
   buildStreamUrl,
   classifyOpenClawAuthFailure,
   computeReconnectDelayMs,
+  downloadNebulaLoomAttachment,
   getNebulaLoomChannelStatus,
   getNebulaLoomRuntime,
+  inferMediaKind,
   nebulaloomChannelPlugin,
   preflightOpenClawChannel,
+  resolveAttachmentDownloadUrl,
+  resolveDefaultInboundMediaDir,
+  sendNebulaLoomMessage,
   setNebulaLoomRuntime,
+  uploadNebulaLoomFile,
 } from './channel.mjs';
 
 export default {

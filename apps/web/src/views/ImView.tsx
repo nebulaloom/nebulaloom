@@ -2850,7 +2850,7 @@ export function ImView({
             if (nearBottom) setNewMsgBelow(0);
             setReadDetailPopover((cur) => (cur ? null : cur));
           }}
-          className="native-scroll flex-1 overflow-y-auto px-5 py-4 space-y-3"
+          className="native-scroll flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 space-y-3"
         >
           {hasMoreHistory && messages.length > 0 && (
             <div className="flex justify-center pb-1">
@@ -2925,7 +2925,7 @@ export function ImView({
                 <div className="keep-white w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center text-xs font-bold text-white shrink-0 shadow-sm">
                   <Bot className="w-4 h-4 text-white" />
                 </div>
-                <div className="flex flex-col items-start max-w-[78%] min-w-0">
+                <div className="flex flex-col items-start max-w-[calc(100%-3rem)] sm:max-w-[78%] min-w-0">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="text-[11px] font-medium text-slate-400">{b.botName}</span>
                     <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium">
