@@ -3,6 +3,7 @@ export interface ServerProfile {
   name: string;
   url: string;
   token?: string;
+  clientUpdateBaseUrl?: string | null;
   lastConnectedAt?: string;
 }
 
@@ -205,6 +206,7 @@ export function saveServerProfile(input: {
   name?: string;
   url: string;
   token?: string;
+  clientUpdateBaseUrl?: string | null;
 }): ServerProfile {
   const normalizedUrl = normalizeServerUrl(input.url);
   if (!normalizedUrl) {
@@ -226,16 +228,22 @@ export function saveServerProfile(input: {
     existing.url = normalizedUrl;
     if (input.name?.trim()) existing.name = input.name.trim();
     if (input.token !== undefined) existing.token = input.token || undefined;
+    if (input.clientUpdateBaseUrl !== undefined) {
+      const cleanedMirror = (input.clientUpdateBaseUrl ?? '').trim().replace(/\/+$/, '');
+      existing.clientUpdateBaseUrl = /^https?:\/\//i.test(cleanedMirror) ? cleanedMirror : null;
+    }
     existing.lastConnectedAt = new Date().toISOString();
     persistProfiles(profiles);
     return existing;
   }
 
+  const cleanedMirror = (input.clientUpdateBaseUrl ?? '').trim().replace(/\/+$/, '');
   const created: ServerProfile = {
     id: `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name: input.name?.trim() || defaultName,
     url: normalizedUrl,
     token: input.token || undefined,
+    clientUpdateBaseUrl: /^https?:\/\//i.test(cleanedMirror) ? cleanedMirror : null,
     lastConnectedAt: new Date().toISOString(),
   };
   persistProfiles([created, ...profiles]);

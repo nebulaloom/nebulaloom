@@ -8,6 +8,7 @@ import {
   RotateCw,
   ShieldCheck,
   Sparkles,
+  WifiOff,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
@@ -41,6 +42,7 @@ export function ClientUpdateStrip() {
 
   const showActionCard =
     updater.status === 'available' ||
+    updater.status === 'unreachable' ||
     updater.status === 'downloading' ||
     updater.status === 'installing' ||
     updater.status === 'permission-required' ||
@@ -55,15 +57,19 @@ export function ClientUpdateStrip() {
           className={`rounded-xl border p-3 space-y-2 ${
             updater.status === 'error'
               ? 'border-rose-500/40 bg-rose-950/40'
-              : updater.status === 'ready-to-relaunch' || updater.status === 'installer-launched'
-                ? 'border-emerald-500/40 bg-emerald-950/35'
-                : 'border-indigo-500/45 bg-indigo-950/40'
+              : updater.status === 'unreachable'
+                ? 'border-amber-500/40 bg-amber-950/35'
+                : updater.status === 'ready-to-relaunch' || updater.status === 'installer-launched'
+                  ? 'border-emerald-500/40 bg-emerald-950/35'
+                  : 'border-indigo-500/45 bg-indigo-950/40'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               {updater.status === 'error' ? (
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : updater.status === 'unreachable' ? (
+                <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
               ) : updater.status === 'ready-to-relaunch' ||
                 updater.status === 'installer-launched' ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -75,20 +81,22 @@ export function ClientUpdateStrip() {
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white truncate">
                   {updater.status === 'error'
-                    ? l('检查或下载更新失败', 'Update Check Failed')
-                    : updater.status === 'ready-to-relaunch'
-                      ? l(`新版本 ${updater.latestTag} 已就绪`, `${updater.latestTag} Ready`)
-                      : updater.status === 'permission-required'
-                        ? l('请允许应用内安装更新', 'Allow App Installs')
-                        : updater.status === 'installer-launched'
-                          ? l(`已调起 ${updater.latestTag} 安装器`, `Installer Opened (${updater.latestTag})`)
-                          : updater.status === 'installing'
-                            ? l('正在校验安装包...', 'Verifying Package...')
-                            : updater.status === 'downloading'
-                              ? l(`正在下载 ${updater.latestTag}...`, `Downloading ${updater.latestTag}...`)
-                              : l(`发现客户端新版本 ${updater.latestTag}`, `New Version ${updater.latestTag}`)}
+                    ? l('更新安装异常', 'Update Error')
+                    : updater.status === 'unreachable'
+                      ? l('网络不可达 · 无法连接更新源', 'Update Source Unreachable')
+                      : updater.status === 'ready-to-relaunch'
+                        ? l(`新版本 ${updater.latestTag} 已就绪`, `${updater.latestTag} Ready`)
+                        : updater.status === 'permission-required'
+                          ? l('请允许应用内安装更新', 'Allow App Installs')
+                          : updater.status === 'installer-launched'
+                            ? l(`已调起 ${updater.latestTag} 安装器`, `Installer Opened (${updater.latestTag})`)
+                            : updater.status === 'installing'
+                              ? l('正在校验安装包...', 'Verifying Package...')
+                              : updater.status === 'downloading'
+                                ? l(`正在下载 ${updater.latestTag}...`, `Downloading ${updater.latestTag}...`)
+                                : l(`发现客户端新版本 ${updater.latestTag}`, `New Version ${updater.latestTag}`)}
                 </div>
-                {updater.latestTag && updater.status !== 'error' && (
+                {updater.latestTag && updater.status !== 'error' && updater.status !== 'unreachable' && (
                   <div className="text-[10px] font-mono text-slate-400">
                     {CLIENT_VERSION_TAG} → {updater.latestTag}
                   </div>
@@ -198,10 +206,16 @@ export function ClientUpdateStrip() {
             </button>
           )}
 
-          {updater.status === 'error' && (
+          {(updater.status === 'error' || updater.status === 'unreachable') && (
             <div className="space-y-1.5">
               {updater.error && (
-                <div className="text-[11px] text-rose-300 break-all">{updater.error}</div>
+                <div
+                  className={`text-[11px] leading-relaxed break-words ${
+                    updater.status === 'unreachable' ? 'text-amber-200' : 'text-rose-300'
+                  }`}
+                >
+                  {updater.error}
+                </div>
               )}
               <div className="flex items-center gap-2">
                 <button
@@ -216,10 +230,10 @@ export function ClientUpdateStrip() {
                   href={updater.releaseUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[11px] text-indigo-300"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/35 text-[11px] font-medium text-indigo-200"
                 >
                   <ExternalLink className="w-3 h-3" />
-                  {l('打开发布页', 'Releases')}
+                  {l('手动下载', 'Manual Download')}
                 </a>
               </div>
             </div>

@@ -4,7 +4,13 @@ import {
   CLIENT_VERSION_TAG,
   GITHUB_RELEASES_URL,
   checkLatestClientRelease,
+  classifyClientUpdateError,
+  discoverServerClientUpdateBaseUrl,
+  getPreferredManualDownloadUrl,
+  getServerClientUpdateBaseUrl,
+  resolveDesktopUpdaterEndpoints,
   type AndroidApkAsset,
+  type ClientUpdateErrorKind,
 } from './app-version';
 import { tl } from '../i18n';
 
@@ -13,6 +19,7 @@ export type DesktopUpdaterStatus =
   | 'checking'
   | 'up-to-date'
   | 'available'
+  | 'unreachable'
   | 'downloading'
   | 'installing'
   | 'permission-required'
@@ -33,11 +40,13 @@ export interface DesktopUpdaterState {
   releaseNotes?: string;
   publishedAt?: string;
   releaseUrl: string;
+  updateSource?: 'mirror' | 'github';
   androidApk?: AndroidApkAsset;
   downloadedBytes: number;
   totalBytes: number;
   percent: number;
   error?: string;
+  errorKind?: ClientUpdateErrorKind;
   checkedAt?: number;
   dismissedVersion?: string;
 }
@@ -57,6 +66,20 @@ interface NativeAndroidUpdaterPlugin {
     eventName: 'downloadProgress',
     listener: (ev: { downloaded: number; total: number; percent: number }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
+}
+
+interface DesktopNativeUpdateInfo {
+  version: string;
+  currentVersion: string;
+  date?: string | null;
+  body?: string | null;
+  endpoint?: string | null;
+}
+
+interface DesktopNativeProgressPayload {
+  event: 'started' | 'progress' | 'finished';
+  downloadedBytes?: number;
+  totalBytes?: number | null;
 }
 
 type TauriUpdateHandle = {
@@ -178,13 +201,14 @@ let state: DesktopUpdaterState = {
   canInstallInApp: false,
   status: 'idle',
   currentVersion: CLIENT_VERSION,
-  releaseUrl: GITHUB_RELEASES_URL,
+  releaseUrl: getPreferredManualDownloadUrl(),
   downloadedBytes: 0,
   totalBytes: 0,
   percent: 0,
 };
 
 let pendingUpdate: TauriUpdateHandle | null = null;
+let pendingRustUpdate = false;
 let inflightCheck: Promise<DesktopUpdaterState> | null = null;
 const listeners = new Set<(next: DesktopUpdaterState) => void>();
 
@@ -201,7 +225,7 @@ export function getDesktopUpdaterState(): DesktopUpdaterState {
 }
 
 export function dismissDesktopUpdateBanner(): void {
-  if (state.status === 'error') {
+  if (state.status === 'error' || state.status === 'unreachable') {
     setState({
       status: state.latestVersion && state.latestVersion !== CLIENT_VERSION ? 'available' : 'idle',
       dismissedVersion: state.latestVersion || CLIENT_VERSION,
@@ -241,6 +265,7 @@ export async function checkForClientUpdatesIfStale(
 }
 
 async function releasePendingUpdate(): Promise<void> {
+  pendingRustUpdate = false;
   if (!pendingUpdate) return;
   const prev = pendingUpdate;
   pendingUpdate = null;
@@ -251,11 +276,43 @@ async function releasePendingUpdate(): Promise<void> {
   }
 }
 
+function isCommandNotFoundError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return msg.includes('command') && (msg.includes('not found') || msg.includes('unknown'));
+}
+
+function buildFailurePatch(
+  err: unknown,
+  opts: {
+    supported: boolean;
+    platformKind: DesktopUpdaterState['platformKind'];
+    phase: 'check' | 'download';
+    manualDownloadUrl?: string;
+  }
+): Partial<DesktopUpdaterState> {
+  const classified = classifyClientUpdateError(err, {
+    manualDownloadUrl: opts.manualDownloadUrl ?? getPreferredManualDownloadUrl(),
+    phase: opts.phase,
+  });
+  return {
+    supported: opts.supported,
+    platformKind: opts.platformKind,
+    canInstallInApp: opts.phase === 'download' ? state.canInstallInApp : false,
+    status: opts.phase === 'check' && classified.isNetworkIssue ? 'unreachable' : 'error',
+    error: tl(classified.messageZh, classified.messageEn),
+    errorKind: classified.kind,
+    releaseUrl: classified.manualDownloadUrl,
+    checkedAt: Date.now(),
+  };
+}
+
 /**
  * Checks for client updates.
- * - On Tauri Desktop: queries the signed `latest.json` endpoint via `@tauri-apps/plugin-updater`.
- *   If unavailable (e.g., an older release without `latest.json`), falls back to GitHub Releases API.
- * - On Web / Mobile: queries GitHub Releases API to report latest version & download link.
+ * - On Tauri Desktop: prioritizes the connected server's `clientUpdateBaseUrl/latest.json`
+ *   via custom Rust dynamic-endpoint updater (falling back to GitHub Releases only if needed).
+ * - On Android / Web: queries server mirror `mobile-latest.json` first, then GitHub fallback.
+ * - Clearly distinguishes `up-to-date`, `available`, and `unreachable` (timeout/offline/network)
+ *   and never leaks raw English `AbortError` / `signal is aborted without reason` strings to UI.
  */
 export async function checkForClientUpdates(options?: {
   silent?: boolean;
@@ -276,85 +333,170 @@ export async function checkForClientUpdates(options?: {
         ? 'android'
         : 'web';
     if (!silent) {
-      setState({ supported, platformKind, status: 'checking', error: undefined });
+      setState({
+        supported,
+        platformKind,
+        status: 'checking',
+        error: undefined,
+        errorKind: undefined,
+      });
     } else {
       setState({ supported, platformKind });
     }
 
+    // Ensure server-advertised mirror URL is known even on pre-login gates
+    const mirrorBase =
+      getServerClientUpdateBaseUrl() ?? (await discoverServerClientUpdateBaseUrl());
+    const manualDownloadUrl = getPreferredManualDownloadUrl(mirrorBase);
+
     if (isDesktop) {
+      let tauriErr: unknown = null;
       try {
-        const { check } = await import('@tauri-apps/plugin-updater');
-        const update = (await check({ timeout: 15_000 })) as TauriUpdateHandle | null;
+        const endpoints = resolveDesktopUpdaterEndpoints(mirrorBase);
         await releasePendingUpdate();
 
-        if (update) {
-          pendingUpdate = update;
-          const cleanVer = String(update.version || '').trim().replace(/^v/i, '');
-          const tag = cleanVer ? `v${cleanVer}` : CLIENT_VERSION_TAG;
+        let handledByDynamicRust = false;
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const info = await invoke<DesktopNativeUpdateInfo | null>(
+            'check_desktop_update_with_endpoints',
+            {
+              endpoints,
+              timeoutMs: 8_000,
+            }
+          );
+          handledByDynamicRust = true;
+
+          if (info) {
+            pendingRustUpdate = true;
+            const cleanVer = String(info.version || '').trim().replace(/^v/i, '');
+            const tag = cleanVer ? `v${cleanVer}` : CLIENT_VERSION_TAG;
+            const fromMirror = Boolean(
+              info.endpoint && !info.endpoint.toLowerCase().includes('github.com')
+            );
+            return setState({
+              supported: true,
+              platformKind: 'desktop',
+              canInstallInApp: true,
+              status: 'available',
+              latestVersion: cleanVer || CLIENT_VERSION,
+              latestTag: tag,
+              releaseNotes: info.body || undefined,
+              publishedAt: info.date || undefined,
+              releaseUrl: mirrorBase ? `${mirrorBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
+              updateSource: fromMirror ? 'mirror' : 'github',
+              downloadedBytes: 0,
+              totalBytes: 0,
+              percent: 0,
+              error: undefined,
+              errorKind: undefined,
+              checkedAt: Date.now(),
+              dismissedVersion: silent ? state.dismissedVersion : undefined,
+            });
+          }
+
           return setState({
             supported: true,
-            canInstallInApp: true,
-            status: 'available',
-            latestVersion: cleanVer || CLIENT_VERSION,
-            latestTag: tag,
-            releaseNotes: update.body || undefined,
-            publishedAt: update.date || undefined,
-            releaseUrl: `${GITHUB_RELEASES_URL}/tag/${tag}`,
-            downloadedBytes: 0,
-            totalBytes: 0,
-            percent: 0,
+            platformKind: 'desktop',
+            canInstallInApp: false,
+            status: 'up-to-date',
+            latestVersion: CLIENT_VERSION,
+            latestTag: CLIENT_VERSION_TAG,
+            releaseNotes: undefined,
+            releaseUrl: manualDownloadUrl,
+            updateSource: mirrorBase ? 'mirror' : 'github',
             error: undefined,
+            errorKind: undefined,
             checkedAt: Date.now(),
-            dismissedVersion: silent ? state.dismissedVersion : undefined,
           });
+        } catch (invokeErr) {
+          if (!isCommandNotFoundError(invokeErr)) {
+            throw invokeErr;
+          }
         }
 
-        return setState({
-          supported: true,
-          canInstallInApp: false,
-          status: 'up-to-date',
-          latestVersion: CLIENT_VERSION,
-          latestTag: CLIENT_VERSION_TAG,
-          releaseNotes: undefined,
-          error: undefined,
-          checkedAt: Date.now(),
-        });
-      } catch (tauriErr) {
-        // Fallback to GitHub Releases / mirror check so user still gets version info, release notes & download link
-        try {
-          const fallback = await checkLatestClientRelease();
-          return setState({
-            supported: true,
-            canInstallInApp: false,
-            status: fallback.hasUpdate ? 'available' : 'up-to-date',
-            latestVersion: fallback.latestVersion,
-            latestTag: fallback.latestTag,
-            releaseNotes: fallback.releaseNotes,
-            publishedAt: fallback.publishedAt,
-            releaseUrl: fallback.releaseUrl,
-            error: undefined,
-            checkedAt: Date.now(),
-            dismissedVersion: silent ? state.dismissedVersion : undefined,
-          });
-        } catch {
-          if (silent) {
-            return state;
+        if (!handledByDynamicRust) {
+          const { check } = await import('@tauri-apps/plugin-updater');
+          const update = (await check({ timeout: 10_000 })) as TauriUpdateHandle | null;
+
+          if (update) {
+            pendingUpdate = update;
+            const cleanVer = String(update.version || '').trim().replace(/^v/i, '');
+            const tag = cleanVer ? `v${cleanVer}` : CLIENT_VERSION_TAG;
+            return setState({
+              supported: true,
+              platformKind: 'desktop',
+              canInstallInApp: true,
+              status: 'available',
+              latestVersion: cleanVer || CLIENT_VERSION,
+              latestTag: tag,
+              releaseNotes: update.body || undefined,
+              publishedAt: update.date || undefined,
+              releaseUrl: mirrorBase ? `${mirrorBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
+              updateSource: mirrorBase ? 'mirror' : 'github',
+              downloadedBytes: 0,
+              totalBytes: 0,
+              percent: 0,
+              error: undefined,
+              errorKind: undefined,
+              checkedAt: Date.now(),
+              dismissedVersion: silent ? state.dismissedVersion : undefined,
+            });
           }
-          const msg = tauriErr instanceof Error ? tauriErr.message : String(tauriErr);
+
           return setState({
             supported: true,
+            platformKind: 'desktop',
             canInstallInApp: false,
-            status: 'error',
-            error: msg,
+            status: 'up-to-date',
+            latestVersion: CLIENT_VERSION,
+            latestTag: CLIENT_VERSION_TAG,
+            releaseNotes: undefined,
+            releaseUrl: manualDownloadUrl,
+            error: undefined,
+            errorKind: undefined,
             checkedAt: Date.now(),
           });
         }
+      } catch (err) {
+        tauriErr = err;
+      }
+
+      // Fallback to HTTP mirror / release check so user still gets version info, release notes & mirror link
+      try {
+        const fallback = await checkLatestClientRelease({ clientUpdateBaseUrl: mirrorBase });
+        return setState({
+          supported: true,
+          platformKind: 'desktop',
+          canInstallInApp: false,
+          status: fallback.hasUpdate ? 'available' : 'up-to-date',
+          latestVersion: fallback.latestVersion,
+          latestTag: fallback.latestTag,
+          releaseNotes: fallback.releaseNotes,
+          publishedAt: fallback.publishedAt,
+          releaseUrl: fallback.releaseUrl,
+          updateSource: fallback.source,
+          error: undefined,
+          errorKind: undefined,
+          checkedAt: Date.now(),
+          dismissedVersion: silent ? state.dismissedVersion : undefined,
+        });
+      } catch (fallbackErr) {
+        if (silent) return state;
+        return setState(
+          buildFailurePatch(fallbackErr ?? tauriErr, {
+            supported: true,
+            platformKind: 'desktop',
+            phase: 'check',
+            manualDownloadUrl,
+          })
+        );
       }
     }
 
     // Native Android Capacitor in-app updater OR Web / iOS Releases check
     try {
-      const res = await checkLatestClientRelease();
+      const res = await checkLatestClientRelease({ clientUpdateBaseUrl: mirrorBase });
       const canInstallAndroid = Boolean(isAndroid && res.hasUpdate && res.androidApk?.url);
       return setState({
         supported: isAndroid,
@@ -366,22 +508,23 @@ export async function checkForClientUpdates(options?: {
         releaseNotes: res.releaseNotes,
         publishedAt: res.publishedAt,
         releaseUrl: res.releaseUrl,
+        updateSource: res.source,
         androidApk: res.androidApk,
         error: undefined,
+        errorKind: undefined,
         checkedAt: Date.now(),
         dismissedVersion: silent ? state.dismissedVersion : undefined,
       });
     } catch (err) {
       if (silent) return state;
-      const msg = err instanceof Error ? err.message : String(err);
-      return setState({
-        supported: isAndroid,
-        platformKind,
-        canInstallInApp: false,
-        status: 'error',
-        error: msg,
-        checkedAt: Date.now(),
-      });
+      return setState(
+        buildFailurePatch(err, {
+          supported: isAndroid,
+          platformKind,
+          phase: 'check',
+          manualDownloadUrl,
+        })
+      );
     }
   })().finally(() => {
     inflightCheck = null;
@@ -392,7 +535,7 @@ export async function checkForClientUpdates(options?: {
 
 /**
  * Downloads & installs the client update directly in-app:
- * - On Tauri Desktop: downloads Ed25519-signed bundle, verifies signature, and installs.
+ * - On Tauri Desktop: downloads Ed25519-signed bundle from preferred mirror (or fallback), verifies signature, and installs.
  * - On Android Capacitor: downloads signed APK in-app with progress bar, verifies SHA-256,
  *   requests Android "Install unknown apps" permission if needed, and launches native installer!
  */
@@ -404,12 +547,17 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
       const checked = await checkForClientUpdates();
       apk = checked.androidApk;
       if (!apk?.url) {
+        if (checked.status === 'unreachable' || checked.status === 'error') {
+          return checked;
+        }
         return setState({
           status: 'error',
+          errorKind: 'install',
           error: tl(
-            '当前最新 Release 中未找到 Android APK 安装包，请稍后重试',
-            'No Android APK asset found in the latest Release. Please try again later.'
+            '当前最新 Release 中未找到 Android APK 安装包，请稍后重试或手动下载',
+            'No Android APK asset found in the latest Release. Please retry or download manually.'
           ),
+          releaseUrl: getPreferredManualDownloadUrl(),
         });
       }
     }
@@ -420,6 +568,7 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
       totalBytes: apk.size ?? 0,
       percent: 0,
       error: undefined,
+      errorKind: undefined,
       dismissedVersion: undefined,
     });
 
@@ -446,13 +595,17 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
         status: res.status === 'permission-required' ? 'permission-required' : 'installer-launched',
         percent: 100,
         error: undefined,
+        errorKind: undefined,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return setState({
-        status: 'error',
-        error: msg,
-      });
+      return setState(
+        buildFailurePatch(err, {
+          supported: true,
+          platformKind: 'android',
+          phase: 'download',
+          manualDownloadUrl: state.releaseUrl || getPreferredManualDownloadUrl(),
+        })
+      );
     } finally {
       if (listenerHandle) {
         try {
@@ -467,14 +620,95 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
   if (!isTauriDesktop()) {
     return setState({
       status: 'error',
-      error: 'In-app installation is supported on NebulaLoom Desktop and Android clients.',
+      errorKind: 'install',
+      error: tl(
+        '应用内一键安装仅支持桌面客户端和 Android 客户端，请使用手动下载链接',
+        'In-app installation is supported on NebulaLoom Desktop and Android clients.'
+      ),
+      releaseUrl: getPreferredManualDownloadUrl(),
     });
   }
 
-  if (!pendingUpdate) {
+  if (!pendingRustUpdate && !pendingUpdate) {
     const checked = await checkForClientUpdates();
-    if (!pendingUpdate) {
+    if (!pendingRustUpdate && !pendingUpdate) {
       return checked;
+    }
+  }
+
+  setState({
+    status: 'downloading',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    error: undefined,
+    errorKind: undefined,
+    dismissedVersion: undefined,
+  });
+
+  if (pendingRustUpdate) {
+    let unlisten: (() => void) | null = null;
+    try {
+      const [{ invoke }, { listen }] = await Promise.all([
+        import('@tauri-apps/api/core'),
+        import('@tauri-apps/api/event'),
+      ]);
+      unlisten = await listen<DesktopNativeProgressPayload>('desktop-updater-progress', (ev) => {
+        const p = ev.payload;
+        if (!p) return;
+        if (p.event === 'started') {
+          setState({
+            status: 'downloading',
+            downloadedBytes: 0,
+            totalBytes: p.totalBytes ?? 0,
+            percent: 0,
+          });
+        } else if (p.event === 'progress') {
+          const downloaded = p.downloadedBytes ?? 0;
+          const total = p.totalBytes ?? state.totalBytes ?? 0;
+          const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+          setState({
+            status: 'downloading',
+            downloadedBytes: downloaded,
+            totalBytes: total,
+            percent: pct,
+          });
+        } else if (p.event === 'finished') {
+          const finalTotal = p.totalBytes ?? p.downloadedBytes ?? state.totalBytes ?? state.downloadedBytes;
+          setState({
+            status: 'installing',
+            downloadedBytes: finalTotal,
+            totalBytes: finalTotal,
+            percent: 100,
+          });
+        }
+      });
+
+      await invoke('download_and_install_desktop_update');
+      pendingRustUpdate = false;
+      return setState({
+        status: 'ready-to-relaunch',
+        percent: 100,
+        error: undefined,
+        errorKind: undefined,
+      });
+    } catch (err) {
+      return setState(
+        buildFailurePatch(err, {
+          supported: true,
+          platformKind: 'desktop',
+          phase: 'download',
+          manualDownloadUrl: state.releaseUrl || getPreferredManualDownloadUrl(),
+        })
+      );
+    } finally {
+      if (unlisten) {
+        try {
+          unlisten();
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 
@@ -483,14 +717,6 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
 
   let downloaded = 0;
   let total = 0;
-  setState({
-    status: 'downloading',
-    downloadedBytes: 0,
-    totalBytes: 0,
-    percent: 0,
-    error: undefined,
-    dismissedVersion: undefined,
-  });
 
   try {
     await handle.downloadAndInstall((event) => {
@@ -526,13 +752,17 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
       status: 'ready-to-relaunch',
       percent: 100,
       error: undefined,
+      errorKind: undefined,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return setState({
-      status: 'error',
-      error: msg,
-    });
+    return setState(
+      buildFailurePatch(err, {
+        supported: true,
+        platformKind: 'desktop',
+        phase: 'download',
+        manualDownloadUrl: state.releaseUrl || getPreferredManualDownloadUrl(),
+      })
+    );
   }
 }
 
@@ -551,10 +781,17 @@ export async function installCachedAndroidUpdate(): Promise<DesktopUpdaterState>
     return setState({
       status: res.status === 'permission-required' ? 'permission-required' : 'installer-launched',
       error: undefined,
+      errorKind: undefined,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return setState({ status: 'error', error: msg });
+    return setState(
+      buildFailurePatch(err, {
+        supported: true,
+        platformKind: 'android',
+        phase: 'download',
+        manualDownloadUrl: state.releaseUrl || getPreferredManualDownloadUrl(),
+      })
+    );
   }
 }
 

@@ -49,6 +49,7 @@ import { tasksPlugin } from '@nebulaloom/plugin-tasks';
 import { issueOfflineLicense, scanPluginSource } from '@nebulaloom/security';
 import { HubFederationClient } from './hub-client.js';
 import { DEMO_HUB_CATALOG } from './marketplace-catalog.js';
+import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
 export interface ServerBundle {
   app: Hono;
@@ -87,6 +88,7 @@ export interface CreateServerOptions {
   minClientVersion?: string;
   recommendedClientVersion?: string;
   clientUpdateBaseUrl?: string;
+  clientUpdateDir?: string;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -147,6 +149,7 @@ export async function createNebulaLoomServer(
     (options.clientUpdateBaseUrl ?? process.env.NEBULALOOM_CLIENT_UPDATE_BASE_URL ?? '')
       .trim()
       .replace(/\/+$/, '') || null;
+  const clientUpdateDir = resolveClientUpdateDir(options.clientUpdateDir);
 
   const kernel = new NebulaLoomKernel({
     coreVersion: serverVersion,
@@ -3025,6 +3028,13 @@ export async function createNebulaLoomServer(
     } catch (err) {
       return handleError(c, err);
     }
+  });
+
+  // ==================== Self-Hosted Client Update Mirror (/updates/*) ====================
+
+  registerClientUpdateMirrorRoutes(app, {
+    clientUpdateDir,
+    clientUpdateBaseUrl,
   });
 
   // ==================== Static Web Client Shell ====================

@@ -19,8 +19,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
@@ -38,19 +41,29 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @CapacitorPlugin(name = "NebulaLoomUpdater")
 public class AppUpdaterPlugin extends Plugin {
     private static final int MAX_REDIRECTS = 8;
-    private static final int CONNECT_TIMEOUT_MS = 20_000;
+    private static final int CONNECT_TIMEOUT_MS = 12_000;
+    private static final int JSON_TIMEOUT_MS = 8_000;
     private static final int READ_TIMEOUT_MS = 60_000;
     private static final int MAX_JSON_BYTES = 1024 * 1024;
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
 
     private HttpURLConnection openFollowingRedirects(String urlStr, String acceptHeader, int readTimeoutMs) throws Exception {
+        return openFollowingRedirects(urlStr, acceptHeader, CONNECT_TIMEOUT_MS, readTimeoutMs);
+    }
+
+    private HttpURLConnection openFollowingRedirects(
+        String urlStr,
+        String acceptHeader,
+        int connectTimeoutMs,
+        int readTimeoutMs
+    ) throws Exception {
         String currentUrl = urlStr;
         for (int hops = 0; hops < MAX_REDIRECTS; hops++) {
             URL url = new URL(currentUrl);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", "NebulaLoom-Android-Updater/1.0");
             conn.setRequestProperty("Accept", acceptHeader);
@@ -186,10 +199,12 @@ public class AppUpdaterPlugin extends Plugin {
             call.reject("无效的更新清单地址");
             return;
         }
+        final int rawTimeout = call.getInt("timeoutMs", JSON_TIMEOUT_MS);
+        final int boundedTimeout = Math.max(2_000, Math.min(20_000, rawTimeout));
         executor.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                conn = openFollowingRedirects(urlStr, "application/json, */*", 15_000);
+                conn = openFollowingRedirects(urlStr, "application/json, */*", boundedTimeout, boundedTimeout);
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
                     byte[] buffer = new byte[8 * 1024];
@@ -206,6 +221,10 @@ public class AppUpdaterPlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("body", new String(baos.toByteArray(), StandardCharsets.UTF_8));
                 call.resolve(ret);
+            } catch (SocketTimeoutException e) {
+                call.reject("Request timed out", e);
+            } catch (UnknownHostException | ConnectException e) {
+                call.reject("Network unreachable: cannot connect to update source", e);
             } catch (Exception e) {
                 call.reject(e.getMessage() != null ? e.getMessage() : "读取更新清单失败", e);
             } finally {
@@ -331,6 +350,18 @@ public class AppUpdaterPlugin extends Plugin {
                 ret.put("fileName", fileName);
                 ret.put("sha256", actualSha256);
                 call.resolve(ret);
+            } catch (SocketTimeoutException e) {
+                if (tmpFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                call.reject("Request timed out", e);
+            } catch (UnknownHostException | ConnectException e) {
+                if (tmpFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                call.reject("Network unreachable: cannot connect to update source", e);
             } catch (Exception e) {
                 if (tmpFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored

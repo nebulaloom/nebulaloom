@@ -28,6 +28,7 @@ import {
   User,
   Video,
   Waves,
+  WifiOff,
 } from 'lucide-react';
 import { getRealtimeStatus, invokePluginAction, type BootstrapData } from '../api';
 import {
@@ -51,6 +52,8 @@ import {
   CLIENT_VERSION_TAG,
   GITHUB_RELEASES_URL,
   detectClientPlatform,
+  getPreferredManualDownloadUrl,
+  setServerClientUpdateBaseUrl,
 } from '../lib/app-version';
 import {
   checkForClientUpdates,
@@ -139,7 +142,12 @@ export function SettingsView({
     let cancelled = false;
     void probeServerHealth(target)
       .then((info) => {
-        if (!cancelled) setCurrentServerHealth(info);
+        if (!cancelled) {
+          setCurrentServerHealth(info);
+          if (info.clientUpdateBaseUrl) {
+            setServerClientUpdateBaseUrl(info.clientUpdateBaseUrl);
+          }
+        }
       })
       .catch(() => {});
     return () => {
@@ -163,8 +171,10 @@ export function SettingsView({
           `Your client is up to date (${CLIENT_VERSION_TAG})`
         )
       );
+    } else if (res.status === 'unreachable' && res.error) {
+      onToast(res.error, 'error');
     } else if (res.status === 'error' && res.error) {
-      onToast(l(`检查更新失败：${res.error}`, `Update check failed: ${res.error}`), 'error');
+      onToast(res.error, 'error');
     }
   };
 
@@ -1478,12 +1488,20 @@ export function SettingsView({
             {l('关于 NebulaLoom 与版本更新', 'About NebulaLoom & Version Updates')}
           </div>
           <a
-            href={GITHUB_RELEASES_URL}
+            href={
+              bootstrap.clientUpdateBaseUrl
+                ? `${bootstrap.clientUpdateBaseUrl.replace(/\/+$/, '')}/`
+                : getPreferredManualDownloadUrl() || GITHUB_RELEASES_URL
+            }
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline"
           >
-            <span>{l('查看全部发布版本', 'All Releases')}</span>
+            <span>
+              {bootstrap.clientUpdateBaseUrl
+                ? l('打开客户端下载镜像', 'Download Mirror')
+                : l('查看全部发布版本', 'All Releases')}
+            </span>
             <ExternalLink className="w-3 h-3" />
           </a>
         </div>
@@ -1671,9 +1689,53 @@ export function SettingsView({
               </div>
             )}
 
+            {updater.status === 'unreachable' && (
+              <div className="w-full rounded-xl bg-amber-950/40 border border-amber-500/40 p-3 space-y-2 text-xs text-amber-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    {l('网络不可达（暂时无法连接更新源）', 'Network Unreachable (Update Source Offline)')}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckClientUpdate()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      {l('重试检查', 'Retry')}
+                    </button>
+                    <a
+                      href={updater.releaseUrl || getPreferredManualDownloadUrl()}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="keep-white inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {l('手动下载', 'Manual Download')}
+                    </a>
+                  </div>
+                </div>
+                {updater.error && (
+                  <p className="text-[11px] text-amber-200/90 leading-relaxed break-words">
+                    {updater.error}
+                  </p>
+                )}
+              </div>
+            )}
+
             {updater.status === 'error' && updater.error && (
-              <div className="text-xs text-rose-400 break-all">
-                {l(`检查或更新失败：${updater.error}`, `Update error: ${updater.error}`)}
+              <div className="w-full rounded-xl bg-rose-950/40 border border-rose-500/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+                <span className="break-words">{updater.error}</span>
+                <a
+                  href={updater.releaseUrl || getPreferredManualDownloadUrl()}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 text-[11px] font-medium shrink-0"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  {l('手动下载', 'Manual Download')}
+                </a>
               </div>
             )}
           </div>
@@ -1717,10 +1779,15 @@ export function SettingsView({
             <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>
-                {l(
-                  '桌面客户端已启用应用内自动更新：启动自动静默检测新版本，支持进度条下载、Ed25519 验签与一键重启升级。',
-                  'In-app desktop auto-updater enabled: checks silently on launch with Ed25519 verification & 1-click relaunch.'
-                )}
+                {updater.platformKind === 'android'
+                  ? l(
+                      'Android 客户端已启用应用内自动更新：优先使用当前服务端自建镜像高速下载，支持 SHA-256 校验与一键调起安装。',
+                      'Android in-app updater enabled: prefers connected server update mirror with SHA-256 verification & 1-tap install.'
+                    )
+                  : l(
+                      '桌面客户端已启用应用内自动更新：优先连接服务端更新镜像（GitHub 仅作兜底），支持进度条下载、Ed25519 验签与一键重启升级。',
+                      'Desktop in-app updater enabled: prefers connected server update mirror (GitHub fallback), Ed25519 verification & 1-click relaunch.'
+                    )}
               </span>
             </div>
           )}

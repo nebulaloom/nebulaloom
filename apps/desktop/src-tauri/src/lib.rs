@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, CStr, CString};
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
-#[cfg(target_os = "macos")]
 use tauri::Emitter;
+#[cfg(desktop)]
+use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Serialize)]
 struct DesktopMediaEnv {
@@ -369,9 +370,209 @@ fn reset_macos_media_permissions() -> Result<String, String> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateInfo {
+    version: String,
+    current_version: String,
+    date: Option<String>,
+    body: Option<String>,
+    endpoint: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateProgressEvent {
+    event: &'static str,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct PendingDesktopUpdate {
+    #[cfg(desktop)]
+    pending: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+}
+
+#[tauri::command]
+async fn check_desktop_update_with_endpoints(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PendingDesktopUpdate>,
+    endpoints: Vec<String>,
+    timeout_ms: Option<u64>,
+) -> Result<Option<DesktopUpdateInfo>, String> {
+    #[cfg(desktop)]
+    {
+        let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(8_000).clamp(2_000, 30_000));
+        let mut candidates: Vec<String> = endpoints
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .collect();
+        let github_fallback =
+            "https://github.com/nebulaloom/nebulaloom/releases/latest/download/latest.json"
+                .to_string();
+        if !candidates.iter().any(|u| u == &github_fallback) {
+            candidates.push(github_fallback);
+        }
+
+        let mut last_err: Option<String> = None;
+
+        for ep in candidates {
+            let parsed_url = match tauri::Url::parse(&ep) {
+                Ok(u) => u,
+                Err(e) => {
+                    last_err = Some(format!("invalid update endpoint: {e}"));
+                    continue;
+                }
+            };
+            let builder = match app.updater_builder().endpoints(vec![parsed_url]) {
+                Ok(b) => b.timeout(timeout),
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    continue;
+                }
+            };
+            let updater = match builder.build() {
+                Ok(u) => u,
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    continue;
+                }
+            };
+
+            match updater.check().await {
+                Ok(Some(update)) => {
+                    let info = DesktopUpdateInfo {
+                        version: update.version.clone(),
+                        current_version: update.current_version.clone(),
+                        date: update.date.as_ref().map(|d| d.to_string()),
+                        body: update.body.clone(),
+                        endpoint: ep,
+                    };
+                    if let Ok(mut guard) = state.pending.lock() {
+                        *guard = Some(update);
+                    }
+                    return Ok(Some(info));
+                }
+                Ok(None) => {
+                    if let Ok(mut guard) = state.pending.lock() {
+                        *guard = None;
+                    }
+                    return Ok(None);
+                }
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| "Unable to reach update endpoint".to_string()))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, state, endpoints, timeout_ms);
+        Err("Desktop updater is not available on this platform".to_string())
+    }
+}
+
+#[tauri::command]
+async fn download_and_install_desktop_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PendingDesktopUpdate>,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let update = {
+            let mut guard = state
+                .pending
+                .lock()
+                .map_err(|_| "更新状态锁异常，请重试".to_string())?;
+            guard.take()
+        }
+        .ok_or_else(|| "没有待安装的更新，请先检查更新".to_string())?;
+
+        let downloaded = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let total_seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let app_progress = app.clone();
+        let dl_progress = downloaded.clone();
+        let tot_progress = total_seen.clone();
+        let started_progress = started.clone();
+
+        let app_finish = app.clone();
+        let dl_finish = downloaded.clone();
+        let tot_finish = total_seen.clone();
+
+        let res = update
+            .download_and_install(
+                move |chunk_length, content_length| {
+                    if let Some(t) = content_length {
+                        tot_progress.store(t, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if !started_progress.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        let _ = app_progress.emit(
+                            "desktop-updater-progress",
+                            DesktopUpdateProgressEvent {
+                                event: "started",
+                                downloaded_bytes: 0,
+                                total_bytes: content_length,
+                            },
+                        );
+                    }
+                    let next_dl = dl_progress
+                        .fetch_add(chunk_length as u64, std::sync::atomic::Ordering::Relaxed)
+                        + chunk_length as u64;
+                    let tot = content_length.or_else(|| {
+                        let v = tot_progress.load(std::sync::atomic::Ordering::Relaxed);
+                        if v > 0 { Some(v) } else { None }
+                    });
+                    let _ = app_progress.emit(
+                        "desktop-updater-progress",
+                        DesktopUpdateProgressEvent {
+                            event: "progress",
+                            downloaded_bytes: next_dl,
+                            total_bytes: tot,
+                        },
+                    );
+                },
+                move || {
+                    let dl = dl_finish.load(std::sync::atomic::Ordering::Relaxed);
+                    let tot = tot_finish.load(std::sync::atomic::Ordering::Relaxed);
+                    let _ = app_finish.emit(
+                        "desktop-updater-progress",
+                        DesktopUpdateProgressEvent {
+                            event: "finished",
+                            downloaded_bytes: dl,
+                            total_bytes: if tot > 0 { Some(tot) } else { Some(dl) },
+                        },
+                    );
+                },
+            )
+            .await;
+
+        if let Err(err) = res {
+            // Put the update handle back so the user can retry without re-checking
+            if let Ok(mut guard) = state.pending.lock() {
+                *guard = Some(update);
+            }
+            return Err(err.to_string());
+        }
+
+        Ok(())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, state);
+        Err("Desktop updater is not available on this platform".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(PendingDesktopUpdate::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
@@ -382,7 +583,9 @@ pub fn run() {
             list_desktop_screen_sources,
             request_desktop_screen_permission,
             start_desktop_screen_capture,
-            stop_desktop_screen_capture
+            stop_desktop_screen_capture,
+            check_desktop_update_with_endpoints,
+            download_and_install_desktop_update
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

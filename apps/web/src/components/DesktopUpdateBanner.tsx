@@ -8,6 +8,7 @@ import {
   RotateCw,
   ShieldCheck,
   Sparkles,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -41,11 +42,11 @@ export function DesktopUpdateBanner() {
     updater.status === 'permission-required' ||
     updater.status === 'installer-launched' ||
     updater.status === 'ready-to-relaunch' ||
-    (updater.status === 'error' && Boolean(updater.latestVersion));
+    ((updater.status === 'error' || updater.status === 'unreachable') && Boolean(updater.latestVersion));
 
   if (!isActiveState) return null;
   if (
-    (updater.status === 'available' || updater.status === 'error') &&
+    (updater.status === 'available' || updater.status === 'error' || updater.status === 'unreachable') &&
     updater.dismissedVersion &&
     updater.dismissedVersion === updater.latestVersion
   ) {
@@ -64,6 +65,10 @@ export function DesktopUpdateBanner() {
             <div className="w-8 h-8 rounded-xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center shrink-0">
               <AlertCircle className="w-4 h-4 text-rose-400" />
             </div>
+          ) : updater.status === 'unreachable' ? (
+            <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+              <WifiOff className="w-4 h-4 text-amber-400" />
+            </div>
           ) : updater.status === 'ready-to-relaunch' || updater.status === 'installer-launched' ? (
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -81,7 +86,9 @@ export function DesktopUpdateBanner() {
             <div className="text-xs font-bold text-white truncate">
               {updater.status === 'error'
                 ? l(`更新 ${updater.latestTag || ''} 遇到问题`, `Update ${updater.latestTag || ''} Failed`)
-                : updater.status === 'ready-to-relaunch'
+                : updater.status === 'unreachable'
+                  ? l('暂时无法连接更新源', 'Update Source Unreachable')
+                  : updater.status === 'ready-to-relaunch'
                   ? l(`NebulaLoom ${updater.latestTag} 已安装就绪`, `NebulaLoom ${updater.latestTag} Ready`)
                   : updater.status === 'permission-required'
                     ? l('请开启应用内安装权限', 'Allow App Installs')
@@ -237,10 +244,16 @@ export function DesktopUpdateBanner() {
         </div>
       )}
 
-      {updater.status === 'error' && (
+      {(updater.status === 'error' || updater.status === 'unreachable') && (
         <div className="space-y-2">
           {updater.error && (
-            <div className="rounded-lg bg-rose-950/60 border border-rose-500/30 px-2.5 py-1.5 text-[11px] text-rose-200 break-words">
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                updater.status === 'unreachable'
+                  ? 'bg-amber-950/60 border-amber-500/30 text-amber-200'
+                  : 'bg-rose-950/60 border-rose-500/30 text-rose-200'
+              }`}
+            >
               {updater.error}
             </div>
           )}

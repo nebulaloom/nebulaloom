@@ -109,6 +109,7 @@ async function main() {
     webDistDir,
     autoEnablePlugins,
     corsOrigins,
+    clientUpdateDir: process.env.NEBULALOOM_CLIENT_UPDATE_DIR,
   });
 
   const running = await bundle.listen({
