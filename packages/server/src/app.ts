@@ -2723,13 +2723,37 @@ export async function createNebulaLoomServer(
       if (safePath.startsWith(webDistDir) && existsSync(safePath)) {
         const ext = extname(safePath);
         const content = readFileSync(safePath);
+        const isHtml = ext === '.html';
+        const isHashedAsset = reqPath.startsWith('/assets/');
         return new Response(content, {
-          headers: { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' },
+          headers: {
+            'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+            'Cache-Control': isHtml
+              ? 'no-cache, no-store, must-revalidate'
+              : isHashedAsset
+                ? 'public, max-age=31536000, immutable'
+                : 'public, max-age=300',
+            ...(isHtml ? { Pragma: 'no-cache' } : {}),
+          },
+        });
+      }
+      // Missing hashed JS/CSS chunks after a deploy must return 404 (not index.html) so clients cleanly auto-reload
+      if (reqPath.startsWith('/assets/')) {
+        return new Response('Asset not found (stale build hash)', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
         });
       }
       const indexHtml = readFileSync(join(webDistDir, 'index.html'));
       return new Response(indexHtml, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
       });
     });
   }

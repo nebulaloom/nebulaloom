@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -122,36 +122,38 @@ import type { TytalkJoinSession } from './components/TytalkRoomPanel';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
 import { HomeDashboardView } from './views/HomeDashboardView';
+import { lazyWithRetry } from './lib/lazy-retry';
 
 // Route-level code-splitting: keep cold boot ultra-fast (<500KB) and never pull 11MB Univer Sheets on startup!
+// Uses lazyWithRetry so already-open tabs seamlessly auto-reload if a new build changes chunk hashes.
 const loadImView = () => import('./views/ImView').then((m) => ({ default: m.ImView }));
 const loadDocsView = () => import('./views/DocsView').then((m) => ({ default: m.DocsView }));
 const loadTasksView = () => import('./views/TasksView').then((m) => ({ default: m.TasksView }));
 const loadTytalkView = () => import('./views/TytalkView').then((m) => ({ default: m.TytalkView }));
 
-const ImView = lazy(loadImView);
-const DocsView = lazy(loadDocsView);
-const TasksView = lazy(loadTasksView);
-const TytalkView = lazy(loadTytalkView);
-const AutomationView = lazy(() => import('./views/AutomationView').then((m) => ({ default: m.AutomationView })));
-const BaseView = lazy(() => import('./views/BaseView').then((m) => ({ default: m.BaseView })));
-const CalendarView = lazy(() => import('./views/CalendarView').then((m) => ({ default: m.CalendarView })));
-const CustomPluginView = lazy(() => import('./views/CustomPluginView').then((m) => ({ default: m.CustomPluginView })));
-const HarnessAndStudioView = lazy(() => import('./views/HarnessAndStudioView').then((m) => ({ default: m.HarnessAndStudioView })));
-const IntegrationsView = lazy(() => import('./views/IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
-const MailView = lazy(() => import('./views/MailView').then((m) => ({ default: m.MailView })));
-const MinutesView = lazy(() => import('./views/MinutesView').then((m) => ({ default: m.MinutesView })));
-const OaView = lazy(() => import('./views/OaView').then((m) => ({ default: m.OaView })));
-const OpenClawView = lazy(() => import('./views/OpenClawView').then((m) => ({ default: m.OpenClawView })));
-const OrgView = lazy(() => import('./views/OrgView').then((m) => ({ default: m.OrgView })));
-const PluginsAndSecurityView = lazy(() => import('./views/PluginsAndSecurityView').then((m) => ({ default: m.PluginsAndSecurityView })));
-const PublicMeetingJoinView = lazy(() => import('./views/PublicMeetingJoinView').then((m) => ({ default: m.PublicMeetingJoinView })));
-const PublicSharedDocView = lazy(() => import('./views/PublicSharedDocView').then((m) => ({ default: m.PublicSharedDocView })));
-const RtcP2pView = lazy(() => import('./views/RtcP2pView').then((m) => ({ default: m.RtcP2pView })));
-const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
-const TytalkRoomPanel = lazy(() => import('./components/TytalkRoomPanel').then((m) => ({ default: m.TytalkRoomPanel })));
-const P2pRoomPanel = lazy(() => import('./components/P2pRoomPanel').then((m) => ({ default: m.P2pRoomPanel })));
-const WorkspaceCopilotDrawer = lazy(() => import('./components/WorkspaceCopilotDrawer').then((m) => ({ default: m.WorkspaceCopilotDrawer })));
+const ImView = lazyWithRetry(loadImView);
+const DocsView = lazyWithRetry(loadDocsView);
+const TasksView = lazyWithRetry(loadTasksView);
+const TytalkView = lazyWithRetry(loadTytalkView);
+const AutomationView = lazyWithRetry(() => import('./views/AutomationView').then((m) => ({ default: m.AutomationView })));
+const BaseView = lazyWithRetry(() => import('./views/BaseView').then((m) => ({ default: m.BaseView })));
+const CalendarView = lazyWithRetry(() => import('./views/CalendarView').then((m) => ({ default: m.CalendarView })));
+const CustomPluginView = lazyWithRetry(() => import('./views/CustomPluginView').then((m) => ({ default: m.CustomPluginView })));
+const HarnessAndStudioView = lazyWithRetry(() => import('./views/HarnessAndStudioView').then((m) => ({ default: m.HarnessAndStudioView })));
+const IntegrationsView = lazyWithRetry(() => import('./views/IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
+const MailView = lazyWithRetry(() => import('./views/MailView').then((m) => ({ default: m.MailView })));
+const MinutesView = lazyWithRetry(() => import('./views/MinutesView').then((m) => ({ default: m.MinutesView })));
+const OaView = lazyWithRetry(() => import('./views/OaView').then((m) => ({ default: m.OaView })));
+const OpenClawView = lazyWithRetry(() => import('./views/OpenClawView').then((m) => ({ default: m.OpenClawView })));
+const OrgView = lazyWithRetry(() => import('./views/OrgView').then((m) => ({ default: m.OrgView })));
+const PluginsAndSecurityView = lazyWithRetry(() => import('./views/PluginsAndSecurityView').then((m) => ({ default: m.PluginsAndSecurityView })));
+const PublicMeetingJoinView = lazyWithRetry(() => import('./views/PublicMeetingJoinView').then((m) => ({ default: m.PublicMeetingJoinView })));
+const PublicSharedDocView = lazyWithRetry(() => import('./views/PublicSharedDocView').then((m) => ({ default: m.PublicSharedDocView })));
+const RtcP2pView = lazyWithRetry(() => import('./views/RtcP2pView').then((m) => ({ default: m.RtcP2pView })));
+const SettingsView = lazyWithRetry(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const TytalkRoomPanel = lazyWithRetry(() => import('./components/TytalkRoomPanel').then((m) => ({ default: m.TytalkRoomPanel })));
+const P2pRoomPanel = lazyWithRetry(() => import('./components/P2pRoomPanel').then((m) => ({ default: m.P2pRoomPanel })));
+const WorkspaceCopilotDrawer = lazyWithRetry(() => import('./components/WorkspaceCopilotDrawer').then((m) => ({ default: m.WorkspaceCopilotDrawer })));
 
 function ViewLoadingFallback() {
   return (
