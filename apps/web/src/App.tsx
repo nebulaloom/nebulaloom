@@ -292,7 +292,25 @@ function AuthenticatedWorkspaceApp() {
     return { [initial]: true };
   });
   // Sleek slim icon rail by default on desktop (more workspace for IM/Docs/Sheets); expandable with ⌘B
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [sidebarExpanded, setSidebarExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('nebulaloom_sidebar_expanded_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarExpanded = () => {
+    setSidebarExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('nebulaloom_sidebar_expanded_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setAppsLauncherOpen(false);
+  };
   const [sidebarMoreOpen, setSidebarMoreOpen] = useState(false);
   const [sidebarAdminOpen, setSidebarAdminOpen] = useState(false);
   const [appsLauncherOpen, setAppsLauncherOpen] = useState(false);
@@ -355,7 +373,7 @@ function AuthenticatedWorkspaceApp() {
         setRoute('/settings');
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setSidebarExpanded((v) => !v);
+        toggleSidebarExpanded();
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
         const routeMap: Record<string, string> = {
           '1': '/home',
@@ -1386,8 +1404,8 @@ function AuthenticatedWorkspaceApp() {
 
         {/* Brand Emblem Header */}
         <div
-          className={`h-14 border-b border-slate-800/90 flex items-center ${
-            sidebarExpanded ? 'justify-between px-3' : 'justify-center px-2'
+          className={`h-12 border-b border-slate-800/90 flex items-center ${
+            sidebarExpanded ? 'px-3' : 'justify-center px-2'
           }`}
         >
           <button
@@ -1396,12 +1414,12 @@ function AuthenticatedWorkspaceApp() {
             className="flex items-center gap-2.5 min-w-0 cursor-pointer group"
             title="NebulaLoom"
           >
-            <NebulaLoomLogo size={36} className="shadow-md rounded-xl group-hover:scale-105 transition" />
+            <NebulaLoomLogo size={32} className="shadow-md rounded-xl group-hover:scale-105 transition shrink-0" />
             {sidebarExpanded && (
               <div className="min-w-0 text-left">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold text-white tracking-tight">NebulaLoom</span>
-                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                  <span className="text-sm font-bold text-white tracking-tight truncate">NebulaLoom</span>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
                     {CLIENT_VERSION_TAG}
                   </span>
                 </div>
@@ -1413,17 +1431,6 @@ function AuthenticatedWorkspaceApp() {
               </div>
             )}
           </button>
-
-          {sidebarExpanded && (
-            <button
-              type="button"
-              onClick={() => setSidebarExpanded(false)}
-              title={l('收起为精简导航轨 (⌘B)', 'Collapse to App Rail (⌘B)')}
-              className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
-          )}
         </div>
 
         {/* Navigation Destinations */}
@@ -1713,23 +1720,12 @@ function AuthenticatedWorkspaceApp() {
           )}
         </nav>
 
-        {/* Bottom Rail Utility & Avatar Profile Trigger */}
+        {/* Bottom Rail Avatar Profile Trigger */}
         <div
           className={`p-2 border-t border-slate-800/90 flex ${
-            sidebarExpanded ? 'items-center justify-between gap-2' : 'flex-col items-center gap-2'
+            sidebarExpanded ? 'items-center justify-between gap-2' : 'justify-center'
           }`}
         >
-          {!sidebarExpanded && (
-            <button
-              type="button"
-              onClick={() => setSidebarExpanded(true)}
-              title={l('展开完整菜单 (⌘B)', 'Expand Menu (⌘B)')}
-              className="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
-            >
-              <PanelLeftOpen className="w-4 h-4" />
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {
@@ -2017,6 +2013,24 @@ function AuthenticatedWorkspaceApp() {
             data-tauri-drag-region
             className="flex items-center gap-2 min-w-0 shrink overflow-hidden"
           >
+            <button
+              type="button"
+              onClick={toggleSidebarExpanded}
+              aria-expanded={sidebarExpanded}
+              title={
+                sidebarExpanded
+                  ? l('收起侧边栏 (⌘B)', 'Collapse Sidebar (⌘B)')
+                  : l('展开侧边栏 (⌘B)', 'Expand Sidebar (⌘B)')
+              }
+              className="p-1.5 -ml-1 rounded-lg hover:bg-slate-800/80 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
+            >
+              {sidebarExpanded ? (
+                <PanelLeftClose className="w-4 h-4" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4" />
+              )}
+            </button>
+            <span className="h-4 w-px bg-slate-800 shrink-0" aria-hidden="true" />
             <span data-tauri-drag-region className="text-sm font-semibold text-white truncate">
               {currentNavTitle}
             </span>
