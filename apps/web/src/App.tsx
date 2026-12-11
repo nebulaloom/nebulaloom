@@ -140,6 +140,7 @@ const BaseView = lazyWithRetry(() => import('./views/BaseView').then((m) => ({ d
 const CalendarView = lazyWithRetry(() => import('./views/CalendarView').then((m) => ({ default: m.CalendarView })));
 const CustomPluginView = lazyWithRetry(() => import('./views/CustomPluginView').then((m) => ({ default: m.CustomPluginView })));
 const HarnessAndStudioView = lazyWithRetry(() => import('./views/HarnessAndStudioView').then((m) => ({ default: m.HarnessAndStudioView })));
+const PluginStudioWorkbenchView = lazyWithRetry(() => import('./views/PluginStudioWorkbenchView').then((m) => ({ default: m.PluginStudioWorkbenchView })));
 const IntegrationsView = lazyWithRetry(() => import('./views/IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
 const MailView = lazyWithRetry(() => import('./views/MailView').then((m) => ({ default: m.MailView })));
 const MinutesView = lazyWithRetry(() => import('./views/MinutesView').then((m) => ({ default: m.MinutesView })));
@@ -213,6 +214,7 @@ function detectInitialRoute(): string {
     '/automation',
     '/org',
     '/integrations',
+    '/studio',
     '/harness',
     '/plugins',
     '/settings',
@@ -650,7 +652,13 @@ function AuthenticatedWorkspaceApp() {
       }
       setRoute((cur) => {
         const base = cur.split('?')[0] ?? cur;
-        if (base === '/home' || base === '/harness' || base === '/plugins' || base === '/settings') {
+        if (
+          base === '/home' ||
+          base === '/studio' ||
+          base === '/harness' ||
+          base === '/plugins' ||
+          base === '/settings'
+        ) {
           return cur;
         }
         const exists = data.navItems.some((n) => n.route === base);
@@ -1109,8 +1117,10 @@ function AuthenticatedWorkspaceApp() {
     const section =
       baseRoute === '/home'
         ? l('工作台', 'Workbench')
-        : baseRoute === '/harness'
-          ? 'AI Studio'
+        : baseRoute === '/studio'
+          ? l('插件工坊', 'Plugin Studio')
+          : baseRoute === '/harness'
+            ? 'AI Studio'
           : baseRoute === '/plugins'
             ? l('插件与安全', 'Plugins')
             : baseRoute === '/settings'
@@ -1207,6 +1217,17 @@ function AuthenticatedWorkspaceApp() {
       setMountedTabs((prev) => (prev[base] ? prev : { ...prev, [base]: true }));
     }
     setRoute(nextRoute);
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      window.location.pathname + window.location.search !== nextRoute
+    ) {
+      try {
+        window.history.replaceState({}, '', nextRoute);
+      } catch {
+        // ignore restricted history environments
+      }
+    }
     setMobileDrawerOpen(false);
     setAppsLauncherOpen(false);
     setProfileMenuOpen(false);
@@ -1220,6 +1241,7 @@ function AuthenticatedWorkspaceApp() {
 
   const currentNavTitle = (() => {
     if (routePath === '/home') return l('工作台', 'Workbench');
+    if (routePath === '/studio') return l('零代码插件工坊', 'Plugin Studio');
     if (routePath === '/harness') return 'AI Harness / Studio';
     if (routePath === '/plugins') return l('插件与安全中心', 'Plugins & Security');
     if (routePath === '/settings') return l('外观与偏好设置', 'Themes & Settings');
@@ -1247,6 +1269,7 @@ function AuthenticatedWorkspaceApp() {
     if (routeVal === '/openclaw') return 'Claw';
     if (routeVal === '/integrations') return l('机器人', 'Bots');
     if (routeVal === '/org') return l('组织', 'Org');
+    if (routeVal === '/studio') return l('工坊', 'Studio');
     if (routeVal === '/harness') return 'AI';
     if (routeVal === '/plugins') return l('插件', 'Apps');
     if (routeVal === '/settings') return l('设置', 'Prefs');
@@ -3277,6 +3300,16 @@ function AuthenticatedWorkspaceApp() {
               onToast={showToast}
             />
           )}
+          {routePath === '/studio' && (
+            <PluginStudioWorkbenchView
+              bootstrap={bootstrap}
+              onRefreshBootstrap={async () => {
+                await loadBootstrap();
+              }}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
           {routePath === '/harness' && (
             <HarnessAndStudioView
               bootstrap={bootstrap}
@@ -3289,6 +3322,7 @@ function AuthenticatedWorkspaceApp() {
             <PluginsAndSecurityView
               bootstrap={bootstrap}
               onRefresh={() => void loadBootstrap()}
+              onNavigate={(r) => navigateTo(r)}
               onToast={showToast}
             />
           )}

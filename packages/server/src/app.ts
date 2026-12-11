@@ -202,6 +202,7 @@ export async function createNebulaLoomServer(
   });
   const agentHarness = new AgentHarness(kernel, modelGateway);
   const pluginStudio = new PluginStudio(kernel, modelGateway);
+  await pluginStudio.init();
   const hubClient = new HubFederationClient(kernel, {
     defaultHubUrl: options.hubUrl,
     fetchFn: options.hubFetchFn,
@@ -2351,11 +2352,281 @@ export async function createNebulaLoomServer(
 
   // ==================== Plugin Studio ====================
 
+  app.get('/api/studio/catalog', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      pluginStudio.assertStudioAuthoringAllowed(principal);
+      const canInstallWorkspace = kernel.policy.evaluate({
+        principal,
+        requiredPermission: 'core.plugins.manage',
+      }).allowed;
+      const enabledWorkspacePlugins = kernel
+        .listPlugins(principal)
+        .filter((p) => p.status === 'enabled')
+        .map((p) => ({
+          id: p.manifest.id,
+          name: p.manifest.name,
+          origin: p.origin,
+          installScope: p.installScope ?? 'workspace',
+          editable: p.origin !== 'official',
+        }));
+      return c.json({
+        blueprints: pluginStudio.listBlueprints(),
+        quickEnhancements: pluginStudio.listQuickEnhancements(),
+        enabledWorkspacePlugins,
+        canInstallWorkspace,
+        canInstallPersonal: true,
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.get('/api/studio/drafts', async (c) => {
     try {
       const principal = await requirePrincipal(c);
       pluginStudio.assertStudioAuthoringAllowed(principal);
       return c.json({ drafts: pluginStudio.listDrafts(principal) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/blueprint', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        blueprintId?: string;
+        name?: string;
+        description?: string;
+        pluginId?: string;
+      };
+      const draft = await pluginStudio.createDraftFromBlueprint({
+        blueprintId: body.blueprintId || 'custom-blank',
+        name: body.name,
+        description: body.description,
+        pluginId: body.pluginId,
+        principal,
+      });
+      return c.json({ draft }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/import', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        sourceCode: string;
+        name?: string;
+        prompt?: string;
+      };
+      const draft = await pluginStudio.createDraftFromSource({
+        sourceCode: body.sourceCode,
+        name: body.name,
+        prompt: body.prompt,
+        principal,
+      });
+      return c.json({ draft }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/fork', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        pluginId: string;
+        mode?: 'edit' | 'fork';
+        newName?: string;
+      };
+      const draft = await pluginStudio.forkInstalledPlugin({
+        pluginId: body.pluginId,
+        mode: body.mode ?? 'edit',
+        newName: body.newName,
+        principal,
+      });
+      return c.json({ draft }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.delete('/api/studio/drafts/:draftId', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      pluginStudio.assertStudioAuthoringAllowed(principal);
+      const res = await pluginStudio.deleteDraft(c.req.param('draftId'), principal);
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.patch('/api/studio/drafts/:draftId/meta', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        name?: string;
+        description?: string;
+        icon?: string;
+        navLabel?: string;
+        customTests?: Array<{
+          id: string;
+          name: string;
+          kind: 'action' | 'tool';
+          target: string;
+          role?: 'owner' | 'manager' | 'member' | 'intern';
+          payload: Record<string, unknown>;
+          expectOk?: boolean;
+          expectContains?: string;
+        }>;
+      };
+      const draft = await pluginStudio.updateDraftVisualMeta({
+        draftId: c.req.param('draftId'),
+        ...body,
+        principal,
+      });
+      return c.json({ draft });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/sandbox/boot', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        mode?: 'sandbox' | 'live';
+        allowLiveWrites?: boolean;
+        allowLiveNetwork?: boolean;
+        reset?: boolean;
+        tab?: string;
+        search?: string;
+        role?: 'owner' | 'manager' | 'member' | 'intern';
+      };
+      const draftId = c.req.param('draftId');
+      const state = await pluginStudio.getSandboxState(draftId, principal, {
+        mode: body.mode,
+        allowLiveWrites: body.allowLiveWrites,
+        allowLiveNetwork: body.allowLiveNetwork,
+        reset: body.reset,
+      });
+      let page: unknown = null;
+      let pageError: string | undefined;
+      if (state.setupOk && state.registeredActions.includes('render_page')) {
+        try {
+          const rendered = await pluginStudio.invokeSandboxAction(draftId, principal, {
+            action: 'render_page',
+            payload: { tab: body.tab ?? 'all', search: body.search ?? '' },
+            role: body.role,
+            mode: body.mode,
+            allowLiveWrites: body.allowLiveWrites,
+            allowLiveNetwork: body.allowLiveNetwork,
+          });
+          page = rendered.result;
+          return c.json({ state: rendered.state, page });
+        } catch (err) {
+          pageError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      return c.json({ state, page, pageError });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/studio/drafts/:draftId/sandbox/state', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const state = await pluginStudio.getSandboxState(c.req.param('draftId'), principal);
+      return c.json({ state });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/sandbox/action', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        action: string;
+        payload?: Record<string, unknown>;
+        role?: 'owner' | 'manager' | 'member' | 'intern';
+        mode?: 'sandbox' | 'live';
+        allowLiveWrites?: boolean;
+        allowLiveNetwork?: boolean;
+        refreshPage?: boolean;
+        tab?: string;
+        search?: string;
+      };
+      const draftId = c.req.param('draftId');
+      const outcome = await pluginStudio.invokeSandboxAction(draftId, principal, {
+        action: body.action,
+        payload: body.payload,
+        role: body.role,
+        mode: body.mode,
+        allowLiveWrites: body.allowLiveWrites,
+        allowLiveNetwork: body.allowLiveNetwork,
+      });
+      let page: unknown = undefined;
+      let latestState = outcome.state;
+      if (body.refreshPage && outcome.state.registeredActions.includes('render_page')) {
+        const rendered = await pluginStudio.invokeSandboxAction(draftId, principal, {
+          action: 'render_page',
+          payload: { tab: body.tab ?? 'all', search: body.search ?? '' },
+          role: body.role,
+          mode: body.mode,
+          allowLiveWrites: body.allowLiveWrites,
+          allowLiveNetwork: body.allowLiveNetwork,
+        });
+        page = rendered.result;
+        latestState = rendered.state;
+      }
+      return c.json({ result: outcome.result, durationMs: outcome.durationMs, state: latestState, page });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/sandbox/tool', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        tool: string;
+        args?: Record<string, unknown>;
+        role?: 'owner' | 'manager' | 'member' | 'intern';
+        mode?: 'sandbox' | 'live';
+        allowLiveWrites?: boolean;
+        allowLiveNetwork?: boolean;
+      };
+      const outcome = await pluginStudio.invokeSandboxTool(c.req.param('draftId'), principal, body);
+      return c.json(outcome);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/studio/drafts/:draftId/test', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        mode?: 'sandbox' | 'live';
+        customCases?: Array<{
+          id: string;
+          name: string;
+          kind: 'action' | 'tool';
+          target: string;
+          role?: 'owner' | 'manager' | 'member' | 'intern';
+          payload: Record<string, unknown>;
+          expectOk?: boolean;
+          expectContains?: string;
+        }>;
+      };
+      const outcome = await pluginStudio.runDraftTestSuite(c.req.param('draftId'), principal, body);
+      return c.json(outcome);
     } catch (err) {
       return handleError(c, err);
     }
@@ -2559,8 +2830,13 @@ export async function createNebulaLoomServer(
   app.post('/api/studio/drafts/:draftId/publish', async (c) => {
     try {
       const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        installScope?: 'workspace' | 'personal';
+        autoEnable?: boolean;
+      };
       const outcome = await pluginStudio.publishDraft(c.req.param('draftId'), principal, {
-        autoEnable: true,
+        autoEnable: body.autoEnable ?? true,
+        installScope: body.installScope,
       });
       return c.json(outcome);
     } catch (err) {

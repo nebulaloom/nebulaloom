@@ -106,6 +106,7 @@ export interface RegisterPluginOptions {
   licenseToken?: string;
   grantedPermissions?: string[];
   grantedHosts?: string[];
+  ownerUserId?: string;
 }
 
 interface InternalPluginEntry {
@@ -454,6 +455,7 @@ export class NebulaLoomKernel {
           origin: b.origin as InstalledPluginRecord['origin'],
           signedEnvelope,
           bundleSha256: sha256Hex(b.sourceCode),
+          ownerUserId: b.ownerUserId,
         });
         restoredBundles++;
       } catch (err) {
@@ -670,6 +672,8 @@ export class NebulaLoomKernel {
       installedAt: existing?.record.installedAt ?? now,
       updatedAt: now,
       origin: options.origin ?? 'local',
+      ownerUserId: options.ownerUserId,
+      installScope: options.ownerUserId ? 'personal' : 'workspace',
     };
 
     if (existing && existing.record.status === 'enabled') {
@@ -713,12 +717,27 @@ export class NebulaLoomKernel {
       grantedPermissions?: string[];
       grantedHosts?: string[];
       licenseToken?: string;
+      installScope?: 'workspace' | 'personal';
     }
   ): Promise<{ record: InstalledPluginRecord; permissionDiff: PermissionDiff }> {
-    this.policy.assertAllowed({
+    const isPersonal = options?.installScope === 'personal';
+    const isAdmin = this.policy.evaluate({
       principal: actor,
       requiredPermission: 'core.plugins.manage',
-    });
+    }).allowed;
+
+    if (!isPersonal) {
+      this.policy.assertAllowed({
+        principal: actor,
+        requiredPermission: 'core.plugins.manage',
+      });
+    } else if (!isAdmin) {
+      // Any authenticated workspace member can self-install a safe personal Studio plugin for themselves
+      this.policy.assertAllowed({
+        principal: actor,
+        requiredPermission: 'core.ai.use',
+      });
+    }
 
     const plugin = this.useWorkerThreadsForUntrusted
       ? createWorkerSandboxedPlugin(sourceCode, {
@@ -727,6 +746,37 @@ export class NebulaLoomKernel {
           },
         })
       : loadSandboxedPluginModule(sourceCode, 'studio-plugin.js');
+
+    if (isPersonal) {
+      const existing = this.plugins.get(plugin.manifest.id);
+      if (existing && (existing.record.origin === 'official' || existing.record.ownerUserId !== actor.id)) {
+        const err = new Error(
+          `插件 ID "${plugin.manifest.id}" 已被系统或其他成员占用，请更换插件 ID 后安装到个人空间`
+        );
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      if (!isAdmin) {
+        const requested = options?.grantedPermissions ?? plugin.manifest.permissions.request;
+        const forbiddenPerm = requested.find(
+          (p) => p === '*' || /^(core|org|auth)\./i.test(p)
+        );
+        if (forbiddenPerm) {
+          const err = new Error(
+            `个人安装不允许申请特权权限 "${forbiddenPerm}"，请联系管理员审核安装到全工作空间`
+          );
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        if (plugin.manifest.network.allowPrivateNetwork) {
+          const err = new Error('个人安装不允许开启内网直连权限（allowPrivateNetwork），请联系管理员审核');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+      }
+    }
+
+    const ownerUserId = isPersonal ? actor.id : undefined;
     const bundleSha256 = sha256Hex(sourceCode);
     const result = await this.registerPlugin(plugin, {
       origin: options?.origin ?? 'studio',
@@ -735,6 +785,7 @@ export class NebulaLoomKernel {
       licenseToken: options?.licenseToken,
       grantedPermissions: options?.grantedPermissions,
       grantedHosts: options?.grantedHosts,
+      ownerUserId,
     });
 
     if (options?.signedEnvelope && !result.record.signatureValid) {
@@ -751,12 +802,14 @@ export class NebulaLoomKernel {
       signedEnvelopeJson: options?.signedEnvelope
         ? JSON.stringify(options.signedEnvelope)
         : undefined,
+      ownerUserId,
     });
 
     await this.persistEntryState(this.plugins.get(plugin.manifest.id)!);
 
     if (options?.autoEnable) {
-      const enabled = await this.enablePlugin(plugin.manifest.id, actor, {
+      const enableActor = isPersonal && !isAdmin ? LOCAL_OWNER_PRINCIPAL : actor;
+      const enabled = await this.enablePlugin(plugin.manifest.id, enableActor, {
         grantedPermissions: options.grantedPermissions,
         grantedHosts: options.grantedHosts,
         licenseToken: options.licenseToken,
@@ -764,6 +817,12 @@ export class NebulaLoomKernel {
       return { record: enabled, permissionDiff: result.permissionDiff };
     }
     return result;
+  }
+
+  /** Returns persisted JS source code for an installed sandboxed/studio plugin (for Fork / Edit in Studio) */
+  async getInstalledPluginSource(pluginId: string): Promise<string | null> {
+    const bundle = await this.db.loadPluginBundle(pluginId);
+    return bundle?.sourceCode ?? null;
   }
 
   /**
@@ -1545,6 +1604,16 @@ export class NebulaLoomKernel {
     principal: Principal,
     sourcePluginId?: string
   ): Promise<TOutput> {
+    const entry = this.plugins.get(targetPluginId);
+    if (
+      entry?.record.ownerUserId &&
+      principal?.type !== 'system' &&
+      principal?.id !== entry.record.ownerUserId
+    ) {
+      const err = new Error(`Plugin "${targetPluginId}" is a private personal plugin`);
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
     const key = `${targetPluginId}:${actionName}`;
     const registered = this.actions.get(key);
     if (!registered) {
@@ -1957,8 +2026,16 @@ export class NebulaLoomKernel {
 
   // ==================== Queries & Realtime ====================
 
-  listPlugins(): InstalledPluginRecord[] {
-    return [...this.plugins.values()].map((e) => ({ ...e.record }));
+  listPlugins(principal?: Principal | null): InstalledPluginRecord[] {
+    return [...this.plugins.values()]
+      .filter(
+        (e) =>
+          !e.record.ownerUserId ||
+          !principal ||
+          principal.type === 'system' ||
+          principal.id === e.record.ownerUserId
+      )
+      .map((e) => ({ ...e.record }));
   }
 
   getPlugin(pluginId: string): InstalledPluginRecord | undefined {
@@ -2069,6 +2146,12 @@ export class NebulaLoomKernel {
     const navItems: Array<NavItem & { pluginId: string }> = [];
     for (const entry of this.plugins.values()) {
       if (entry.record.status !== 'enabled') continue;
+      if (
+        entry.record.ownerUserId &&
+        (!principal || (principal.type !== 'system' && principal.id !== entry.record.ownerUserId))
+      ) {
+        continue;
+      }
       for (const item of entry.record.manifest.ui.navItems) {
         if (
           !item.requiredPermission ||
@@ -2082,11 +2165,16 @@ export class NebulaLoomKernel {
 
     const slotsRecord: Record<string, Array<SlotContribution & { pluginId: string }>> = {};
     for (const [targetSlot, contributions] of this.slots.entries()) {
-      slotsRecord[targetSlot] = contributions.filter(
-        (c) =>
+      slotsRecord[targetSlot] = contributions.filter((c) => {
+        const ownerId = this.plugins.get(c.pluginId)?.record.ownerUserId;
+        if (ownerId && (!principal || (principal.type !== 'system' && principal.id !== ownerId))) {
+          return false;
+        }
+        return (
           !c.requiredPermission ||
           (principal && this.policy.evaluate({ principal, requiredPermission: c.requiredPermission }).allowed)
-      );
+        );
+      });
     }
 
     const workspaces: WorkspaceSummary[] =
@@ -2156,7 +2244,7 @@ export class NebulaLoomKernel {
       slots: slotsRecord,
       intents: this.listIntents(principal),
       declaredPermissions: this.listDeclaredPermissions(),
-      plugins: this.listPlugins(),
+      plugins: this.listPlugins(principal),
     };
   }
 

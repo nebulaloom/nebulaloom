@@ -1158,6 +1158,15 @@ export function HarnessAndStudioView({
                 <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                 Coding-Agent Plugin Studio
               </span>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/studio')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  ✨ {l('打开全新零代码插件工坊（真预览 · 本机数据联调）→', 'Open New Zero-Code Plugin Studio →')}
+                </button>
+              )}
               <select
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}

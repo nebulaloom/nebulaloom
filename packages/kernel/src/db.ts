@@ -26,6 +26,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_entity_links\b/i,
   /\bcore_domain_events\b/i,
   /\bcore_scheduled_jobs\b/i,
+  /\bcore_studio_drafts\b/i,
   /\bpublic\s*\./i,
   /\bpg_catalog\s*\./i,
   /\binformation_schema\s*\./i,
@@ -135,8 +136,21 @@ export class KernelDatabase {
         origin TEXT NOT NULL,
         source_code TEXT NOT NULL,
         signed_envelope_json TEXT,
+        owner_user_id TEXT,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE core_plugin_bundles ADD COLUMN IF NOT EXISTS owner_user_id TEXT;
+
+      CREATE TABLE IF NOT EXISTS core_studio_drafts (
+        draft_id TEXT PRIMARY KEY,
+        plugin_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL DEFAULT 'ws_default',
+        created_by TEXT NOT NULL,
+        draft_json TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_studio_drafts_owner
+        ON core_studio_drafts (created_by, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS core_plugin_snapshots (
         id TEXT PRIMARY KEY,
@@ -305,12 +319,20 @@ export class KernelDatabase {
       return this.backend.queryInSchema<T>(schemaName, sql, params, roleName);
     };
 
+    const queryOne = async <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<T | null> => {
+      const rows = await query<T>(sql, params);
+      return rows[0] ?? null;
+    };
+
     const exec = async (sql: string): Promise<void> => {
       assertPluginSqlIsolated(sql, schemaName);
       await this.backend.execInSchema(schemaName, sql, roleName);
     };
 
-    return { schemaName, query, exec };
+    return { schemaName, query, queryOne, exec };
   }
 
   createVaultStore(): SecretVaultStore {
@@ -495,16 +517,24 @@ export class KernelDatabase {
     origin: string;
     sourceCode: string;
     signedEnvelopeJson?: string;
+    ownerUserId?: string;
   }): Promise<void> {
     await this.coreQuery(
-      `INSERT INTO core_plugin_bundles (plugin_id, origin, source_code, signed_envelope_json, updated_at)
-       VALUES ($1, $2, $3, $4, NOW())
+      `INSERT INTO core_plugin_bundles (plugin_id, origin, source_code, signed_envelope_json, owner_user_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
        ON CONFLICT (plugin_id) DO UPDATE SET
          origin = EXCLUDED.origin,
          source_code = EXCLUDED.source_code,
          signed_envelope_json = EXCLUDED.signed_envelope_json,
+         owner_user_id = EXCLUDED.owner_user_id,
          updated_at = NOW()`,
-      [bundle.pluginId, bundle.origin, bundle.sourceCode, bundle.signedEnvelopeJson ?? null]
+      [
+        bundle.pluginId,
+        bundle.origin,
+        bundle.sourceCode,
+        bundle.signedEnvelopeJson ?? null,
+        bundle.ownerUserId ?? null,
+      ]
     );
   }
 
@@ -513,12 +543,14 @@ export class KernelDatabase {
     origin: string;
     sourceCode: string;
     signedEnvelopeJson?: string;
+    ownerUserId?: string;
   } | null> {
     const rows = await this.coreQuery<{
       plugin_id: string;
       origin: string;
       source_code: string;
       signed_envelope_json: string | null;
+      owner_user_id?: string | null;
     }>('SELECT * FROM core_plugin_bundles WHERE plugin_id = $1 LIMIT 1', [pluginId]);
     const r = rows[0];
     if (!r) return null;
@@ -527,7 +559,44 @@ export class KernelDatabase {
       origin: r.origin,
       sourceCode: r.source_code,
       signedEnvelopeJson: r.signed_envelope_json ?? undefined,
+      ownerUserId: r.owner_user_id ?? undefined,
     };
+  }
+
+  async saveStudioDraft(row: {
+    draftId: string;
+    pluginId: string;
+    workspaceId: string;
+    createdBy: string;
+    draftJson: string;
+  }): Promise<void> {
+    await this.coreQuery(
+      `INSERT INTO core_studio_drafts (draft_id, plugin_id, workspace_id, created_by, draft_json, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (draft_id) DO UPDATE SET
+         plugin_id = EXCLUDED.plugin_id,
+         workspace_id = EXCLUDED.workspace_id,
+         draft_json = EXCLUDED.draft_json,
+         updated_at = NOW()`,
+      [row.draftId, row.pluginId, row.workspaceId, row.createdBy, row.draftJson]
+    );
+  }
+
+  async loadStudioDrafts(): Promise<Array<{ draftId: string; draftJson: string; updatedAt: string }>> {
+    const rows = await this.coreQuery<{
+      draft_id: string;
+      draft_json: string;
+      updated_at: Date | string;
+    }>('SELECT draft_id, draft_json, updated_at FROM core_studio_drafts ORDER BY updated_at ASC');
+    return rows.map((r) => ({
+      draftId: r.draft_id,
+      draftJson: r.draft_json,
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+    }));
+  }
+
+  async deleteStudioDraft(draftId: string): Promise<void> {
+    await this.coreQuery('DELETE FROM core_studio_drafts WHERE draft_id = $1', [draftId]);
   }
 
   async savePluginSnapshot(snapshot: {
@@ -660,6 +729,7 @@ export class KernelDatabase {
       origin: string;
       sourceCode: string;
       signedEnvelopeJson?: string;
+      ownerUserId?: string;
     }>
   > {
     const rows = await this.coreQuery<{
@@ -667,12 +737,14 @@ export class KernelDatabase {
       origin: string;
       source_code: string;
       signed_envelope_json: string | null;
+      owner_user_id?: string | null;
     }>('SELECT * FROM core_plugin_bundles ORDER BY updated_at ASC');
     return rows.map((r) => ({
       pluginId: r.plugin_id,
       origin: r.origin,
       sourceCode: r.source_code,
       signedEnvelopeJson: r.signed_envelope_json ?? undefined,
+      ownerUserId: r.owner_user_id ?? undefined,
     }));
   }
 

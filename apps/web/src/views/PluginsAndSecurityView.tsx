@@ -89,10 +89,12 @@ interface AuditEntry {
 export function PluginsAndSecurityView({
   bootstrap,
   onRefresh,
+  onNavigate,
   onToast,
 }: {
   bootstrap: BootstrapData;
   onRefresh: () => void;
+  onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l } = useI18n();
@@ -645,7 +647,17 @@ export function PluginsAndSecurityView({
           </p>
         </div>
 
-        <div className="flex flex-nowrap overflow-x-auto no-scrollbar rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/studio')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-xs font-semibold text-white shadow cursor-pointer whitespace-nowrap"
+            >
+              ✨ {l('打开零代码插件工坊', 'Build Plugin (No-Code Studio)')}
+            </button>
+          )}
+          <div className="flex flex-nowrap overflow-x-auto no-scrollbar rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full shrink-0">
           <button
             onClick={() => setTab('plugins')}
             className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
@@ -675,6 +687,7 @@ export function PluginsAndSecurityView({
           >
             {l('安全防火墙与审计链', 'Firewall & Audit')}
           </button>
+          </div>
         </div>
       </div>
 
@@ -909,6 +922,17 @@ export function PluginsAndSecurityView({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" /> {l('导出数据', 'Export Data')}
+                    </button>
+                  )}
+
+                  {onNavigate && p.origin !== 'official' && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/studio?edit=${encodeURIComponent(p.manifest.id)}`)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-300 text-xs cursor-pointer"
+                      title={l('在插件工坊中继续对话改造、预览和测试', 'Open in Plugin Studio to iterate & live-test')}
+                    >
+                      ✨ {l('在工坊改造', 'Edit in Studio')}
                     </button>
                   )}
 

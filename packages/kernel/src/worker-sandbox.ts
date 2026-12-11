@@ -54,6 +54,7 @@ function buildWorkerPluginContext(manifest) {
     db: {
       schemaName: 'isolated',
       query: (sql, params) => callHost('db.query', sql, params || []),
+      queryOne: (sql, params) => callHost('db.query', sql, params || []).then((rows) => (Array.isArray(rows) && rows[0] ? rows[0] : null)),
       exec: (sql) => callHost('db.exec', sql),
     },
     secrets: {

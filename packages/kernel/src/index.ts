@@ -6,6 +6,7 @@ export * from './push-gateway.js';
 export * from './ephemeral.js';
 export * from './default-identity.js';
 export * from './sandbox-worker.js';
+export * from './studio-sandbox.js';
 export * from './worker-sandbox.js';
 export * from './search.js';
 export * from './storage.js';

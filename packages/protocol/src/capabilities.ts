@@ -401,6 +401,9 @@ export interface InstalledPluginRecord {
   updatedAt: string;
   lastError?: string;
   origin: 'official' | 'marketplace' | 'studio' | 'local';
+  /** When set, this plugin is installed privately for this user (no admin required) */
+  ownerUserId?: string;
+  installScope?: 'workspace' | 'personal';
 }
 
 export interface PermissionDiff {

@@ -6,6 +6,7 @@ const STORAGE_KEY = 'nebulaloom_locale';
 
 const NAV_LABELS_EN: Record<string, string> = {
   'core-home': 'Workbench',
+  'core-studio': 'Plugin Studio',
   'core-harness': 'AI Studio',
   'core-plugins': 'Plugins & Security',
   'core-settings': 'Themes & Settings',

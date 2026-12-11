@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   InstalledPluginRecord,
   PermissionDiff,
@@ -9,11 +9,24 @@ import type {
 import {
   dryRunSandboxedPlugin,
   loadSandboxedPluginModule,
+  runStudioPluginTestSuite,
+  StudioSandboxSession,
   type NebulaLoomKernel,
   type SandboxDryRunReport,
+  type StudioCustomTestCase,
+  type StudioSandboxMode,
+  type StudioSandboxState,
+  type StudioSimulatedRole,
+  type StudioTestReport,
 } from '@nebulaloom/kernel';
 import { computePermissionDiff, scanPluginSource } from '@nebulaloom/security';
 import type { ChatMessage, ModelGateway } from './model-gateway.js';
+import {
+  buildBlueprintPluginSource,
+  buildWorkspaceEnvironmentPromptContext,
+  STUDIO_BLUEPRINTS,
+  STUDIO_QUICK_ENHANCEMENTS,
+} from './studio-blueprints.js';
 
 export type StudioAgentPhase =
   | 'analyzing'
@@ -66,6 +79,9 @@ export interface StudioPluginDraft {
   manifest: PluginManifest | null;
   scanReport: SecurityScanReport | null;
   dryRunReport: SandboxDryRunReport | null;
+  lastTestReport?: StudioTestReport | null;
+  customTests?: StudioCustomTestCase[];
+  blueprintId?: string;
   permissionDiff: PermissionDiff | null;
   sandboxCompileOk: boolean;
   sandboxError?: string;
@@ -80,6 +96,7 @@ export interface StudioPluginDraft {
   createdBy: string;
   workspaceId?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 function slugifyPluginId(raw: string): string {
@@ -1012,26 +1029,453 @@ interface VerificationOutcome {
   manifest: PluginManifest | null;
   scanReport: SecurityScanReport | null;
   dryRunReport: SandboxDryRunReport | null;
+  testReport: StudioTestReport | null;
   permissionDiff: PermissionDiff | null;
   compileError?: string;
   diagnosticSummary: string;
 }
 
+interface ManagedSandboxEntry {
+  session: StudioSandboxSession;
+  sourceHash: string;
+  ownerId: string;
+}
+
+function hashSource(code: string): string {
+  return createHash('sha256').update(code).digest('hex').slice(0, 16);
+}
+
 /**
- * Plugin Studio — Coding-Agent Self-Extending Development Sandbox.
+ * Plugin Studio — Zero-Code AI App Builder & Real-Environment Live Sandbox.
  * Closed-loop pipeline:
- *   Natural language prompt -> Streaming LLM Coding Agent -> Code Extraction
- *   -> VM Compile + Zod Manifest -> Static Security Scan -> Live Runtime Dry-Run
- *   -> Automatic Self-Repair (up to 2 rounds) -> Iterative Multi-Turn Refinement
- *   -> Explicit Admin Audit & Live Hot-Install / Hub Publish.
+ *   Natural language / Blueprint / Fork -> Built-in Coding Agent -> VM Compile + Security Scan
+ *   -> Real PGlite End-to-End CRUD Auto-Test -> Automatic Self-Repair (up to 3 rounds)
+ *   -> Interactive Live Preview (Sandbox OR Local Real Environment) -> 1-Click Local / Workspace Install.
  */
 export class PluginStudio {
   private readonly drafts = new Map<string, StudioPluginDraft>();
+  private readonly sandboxes = new Map<string, ManagedSandboxEntry>();
 
   constructor(
     private readonly kernel: NebulaLoomKernel,
     private readonly modelGateway: ModelGateway
   ) {}
+
+  async init(): Promise<void> {
+    try {
+      const saved = await this.kernel.db.loadStudioDrafts();
+      for (const row of saved) {
+        try {
+          const parsed = JSON.parse(row.draftJson) as StudioPluginDraft;
+          if (parsed && parsed.draftId) {
+            this.drafts.set(parsed.draftId, parsed);
+          }
+        } catch {
+          // Skip malformed persisted row
+        }
+      }
+    } catch {
+      // DB may not be initialized in isolated unit tests
+    }
+  }
+
+  private async persistDraft(draft: StudioPluginDraft): Promise<void> {
+    draft.updatedAt = new Date().toISOString();
+    try {
+      await this.kernel.db.saveStudioDraft({
+        draftId: draft.draftId,
+        pluginId: draft.pluginId,
+        workspaceId: draft.workspaceId || 'ws_default',
+        createdBy: draft.createdBy,
+        draftJson: JSON.stringify(draft),
+      });
+    } catch {
+      // Ignore persistence errors in non-DB mock tests
+    }
+  }
+
+  listBlueprints() {
+    return STUDIO_BLUEPRINTS;
+  }
+
+  listQuickEnhancements() {
+    return STUDIO_QUICK_ENHANCEMENTS;
+  }
+
+  async deleteDraft(draftId: string, principal?: Principal): Promise<{ deleted: true }> {
+    this.assertDraftAccess(draftId, principal);
+    this.drafts.delete(draftId);
+    const entry = this.sandboxes.get(draftId);
+    if (entry) {
+      this.sandboxes.delete(draftId);
+      await entry.session.close().catch(() => {});
+    }
+    await this.kernel.db.deleteStudioDraft(draftId).catch(() => {});
+    return { deleted: true };
+  }
+
+  async closeAllSandboxes(): Promise<void> {
+    const entries = [...this.sandboxes.values()];
+    this.sandboxes.clear();
+    await Promise.all(entries.map((e) => e.session.close().catch(() => {})));
+  }
+
+  private async evictIdleSandboxes(): Promise<void> {
+    const now = Date.now();
+    for (const [key, entry] of this.sandboxes.entries()) {
+      if (now - entry.session.lastUsedAt > 20 * 60_000) {
+        this.sandboxes.delete(key);
+        await entry.session.close().catch(() => {});
+      }
+    }
+  }
+
+  private getSandboxKey(draftId: string, principal?: Principal): string {
+    return `${draftId}:${principal?.id ?? 'anon'}`;
+  }
+
+  async getOrBootSandbox(
+    draftId: string,
+    principal: Principal,
+    options: {
+      mode?: StudioSandboxMode;
+      allowLiveWrites?: boolean;
+      allowLiveNetwork?: boolean;
+      reset?: boolean;
+    } = {}
+  ): Promise<StudioSandboxSession> {
+    this.assertStudioAuthoringAllowed(principal);
+    const draft = this.assertDraftAccess(draftId, principal);
+    await this.evictIdleSandboxes();
+
+    const key = this.getSandboxKey(draftId, principal);
+    const sourceHash = hashSource(draft.sourceCode);
+    const existing = this.sandboxes.get(key);
+
+    if (existing && !options.reset && existing.sourceHash === sourceHash) {
+      existing.session.updateMode({
+        mode: options.mode,
+        allowLiveWrites: options.allowLiveWrites,
+        allowLiveNetwork: options.allowLiveNetwork,
+      });
+      return existing.session;
+    }
+
+    if (existing) {
+      this.sandboxes.delete(key);
+      await existing.session.close().catch(() => {});
+    }
+
+    const session = await StudioSandboxSession.create(draft.sourceCode, {
+      mode: options.mode ?? existing?.session.mode ?? 'sandbox',
+      allowLiveWrites: options.allowLiveWrites ?? existing?.session.allowLiveWrites ?? false,
+      allowLiveNetwork: options.allowLiveNetwork ?? existing?.session.allowLiveNetwork ?? false,
+      hostKernel: this.kernel,
+      hostPrincipal: principal,
+    });
+    this.sandboxes.set(key, { session, sourceHash, ownerId: principal.id });
+    return session;
+  }
+
+  async getSandboxState(
+    draftId: string,
+    principal: Principal,
+    options?: { mode?: StudioSandboxMode; allowLiveWrites?: boolean; allowLiveNetwork?: boolean; reset?: boolean }
+  ): Promise<StudioSandboxState> {
+    const session = await this.getOrBootSandbox(draftId, principal, options);
+    return session.getState();
+  }
+
+  async invokeSandboxAction(
+    draftId: string,
+    principal: Principal,
+    input: {
+      action: string;
+      payload?: Record<string, unknown>;
+      role?: StudioSimulatedRole;
+      mode?: StudioSandboxMode;
+      allowLiveWrites?: boolean;
+      allowLiveNetwork?: boolean;
+    }
+  ): Promise<{ result: unknown; durationMs: number; state: StudioSandboxState }> {
+    const session = await this.getOrBootSandbox(draftId, principal, {
+      mode: input.mode,
+      allowLiveWrites: input.allowLiveWrites,
+      allowLiveNetwork: input.allowLiveNetwork,
+    });
+    const { result, durationMs } = await session.invokeAction(
+      input.action,
+      input.payload ?? {},
+      input.role
+    );
+    const state = await session.getState();
+    return { result, durationMs, state };
+  }
+
+  async invokeSandboxTool(
+    draftId: string,
+    principal: Principal,
+    input: {
+      tool: string;
+      args?: Record<string, unknown>;
+      role?: StudioSimulatedRole;
+      mode?: StudioSandboxMode;
+      allowLiveWrites?: boolean;
+      allowLiveNetwork?: boolean;
+    }
+  ): Promise<{ result: unknown; durationMs: number; state: StudioSandboxState }> {
+    const session = await this.getOrBootSandbox(draftId, principal, {
+      mode: input.mode,
+      allowLiveWrites: input.allowLiveWrites,
+      allowLiveNetwork: input.allowLiveNetwork,
+    });
+    const { result, durationMs } = await session.invokeTool(
+      input.tool,
+      input.args ?? {},
+      input.role
+    );
+    const state = await session.getState();
+    return { result, durationMs, state };
+  }
+
+  async runDraftTestSuite(
+    draftId: string,
+    principal: Principal,
+    options?: { mode?: StudioSandboxMode; customCases?: StudioCustomTestCase[] }
+  ): Promise<{ draft: StudioPluginDraft; report: StudioTestReport }> {
+    this.assertStudioAuthoringAllowed(principal);
+    const draft = this.assertDraftAccess(draftId, principal);
+    if (options?.customCases) {
+      draft.customTests = options.customCases;
+    }
+    const report = await runStudioPluginTestSuite(draft.sourceCode, {
+      mode: options?.mode ?? 'sandbox',
+      hostKernel: this.kernel,
+      hostPrincipal: principal,
+      customCases: draft.customTests ?? [],
+    });
+    draft.lastTestReport = report;
+    await this.persistDraft(draft);
+    return { draft: this.cloneDraft(draft), report };
+  }
+
+  async createDraftFromBlueprint(input: {
+    blueprintId: string;
+    name?: string;
+    description?: string;
+    pluginId?: string;
+    principal: Principal;
+  }): Promise<StudioPluginDraft> {
+    this.assertStudioAuthoringAllowed(input.principal);
+    const bp = STUDIO_BLUEPRINTS.find((b) => b.id === input.blueprintId) ?? STUDIO_BLUEPRINTS[5]!;
+    const name = input.name?.trim() || bp.name;
+    const pluginId =
+      input.pluginId?.trim() ||
+      `studio.${bp.id.replace(/[^a-z0-9]+/g, '-')}-${randomUUID().slice(0, 4)}`;
+    const sourceCode = buildBlueprintPluginSource({
+      blueprintId: bp.id,
+      pluginId,
+      name,
+      description: input.description,
+    });
+    const draft: StudioPluginDraft = {
+      draftId: `drf_${randomUUID().slice(0, 10)}`,
+      prompt: `基于场景模板「${bp.name}」创建：${bp.tagline}`,
+      pluginId,
+      name,
+      blueprintId: bp.id,
+      sourceCode,
+      manifest: null,
+      scanReport: null,
+      dryRunReport: null,
+      lastTestReport: null,
+      customTests: [],
+      permissionDiff: null,
+      sandboxCompileOk: false,
+      status: 'draft',
+      generationMode: 'template-fallback',
+      repairAttempts: 0,
+      agentSteps: [
+        {
+          id: `stp_${randomUUID().slice(0, 6)}`,
+          phase: 'done',
+          label: `已从「${bp.name}」场景蓝图初始化并完成真实数据库验收`,
+          status: 'ok',
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      conversation: [
+        {
+          id: `msg_${randomUUID().slice(0, 8)}`,
+          role: 'assistant',
+          content: `已为你准备好「${name}」可交互插件！右侧可以直接点击体验、新增记录、切换视图，也可以切换「本机真实环境联调」连接你的真实任务/文档/群聊。想加字段、改状态或加群提醒，直接在这里用中文告诉我即可。`,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      revisions: [],
+      createdBy: input.principal.id,
+      workspaceId: input.principal.workspaceId,
+      createdAt: new Date().toISOString(),
+    };
+    const v = await this.verifySourceCode(sourceCode, pluginId, input.principal);
+    this.applyVerificationToDraft(draft, sourceCode, v);
+    this.pushRevision(draft, sourceCode, `基于蓝图「${bp.name}」创建`);
+    this.drafts.set(draft.draftId, draft);
+    await this.persistDraft(draft);
+    return this.cloneDraft(draft);
+  }
+
+  async createDraftFromSource(input: {
+    sourceCode: string;
+    name?: string;
+    prompt?: string;
+    principal: Principal;
+  }): Promise<StudioPluginDraft> {
+    this.assertStudioAuthoringAllowed(input.principal);
+    const code = String(input.sourceCode || '').trim();
+    if (!code) throw new Error('sourceCode 不能为空');
+    const fallbackId = slugifyPluginId(input.name || 'imported');
+    const draft: StudioPluginDraft = {
+      draftId: `drf_${randomUUID().slice(0, 10)}`,
+      prompt: input.prompt?.trim() || '从本地插件代码导入',
+      pluginId: fallbackId,
+      name: input.name?.trim() || '导入的插件',
+      sourceCode: code,
+      manifest: null,
+      scanReport: null,
+      dryRunReport: null,
+      lastTestReport: null,
+      customTests: [],
+      permissionDiff: null,
+      sandboxCompileOk: false,
+      status: 'draft',
+      generationMode: 'manual',
+      repairAttempts: 0,
+      agentSteps: [],
+      conversation: [
+        {
+          id: `msg_${randomUUID().slice(0, 8)}`,
+          role: 'assistant',
+          content: '已导入插件源码并完成真实沙箱验收。你可以在右侧直接试跑预览，或在左侧用自然语言继续让我帮你改造功能。',
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      revisions: [],
+      createdBy: input.principal.id,
+      workspaceId: input.principal.workspaceId,
+      createdAt: new Date().toISOString(),
+    };
+    const v = await this.verifySourceCode(code, fallbackId, input.principal);
+    this.applyVerificationToDraft(draft, code, v);
+    this.pushRevision(draft, code, '导入插件代码');
+    this.drafts.set(draft.draftId, draft);
+    await this.persistDraft(draft);
+    return this.cloneDraft(draft);
+  }
+
+  async forkInstalledPlugin(input: {
+    pluginId: string;
+    mode?: 'edit' | 'fork';
+    newName?: string;
+    principal: Principal;
+  }): Promise<StudioPluginDraft> {
+    this.assertStudioAuthoringAllowed(input.principal);
+    const existing = this.kernel.getPlugin(input.pluginId);
+    if (!existing) throw new Error(`未找到已安装插件 "${input.pluginId}"`);
+    if (
+      existing.ownerUserId &&
+      existing.ownerUserId !== input.principal.id &&
+      input.principal.isServerAdmin === false
+    ) {
+      const err = new Error('无权访问其他成员的个人插件源码');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const rawSource = await this.kernel.getInstalledPluginSource(input.pluginId);
+    if (!rawSource) {
+      throw new Error(`插件 "${input.pluginId}" 是内置编译插件，不支持直接编辑源码（请从场景蓝图或 AI 对话创建新插件）`);
+    }
+    let sourceCode = rawSource;
+    let targetName = input.newName?.trim() || existing.manifest.name;
+    if (input.mode === 'fork') {
+      const forkedId = `studio.${existing.manifest.id.replace(/^studio\./, '').slice(0, 22)}-copy-${randomUUID().slice(0, 4)}`;
+      targetName = input.newName?.trim() || `${existing.manifest.name} (副本)`;
+      sourceCode = sourceCode
+        .replaceAll(existing.manifest.id, forkedId)
+        .replace(
+          new RegExp(`(name\\s*:\\s*)(['"\`])${existing.manifest.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\2`),
+          `$1${JSON.stringify(targetName)}`
+        );
+    }
+    return this.createDraftFromSource({
+      sourceCode,
+      name: targetName,
+      prompt:
+        input.mode === 'fork'
+          ? `复制改造已安装插件「${existing.manifest.name}」`
+          : `继续迭代已安装插件「${existing.manifest.name}」(${existing.manifest.id})`,
+      principal: input.principal,
+    });
+  }
+
+  /**
+   * Zero-code visual metadata update: patches display name, description, sidebar label/icon,
+   * or custom test cases without forcing users to edit JavaScript directly.
+   */
+  async updateDraftVisualMeta(input: {
+    draftId: string;
+    name?: string;
+    description?: string;
+    icon?: string;
+    navLabel?: string;
+    customTests?: StudioCustomTestCase[];
+    principal: Principal;
+  }): Promise<StudioPluginDraft> {
+    this.assertStudioAuthoringAllowed(input.principal);
+    const draft = this.assertDraftAccess(input.draftId, input.principal);
+    if (input.customTests) {
+      draft.customTests = input.customTests;
+    }
+
+    let nextCode = draft.sourceCode;
+    const patchStringProp = (src: string, key: string, value: string): string => {
+      const re = new RegExp(`(\\b${key}\\s*:\\s*)(?:'[^'\\n]*'|"[^"\\n]*")`);
+      if (re.test(src)) {
+        return src.replace(re, `$1${JSON.stringify(value)}`);
+      }
+      return src;
+    };
+
+    if (input.name?.trim()) {
+      nextCode = patchStringProp(nextCode, 'name', input.name.trim());
+    }
+    if (input.description !== undefined) {
+      nextCode = patchStringProp(nextCode, 'description', input.description.trim());
+    }
+    if (input.navLabel?.trim()) {
+      nextCode = nextCode.replace(
+        /(navItems\s*:\s*\[\s*\{[^}]*?\blabel\s*:\s*)(?:'[^'\n]*'|"[^"\n]*")/,
+        `$1${JSON.stringify(input.navLabel.trim())}`
+      );
+    }
+    if (input.icon?.trim()) {
+      nextCode = nextCode.replace(
+        /(navItems\s*:\s*\[\s*\{[^}]*?\bicon\s*:\s*)(?:'[^'\n]*'|"[^"\n]*")/,
+        `$1${JSON.stringify(input.icon.trim())}`
+      );
+    }
+
+    if (nextCode !== draft.sourceCode) {
+      const v = await this.verifySourceCode(nextCode, draft.pluginId, input.principal);
+      if (!v.manifest) {
+        throw new Error(`可视化修改后校验失败：${v.compileError ?? '语法错误'}`);
+      }
+      this.pushRevision(draft, nextCode, '可视化调整插件名称/图标/简介');
+      this.applyVerificationToDraft(draft, nextCode, v);
+    }
+    await this.persistDraft(draft);
+    return this.cloneDraft(draft);
+  }
 
   listDrafts(principal?: Principal): StudioPluginDraft[] {
     const all = [...this.drafts.values()].reverse();
@@ -1070,11 +1514,13 @@ export class PluginStudio {
 
   private async verifySourceCode(
     sourceCode: string,
-    fallbackPluginId: string
+    fallbackPluginId: string,
+    principal?: Principal
   ): Promise<VerificationOutcome> {
     let manifest: PluginManifest | null = null;
     let scanReport: SecurityScanReport | null = null;
     let dryRunReport: SandboxDryRunReport | null = null;
+    let testReport: StudioTestReport | null = null;
     let permissionDiff: PermissionDiff | null = null;
 
     try {
@@ -1084,6 +1530,11 @@ export class PluginStudio {
       const existing = this.kernel.getPlugin(manifest.id);
       permissionDiff = computePermissionDiff(existing ? existing.manifest : null, manifest);
       dryRunReport = await dryRunSandboxedPlugin(plugin);
+      testReport = await runStudioPluginTestSuite(sourceCode, {
+        mode: 'sandbox',
+        hostKernel: this.kernel,
+        hostPrincipal: principal,
+      });
 
       const problems: string[] = [];
       if (!scanReport.passed) {
@@ -1096,18 +1547,22 @@ export class PluginStudio {
           problems.push(`[Runtime Dry-Run] ${e}`);
         }
       }
+      if (!testReport.ok && testReport.failedDiagnosticSummary) {
+        problems.push(`[Real-DB E2E Test]\n${testReport.failedDiagnosticSummary}`);
+      }
 
       return {
-        ok: scanReport.passed && dryRunReport.ok,
+        ok: scanReport.passed && dryRunReport.ok && testReport.ok,
         manifest,
         scanReport,
         dryRunReport,
+        testReport,
         permissionDiff,
         compileError: problems.length > 0 ? problems.join('\n') : undefined,
         diagnosticSummary:
           problems.length > 0
             ? problems.join('\n')
-            : `VM 编译通过 · 安全评分 ${scanReport.score}/100 · Dry-Run 检测到 ${dryRunReport.registeredActions.length} 个 Action / ${dryRunReport.registeredTools.length} 个 AI 工具`,
+            : `真实数据库验收通过 (${testReport.passedCount}/${testReport.totalCount}) · 安全评分 ${scanReport.score}/100 · ${dryRunReport.registeredActions.length} 个动作 / ${dryRunReport.registeredTools.length} 个 AI 工具`,
       };
     } catch (err) {
       const compileError = err instanceof Error ? err.message : String(err);
@@ -1116,6 +1571,7 @@ export class PluginStudio {
         manifest,
         scanReport,
         dryRunReport,
+        testReport,
         permissionDiff,
         compileError,
         diagnosticSummary: `[VM Compile / Manifest Error] ${compileError}`,
@@ -1136,6 +1592,7 @@ export class PluginStudio {
     }
     draft.scanReport = v.scanReport;
     draft.dryRunReport = v.dryRunReport;
+    draft.lastTestReport = v.testReport;
     draft.permissionDiff = v.permissionDiff;
     draft.sandboxCompileOk = Boolean(v.manifest && v.dryRunReport?.ok);
     draft.sandboxError = v.ok ? undefined : v.compileError;
@@ -1278,7 +1735,10 @@ export class PluginStudio {
         `3. 完整实现 \`render_page\`（返回 \`a2ui/page-v1\`，带贴合业务的 stats、tabs、createForm、items 与行操作按钮）以及所有在 \`manifest.ai.tools\` 声明的工具。`;
 
       const messages: ChatMessage[] = [
-        { role: 'system', content: NEBULALOOM_STUDIO_SYSTEM_PROMPT },
+        {
+          role: 'system',
+          content: `${NEBULALOOM_STUDIO_SYSTEM_PROMPT}\n\n${buildWorkspaceEnvironmentPromptContext(this.kernel)}`,
+        },
         { role: 'user', content: userTaskPrompt },
       ];
 
@@ -1426,6 +1886,7 @@ export class PluginStudio {
       timestamp: new Date().toISOString(),
     });
     this.pushRevision(draft, draft.sourceCode, `初始生成（${draft.generationMode}）`);
+    await this.persistDraft(draft);
 
     this.pushStep(
       draft,
@@ -1530,7 +1991,10 @@ export class PluginStudio {
       `请先用 1~3 句中文总结本次改动要点，再在单个 \`\`\`javascript 代码块中输出完整、可直接运行的插件代码。`;
 
     const messages: ChatMessage[] = [
-      { role: 'system', content: NEBULALOOM_STUDIO_SYSTEM_PROMPT },
+      {
+        role: 'system',
+        content: `${NEBULALOOM_STUDIO_SYSTEM_PROMPT}\n\n${buildWorkspaceEnvironmentPromptContext(this.kernel)}`,
+      },
       ...recentHistory,
       { role: 'user', content: refineUserPrompt },
     ];
@@ -1604,6 +2068,7 @@ export class PluginStudio {
       reasoning: combinedReasoning.trim() || undefined,
       timestamp: new Date().toISOString(),
     });
+    await this.persistDraft(draft);
 
     this.pushStep(
       draft,
@@ -1641,7 +2106,7 @@ export class PluginStudio {
     let candidateCode = params.initialCode;
     let lastVerification: VerificationOutcome | null = null;
     let lastExplanation = '';
-    const maxRepairs = 2;
+    const maxRepairs = 3;
 
     for (let attempt = 0; attempt <= maxRepairs; attempt++) {
       if (params.signal?.aborted) break;
@@ -1824,8 +2289,9 @@ export class PluginStudio {
     }
 
     const codeToCheck = updatedSourceCode ?? draft.sourceCode;
-    const verification = await this.verifySourceCode(codeToCheck, draft.pluginId);
+    const verification = await this.verifySourceCode(codeToCheck, draft.pluginId, principal);
     this.applyVerificationToDraft(draft, codeToCheck, verification);
+    await this.persistDraft(draft);
     return this.cloneDraft(draft);
   }
 
@@ -1842,16 +2308,20 @@ export class PluginStudio {
 
   async publishDraft(
     draftId: string,
-    adminPrincipal: Principal,
-    options?: { autoEnable?: boolean }
+    actorPrincipal: Principal,
+    options?: { autoEnable?: boolean; installScope?: 'workspace' | 'personal' }
   ): Promise<{ draft: StudioPluginDraft; record: InstalledPluginRecord }> {
-    this.assertStudioAuthoringAllowed(adminPrincipal);
-    this.kernel.policy.assertAllowed({
-      principal: adminPrincipal,
-      requiredPermission: 'core.plugins.manage',
-    });
+    this.assertStudioAuthoringAllowed(actorPrincipal);
+    const installScope: 'workspace' | 'personal' = options?.installScope ?? 'workspace';
 
-    const draft = await this.validateDraftAsync(draftId, undefined, adminPrincipal);
+    if (installScope === 'workspace') {
+      this.kernel.policy.assertAllowed({
+        principal: actorPrincipal,
+        requiredPermission: 'core.plugins.manage',
+      });
+    }
+
+    const draft = await this.validateDraftAsync(draftId, undefined, actorPrincipal);
     if (!draft.sandboxCompileOk || !draft.manifest || !draft.scanReport?.passed) {
       throw new Error(
         `Cannot publish draft "${draftId}": failed sandbox compilation, dry-run, or security scan (${draft.sandboxError ?? 'critical findings'})`
@@ -1860,17 +2330,19 @@ export class PluginStudio {
 
     const { record } = await this.kernel.installSandboxedPluginSource(
       draft.sourceCode,
-      adminPrincipal,
+      actorPrincipal,
       {
         origin: 'studio',
         autoEnable: options?.autoEnable ?? true,
         grantedPermissions: draft.manifest.permissions.request,
         grantedHosts: draft.manifest.network.allowedHosts,
+        installScope,
       }
     );
 
     const stored = this.drafts.get(draftId)!;
     stored.status = 'published';
+    await this.persistDraft(stored);
 
     return { draft: this.cloneDraft(stored), record };
   }

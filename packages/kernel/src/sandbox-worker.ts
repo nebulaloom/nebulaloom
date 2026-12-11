@@ -2,6 +2,8 @@ import vm from 'node:vm';
 import { PluginManifestSchema, type Principal } from '@nebulaloom/protocol';
 import { definePlugin, type NebulaLoomPlugin, type PluginContext } from '@nebulaloom/sdk';
 import { scanPluginSource } from '@nebulaloom/security';
+import { PGliteSqlBackend } from './db-backend.js';
+import { assertPluginSqlIsolated, sanitizeSchemaName } from './db.js';
 
 export interface SandboxDryRunReport {
   ok: boolean;
@@ -148,25 +150,43 @@ export async function dryRunSandboxedPlugin(
     }
   };
 
+  const schemaName = sanitizeSchemaName(plugin.manifest.id);
+  const pgBackend = new PGliteSqlBackend();
+  await pgBackend.init();
+  await pgBackend.provisionPluginSchema(schemaName);
+
+  const runQuery = async <T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    params: unknown[] = []
+  ): Promise<T[]> => {
+    if (typeof sql !== 'string' || !sql.trim()) {
+      throw new Error('ctx.db.query requires a non-empty SQL string');
+    }
+    assertPluginSqlIsolated(sql, schemaName);
+    captureTables(sql);
+    return pgBackend.queryInSchema<T>(schemaName, sql, params);
+  };
+
   const mockCtx: PluginContext = {
     pluginId: plugin.manifest.id,
     manifest: plugin.manifest,
     db: {
-      schemaName: `dryrun_${plugin.manifest.id.replace(/[^a-z0-9]/gi, '_')}`,
+      schemaName,
       exec: async (sql: string) => {
         if (typeof sql !== 'string' || !sql.trim()) {
           throw new Error('ctx.db.exec requires a non-empty SQL string');
         }
+        assertPluginSqlIsolated(sql, schemaName);
         captureTables(sql);
+        await pgBackend.execInSchema(schemaName, sql);
       },
-      query: async <T extends Record<string, unknown> = Record<string, unknown>>(
-        sql: string
-      ): Promise<T[]> => {
-        if (typeof sql !== 'string' || !sql.trim()) {
-          throw new Error('ctx.db.query requires a non-empty SQL string');
-        }
-        captureTables(sql);
-        return [] as T[];
+      query: runQuery,
+      queryOne: async <T extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string,
+        params: unknown[] = []
+      ): Promise<T | null> => {
+        const rows = await runQuery<T>(sql, params);
+        return rows[0] ?? null;
       },
     },
     events: {
@@ -335,76 +355,86 @@ export async function dryRunSandboxedPlugin(
   };
 
   let setupOk = false;
-  try {
-    await Promise.race([
-      Promise.resolve(plugin.setup(mockCtx)),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('setup(ctx) exceeded 3000ms dry-run timeout')), 3000)
-      ),
-    ]);
-    setupOk = true;
-  } catch (err) {
-    errors.push(`setup(ctx) runtime failure: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // Check navItems route contract
-  const expectedRoute = `/custom/${plugin.manifest.id}`;
-  if (plugin.manifest.ui.navItems.length === 0) {
-    warnings.push(`manifest.ui.navItems is empty; add route "${expectedRoute}" so users can open the plugin in the sidebar`);
-  } else if (!plugin.manifest.ui.navItems.some((n) => n.route === expectedRoute)) {
-    warnings.push(`manifest.ui.navItems route should be "${expectedRoute}" to render inside NebulaLoom CustomPluginView`);
-  }
-
-  // Check declared AI tools vs registered ctx.tools
-  for (const declaredTool of plugin.manifest.ai.tools) {
-    if (!registeredTools.includes(declaredTool.name)) {
-      errors.push(
-        `Manifest declares AI tool "${declaredTool.name}", but setup(ctx) never called ctx.tools.register('${declaredTool.name}', ...)`
-      );
-    }
-  }
-
-  // Dry-run render_page if present
   let renderPageOk = false;
   let renderPagePreview: Record<string, unknown> | undefined;
-  const renderPageFn = registeredActions.get('render_page');
-  if (!renderPageFn) {
-    warnings.push(
-      'Plugin did not register action "render_page" (a2ui/page-v1); it will fall back to basic legacy record view'
-    );
-  } else if (setupOk) {
+
+  try {
     try {
-      const page = (await Promise.race([
-        Promise.resolve(renderPageFn({ tab: 'all', search: '' }, { principal: mockPrincipal })),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('render_page exceeded 2000ms dry-run timeout')), 2000)
-        ),
-      ])) as Record<string, unknown> | null;
-
-      if (!page || typeof page !== 'object') {
-        errors.push('render_page must return an object matching a2ui/page-v1 schema');
-      } else if (page.schemaVersion !== 'a2ui/page-v1') {
-        errors.push(`render_page returned schemaVersion="${String(page.schemaVersion)}", expected "a2ui/page-v1"`);
-      } else if (!Array.isArray(page.items)) {
-        errors.push('render_page must return an `items` array');
-      } else {
-        renderPageOk = true;
-        renderPagePreview = page;
+      if (Array.isArray(plugin.manifest.migrations) && plugin.manifest.migrations.length > 0) {
+        for (const mig of plugin.manifest.migrations) {
+          await mockCtx.db.exec(mig.upSql);
+        }
       }
+      await Promise.race([
+        Promise.resolve(plugin.setup(mockCtx)),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('setup(ctx) exceeded 3000ms dry-run timeout')), 3000)
+        ),
+      ]);
+      setupOk = true;
     } catch (err) {
-      errors.push(`render_page runtime failure: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`setup(ctx) runtime failure: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
 
-  return {
-    ok: setupOk && errors.length === 0,
-    setupOk,
-    renderPageOk,
-    registeredActions: [...registeredActions.keys()],
-    registeredTools,
-    tablesCreated,
-    renderPagePreview,
-    warnings,
-    errors,
-  };
+    // Check navItems route contract
+    const expectedRoute = `/custom/${plugin.manifest.id}`;
+    if (plugin.manifest.ui.navItems.length === 0) {
+      warnings.push(`manifest.ui.navItems is empty; add route "${expectedRoute}" so users can open the plugin in the sidebar`);
+    } else if (!plugin.manifest.ui.navItems.some((n) => n.route === expectedRoute)) {
+      warnings.push(`manifest.ui.navItems route should be "${expectedRoute}" to render inside NebulaLoom CustomPluginView`);
+    }
+
+    // Check declared AI tools vs registered ctx.tools
+    for (const declaredTool of plugin.manifest.ai.tools) {
+      if (!registeredTools.includes(declaredTool.name)) {
+        errors.push(
+          `Manifest declares AI tool "${declaredTool.name}", but setup(ctx) never called ctx.tools.register('${declaredTool.name}', ...)`
+        );
+      }
+    }
+
+    // Dry-run render_page if present
+    const renderPageFn = registeredActions.get('render_page');
+    if (!renderPageFn) {
+      warnings.push(
+        'Plugin did not register action "render_page" (a2ui/page-v1); it will fall back to basic legacy record view'
+      );
+    } else if (setupOk) {
+      try {
+        const page = (await Promise.race([
+          Promise.resolve(renderPageFn({ tab: 'all', search: '' }, { principal: mockPrincipal })),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('render_page exceeded 2000ms dry-run timeout')), 2000)
+          ),
+        ])) as Record<string, unknown> | null;
+
+        if (!page || typeof page !== 'object') {
+          errors.push('render_page must return an object matching a2ui/page-v1 schema');
+        } else if (page.schemaVersion !== 'a2ui/page-v1') {
+          errors.push(`render_page returned schemaVersion="${String(page.schemaVersion)}", expected "a2ui/page-v1"`);
+        } else if (!Array.isArray(page.items)) {
+          errors.push('render_page must return an `items` array');
+        } else {
+          renderPageOk = true;
+          renderPagePreview = page;
+        }
+      } catch (err) {
+        errors.push(`render_page runtime failure: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    return {
+      ok: setupOk && errors.length === 0,
+      setupOk,
+      renderPageOk,
+      registeredActions: [...registeredActions.keys()],
+      registeredTools,
+      tablesCreated,
+      renderPagePreview,
+      warnings,
+      errors,
+    };
+  } finally {
+    await pgBackend.close().catch(() => {});
+  }
 }

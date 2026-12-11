@@ -20,6 +20,10 @@ export interface PluginDatabase {
     sql: string,
     params?: unknown[]
   ): Promise<T[]>;
+  queryOne<T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[]
+  ): Promise<T | null>;
   exec(sql: string): Promise<void>;
 }
 

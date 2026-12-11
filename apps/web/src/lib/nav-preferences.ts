@@ -21,6 +21,14 @@ export const CORE_HOME_NAV_ITEM: NavItem = {
 /** Built-in platform/admin destinations — also fully pinnable & reorderable. */
 export const BUILTIN_ADMIN_NAV_ITEMS: NavItem[] = [
   {
+    id: 'core-studio',
+    pluginId: 'core',
+    label: '插件工坊',
+    route: '/studio',
+    icon: 'sparkles',
+    order: 895,
+  },
+  {
     id: 'core-harness',
     pluginId: 'core',
     label: 'AI Studio',
@@ -51,6 +59,7 @@ export const ADMIN_DEV_ROUTES = new Set<string>([
   '/org',
   '/openclaw',
   '/integrations',
+  '/studio',
   '/harness',
   '/plugins',
   '/settings',
