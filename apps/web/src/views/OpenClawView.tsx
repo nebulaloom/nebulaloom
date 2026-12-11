@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   Check,
   ChevronDown,
@@ -25,6 +26,13 @@ import { useI18n } from '../i18n';
 
 type BotVisibility = 'private' | 'shared' | 'workspace';
 type BotDmPolicy = 'owner_only' | 'managers' | 'allowlist' | 'all' | 'disabled';
+type BotConnectionState = 'connected' | 'pending' | 'token_invalid' | 'disabled';
+
+interface OpenClawAuthError {
+  code: string;
+  message: string;
+  at: string | null;
+}
 
 interface OpenClawBotItem {
   id: string;
@@ -54,6 +62,8 @@ interface OpenClawBotItem {
   streamConnections: number;
   online: boolean;
   connectionMode: 'channel-stream' | 'gateway-direct' | 'unconnected';
+  connectionState?: BotConnectionState;
+  lastAuthError?: OpenClawAuthError | null;
   messageCount: number;
   joinedGroups: Array<{ id: string; name: string }>;
   lastSeenAt: string | null;
@@ -130,6 +140,15 @@ export function OpenClawView({
   const [editDmPolicy, setEditDmPolicy] = useState<BotDmPolicy>('owner_only');
   const [editDmAllowUserIds, setEditDmAllowUserIds] = useState<string[]>([]);
   const [savingAccess, setSavingAccess] = useState(false);
+
+  // Confirmation modal when sharing bot to non-manager members whose DM would be blocked
+  const [dmShareConfirm, setDmShareConfirm] = useState<{
+    mode: 'create' | 'edit';
+    botId?: string;
+    dmPolicy: BotDmPolicy;
+    blockedMembers: WorkspaceMemberLite[];
+    addToAllowlist: boolean;
+  } | null>(null);
 
   // Newly minted one-time token banner
   const [freshToken, setFreshToken] = useState<{ botId: string; botName: string; token: string } | null>(null);
@@ -209,9 +228,41 @@ export function OpenClawView({
       2
     );
 
-  const handleCreateBot = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const isWorkspaceManager = (u: WorkspaceMemberLite) =>
+    u.roles.includes('admin') || u.roles.includes('owner');
+
+  const findSharedMembersBlockedFromDm = (
+    selectedSharedIds: string[],
+    policy: BotDmPolicy,
+    allowIds: string[],
+    ownerId?: string
+  ): WorkspaceMemberLite[] => {
+    if (policy !== 'managers' && policy !== 'owner_only') return [];
+    const allowSet = new Set(allowIds);
+    return selectedSharedIds
+      .map((id) => members.find((m) => m.id === id))
+      .filter((u): u is WorkspaceMemberLite => {
+        if (!u) return false;
+        if (ownerId && u.id === ownerId) return false;
+        if (allowSet.has(u.id)) return false;
+        if (policy === 'managers' && isWorkspaceManager(u)) return false;
+        return true;
+      });
+  };
+
+  const resolveBotConnectionState = (bot: OpenClawBotItem): BotConnectionState => {
+    if (bot.connectionState) return bot.connectionState;
+    if (!bot.enabled) return 'disabled';
+    if (bot.online || bot.connectionMode === 'channel-stream' || bot.connectionMode === 'gateway-direct') {
+      return 'connected';
+    }
+    return 'pending';
+  };
+
+  const submitCreateBot = async (overrideDmPolicy?: BotDmPolicy, overrideDmAllowIds?: string[]) => {
     if (!name.trim()) return;
+    const effectiveDmPolicy = overrideDmPolicy ?? dmPolicy;
+    const effectiveDmAllowIds = overrideDmAllowIds ?? dmAllowUserIds;
     setSubmitting(true);
     try {
       const res = await invokePluginAction<{ bot: OpenClawBotItem; botToken: string }>(
@@ -224,8 +275,11 @@ export function OpenClawView({
           groupTriggerMode,
           visibility,
           sharedUserIds: visibility === 'shared' ? sharedUserIds : [],
-          dmPolicy,
-          dmAllowUserIds: dmPolicy === 'allowlist' ? dmAllowUserIds : [],
+          dmPolicy: effectiveDmPolicy,
+          dmAllowUserIds:
+            effectiveDmPolicy === 'allowlist' || effectiveDmPolicy === 'managers'
+              ? effectiveDmAllowIds
+              : [],
           gatewayUrl: gatewayUrl.trim() || undefined,
           gatewayToken: gatewayToken.trim() || undefined,
           gatewayAgentId: gatewayAgentId.trim() || 'main',
@@ -256,6 +310,24 @@ export function OpenClawView({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCreateBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    if (visibility === 'shared') {
+      const blocked = findSharedMembersBlockedFromDm(sharedUserIds, dmPolicy, dmAllowUserIds);
+      if (blocked.length > 0) {
+        setDmShareConfirm({
+          mode: 'create',
+          dmPolicy,
+          blockedMembers: blocked,
+          addToAllowlist: true,
+        });
+        return;
+      }
+    }
+    await submitCreateBot();
   };
 
   const handleOpenDm = async (botId: string) => {
@@ -355,15 +427,24 @@ export function OpenClawView({
     setEditDmAllowUserIds(bot.dmAllowUserIds ?? []);
   };
 
-  const handleSaveAccess = async (botId: string) => {
+  const commitSaveAccess = async (
+    botId: string,
+    overrideDmPolicy?: BotDmPolicy,
+    overrideDmAllowIds?: string[]
+  ) => {
+    const effectiveDmPolicy = overrideDmPolicy ?? editDmPolicy;
+    const effectiveDmAllowIds = overrideDmAllowIds ?? editDmAllowUserIds;
     setSavingAccess(true);
     try {
       await invokePluginAction('official.openclaw', 'update_bot', {
         botId,
         visibility: editVisibility,
         sharedUserIds: editVisibility === 'shared' ? editSharedUserIds : [],
-        dmPolicy: editDmPolicy,
-        dmAllowUserIds: editDmPolicy === 'allowlist' ? editDmAllowUserIds : [],
+        dmPolicy: effectiveDmPolicy,
+        dmAllowUserIds:
+          effectiveDmPolicy === 'allowlist' || effectiveDmPolicy === 'managers'
+            ? effectiveDmAllowIds
+            : [],
       });
       setEditingAccessBotId(null);
       await loadAll();
@@ -372,6 +453,58 @@ export function OpenClawView({
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setSavingAccess(false);
+    }
+  };
+
+  const handleSaveAccess = async (bot: OpenClawBotItem) => {
+    if (editVisibility === 'shared') {
+      const blocked = findSharedMembersBlockedFromDm(
+        editSharedUserIds,
+        editDmPolicy,
+        editDmAllowUserIds,
+        bot.createdBy
+      );
+      if (blocked.length > 0) {
+        setDmShareConfirm({
+          mode: 'edit',
+          botId: bot.id,
+          dmPolicy: editDmPolicy,
+          blockedMembers: blocked,
+          addToAllowlist: true,
+        });
+        return;
+      }
+    }
+    await commitSaveAccess(bot.id);
+  };
+
+  const handleConfirmDmShareModal = async () => {
+    if (!dmShareConfirm) return;
+    const snapshot = dmShareConfirm;
+    setDmShareConfirm(null);
+    const addedIds = snapshot.blockedMembers.map((u) => u.id);
+    if (snapshot.mode === 'create') {
+      if (snapshot.addToAllowlist) {
+        const nextPolicy: BotDmPolicy =
+          snapshot.dmPolicy === 'owner_only' ? 'allowlist' : snapshot.dmPolicy;
+        const mergedAllow = Array.from(new Set([...dmAllowUserIds, ...addedIds]));
+        await submitCreateBot(nextPolicy, mergedAllow);
+      } else {
+        await submitCreateBot();
+      }
+      return;
+    }
+    if (snapshot.botId) {
+      if (snapshot.addToAllowlist) {
+        const nextPolicy: BotDmPolicy =
+          snapshot.dmPolicy === 'owner_only' ? 'allowlist' : snapshot.dmPolicy;
+        const mergedAllow = Array.from(new Set([...editDmAllowUserIds, ...addedIds]));
+        setEditDmPolicy(nextPolicy);
+        setEditDmAllowUserIds(mergedAllow);
+        await commitSaveAccess(snapshot.botId, nextPolicy, mergedAllow);
+      } else {
+        await commitSaveAccess(snapshot.botId);
+      }
     }
   };
 
@@ -390,7 +523,9 @@ export function OpenClawView({
       case 'owner_only':
         return l('单聊：仅创建者', 'DM: Owner only');
       case 'managers':
-        return l('单聊：创建者与管理员', 'DM: Owner & Admins');
+        return bot.dmAllowCount > 0
+          ? l(`单聊：管理员 + 白名单 (${bot.dmAllowCount})`, `DM: Admins + Allowlist (${bot.dmAllowCount})`)
+          : l('单聊：创建者与管理员', 'DM: Owner & Admins');
       case 'allowlist':
         return l(`单聊：白名单 (${bot.dmAllowCount})`, `DM: Allowlist (${bot.dmAllowCount})`);
       case 'all':
@@ -648,10 +783,18 @@ export function OpenClawView({
                 </div>
               )}
 
-              {dmPolicy === 'allowlist' && members.length > 0 && (
+              {(dmPolicy === 'allowlist' || (dmPolicy === 'managers' && visibility !== 'private')) && members.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] text-slate-400">
-                    {l('勾选允许 1对1 单聊的白名单成员（创建者本人自动拥有权限）：', 'Select members allowed to 1-on-1 DM (owner is always allowed):')}
+                    {dmPolicy === 'managers'
+                      ? l(
+                          '额外单聊白名单成员（创建者与管理员默认可单聊，可额外勾选普通成员）：',
+                          'Extra 1-on-1 DM allowlist (owner & admins already allowed):'
+                        )
+                      : l(
+                          '勾选允许 1对1 单聊的白名单成员（创建者本人自动拥有权限）：',
+                          'Select members allowed to 1-on-1 DM (owner is always allowed):'
+                        )}
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
                     {members.map((u) => {
@@ -683,6 +826,19 @@ export function OpenClawView({
                   </div>
                 </div>
               )}
+
+              {visibility === 'shared' &&
+                findSharedMembersBlockedFromDm(sharedUserIds, dmPolicy, dmAllowUserIds).length > 0 && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {l(
+                        '提示：当前单聊策略未包含部分已选共享成员，对方将无法发起 1对1 单聊（仅可在群聊中 @它）。点击创建时会弹出确认框，支持一键加入单聊白名单。',
+                        'Note: Under the current DM policy, some selected shared members will not be able to 1-on-1 DM. You can add them to the DM allowlist in one click upon confirmation.'
+                      )}
+                    </span>
+                  </div>
+                )}
 
               <div className="text-[11px] text-slate-500">
                 {l(
@@ -821,11 +977,16 @@ export function OpenClawView({
               const joinedSet = new Set(bot.joinedGroups.map((g) => g.id));
               const availableGroups = groups.filter((g) => !joinedSet.has(g.id));
               const snippetOpen = expandedSnippetBotId === bot.id;
+              const connState = resolveBotConnectionState(bot);
 
               return (
                 <div
                   key={bot.id}
-                  className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 flex flex-col justify-between gap-4"
+                  className={`rounded-2xl border bg-slate-900/75 p-4 flex flex-col justify-between gap-4 ${
+                    connState === 'token_invalid'
+                      ? 'border-rose-500/45'
+                      : 'border-slate-800'
+                  }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -875,26 +1036,83 @@ export function OpenClawView({
                       </div>
 
                       <span
+                        data-connection-state={connState}
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
-                          !bot.enabled
-                            ? 'bg-slate-800 text-slate-400'
-                            : bot.connectionMode === 'channel-stream'
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : bot.connectionMode === 'gateway-direct'
+                          connState === 'disabled'
+                            ? 'bg-slate-800 text-slate-400 border border-slate-700'
+                            : connState === 'connected'
+                              ? bot.connectionMode === 'gateway-direct'
                                 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                                : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : connState === 'token_invalid'
+                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                                 : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                         }`}
                       >
-                        <Radio className="w-2.5 h-2.5" />
-                        {!bot.enabled
+                        {connState === 'token_invalid' ? (
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                        ) : (
+                          <Radio className="w-2.5 h-2.5" />
+                        )}
+                        {connState === 'disabled'
                           ? l('已停用', 'Disabled')
-                          : bot.connectionMode === 'channel-stream'
-                            ? l(`Channel 在线 (${bot.streamConnections})`, `Stream Live (${bot.streamConnections})`)
-                            : bot.connectionMode === 'gateway-direct'
-                              ? l('Gateway 直连', 'Gateway Direct')
-                              : l('等待接入', 'Waiting')}
+                          : connState === 'connected'
+                            ? bot.connectionMode === 'gateway-direct'
+                              ? l('已连接 · Gateway', 'Connected · Gateway')
+                              : l(`已连接 (${bot.streamConnections})`, `Connected (${bot.streamConnections})`)
+                            : connState === 'token_invalid'
+                              ? l('Token 失效', 'Token Invalid')
+                              : l('待连接', 'Pending')}
                       </span>
                     </div>
+
+                    {connState === 'token_invalid' && (
+                      <div className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-3 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="text-xs font-semibold text-rose-200">
+                                {l('Token 失效，请重置或更新本地配置', 'Token Invalid — Reset or Update Config')}
+                              </div>
+                              <p className="text-[11px] text-rose-200/80 leading-relaxed break-words">
+                                {bot.lastAuthError?.message ||
+                                  l(
+                                    '服务端拒绝了本地 OpenClaw 的连接凭证（HTTP 401 invalid_token），客户端已停止高频重试并切换为慢速退避。',
+                                    'Server rejected the OpenClaw client token (HTTP 401 invalid_token). Rotate the token or update local openclaw.json.'
+                                  )}
+                              </p>
+                              {bot.lastAuthError?.at && (
+                                <div className="text-[10px] font-mono text-rose-300/70">
+                                  {l('最近鉴权失败：', 'Last auth rejection: ')}{' '}
+                                  {new Date(bot.lastAuthError.at).toLocaleString()}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        {bot.canEdit && (
+                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                            <button
+                              type="button"
+                              onClick={() => void handleRotateToken(bot)}
+                              className="keep-white inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-medium text-white cursor-pointer"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              {l('立即重置 Token', 'Reset Token Now')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedSnippetBotId(bot.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                            >
+                              <Code2 className="w-3 h-3" />
+                              {l('查看接入配置', 'View Setup Config')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {bot.description && (
                       <p className="text-xs text-slate-300 leading-relaxed">{bot.description}</p>
@@ -1053,10 +1271,20 @@ export function OpenClawView({
                             </div>
                           </div>
                         )}
-                        {editDmPolicy === 'allowlist' && members.length > 0 && (
+                        {(editDmPolicy === 'allowlist' ||
+                          (editDmPolicy === 'managers' && (editVisibility !== 'private' || editDmAllowUserIds.length > 0))) &&
+                          members.length > 0 && (
                           <div className="space-y-1">
                             <div className="text-[10px] text-slate-400">
-                              {l('单聊白名单成员（创建者自动包含）：', 'DM allowlist (owner always included):')}
+                              {editDmPolicy === 'managers'
+                                ? l(
+                                    '额外单聊白名单成员（创建者与管理员默认可单聊）：',
+                                    'Extra DM allowlist (owner & admins always allowed):'
+                                  )
+                                : l(
+                                    '单聊白名单成员（创建者自动包含）：',
+                                    'DM allowlist (owner always included):'
+                                  )}
                             </div>
                             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
                               {members
@@ -1089,6 +1317,23 @@ export function OpenClawView({
                             </div>
                           </div>
                         )}
+                        {editVisibility === 'shared' &&
+                          findSharedMembersBlockedFromDm(
+                            editSharedUserIds,
+                            editDmPolicy,
+                            editDmAllowUserIds,
+                            bot.createdBy
+                          ).length > 0 && (
+                            <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                              <span>
+                                {l(
+                                  '共享成员含非管理员，在当前单聊策略下将无法发起单聊；点击「保存权限」时可一键勾选加入单聊白名单。',
+                                  'Some shared members are non-admins and cannot 1-on-1 DM under this policy; you can add them to the DM allowlist on save.'
+                                )}
+                              </span>
+                            </div>
+                          )}
                         <div className="flex justify-end gap-2">
                           <button
                             type="button"
@@ -1100,7 +1345,7 @@ export function OpenClawView({
                           <button
                             type="button"
                             disabled={savingAccess}
-                            onClick={() => void handleSaveAccess(bot.id)}
+                            onClick={() => void handleSaveAccess(bot)}
                             className="keep-white px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
                           >
                             {savingAccess ? l('保存中…', 'Saving...') : l('保存权限', 'Save Access')}
@@ -1127,6 +1372,7 @@ export function OpenClawView({
                           </button>
                         </div>
                         <div className="font-mono text-[10px] text-slate-400 space-y-1 break-all">
+                          <div>Preflight: GET {serverOrigin}/api/openclaw/v1/preflight</div>
                           <div>Stream WS: {serverOrigin.replace(/^http/, 'ws')}/ws/openclaw?token=ocl_...</div>
                           <div>Send API : POST {serverOrigin}/api/openclaw/v1/messages</div>
                           <div>Extension: extensions/openclaw-channel-nebulaloom</div>
@@ -1276,6 +1522,107 @@ export function OpenClawView({
                 </div>
               </div>
             )}
+          </div>
+        )}
+        {/* Sharing vs DM Policy Confirmation Modal */}
+        {dmShareConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-5 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">
+                      {l('共享成员单聊权限提示', 'Shared Member 1-on-1 DM Access')}
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {dmShareConfirm.dmPolicy === 'managers'
+                        ? l('当前单聊策略为「仅创建者与管理员」', 'Current DM policy: Owner & Admins only')
+                        : l('当前单聊策略为「仅创建者本人」', 'Current DM policy: Owner only')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDmShareConfirm(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-xs text-slate-300">
+                <p className="leading-relaxed">
+                  {l(
+                    `以下共享成员（${dmShareConfirm.blockedMembers
+                      .map((m) => m.displayName)
+                      .join('、')}）将无法单聊，是否同时加入单聊白名单？`,
+                    `The following shared member(s) (${dmShareConfirm.blockedMembers
+                      .map((m) => m.displayName)
+                      .join(', ')}) will not be able to 1-on-1 DM. Add them to the DM allowlist now?`
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {l(
+                    '共享机器人仅控制可见性与拉群使用；不加入单聊白名单时，普通成员点击「立即单聊」会被拒绝，仅可在群聊中 @它 使用。',
+                    'Sharing controls visibility and group access only. Without DM allowlist access, non-admin members can only @mention the bot in groups.'
+                  )}
+                </p>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-indigo-500/35 bg-indigo-950/25 p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dmShareConfirm.addToAllowlist}
+                  onChange={(e) =>
+                    setDmShareConfirm((prev) =>
+                      prev ? { ...prev, addToAllowlist: e.target.checked } : null
+                    )
+                  }
+                  className="mt-0.5 accent-indigo-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-indigo-200">
+                    {l(
+                      `同时将以上 ${dmShareConfirm.blockedMembers.length} 位成员加入单聊白名单`,
+                      `Also add these ${dmShareConfirm.blockedMembers.length} member(s) to the DM allowlist`
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {dmShareConfirm.dmPolicy === 'managers'
+                      ? l(
+                          '保留「创建者与管理员」单聊权限，同时向所选共享成员开放 1对1 单聊。',
+                          'Keeps Owner & Admins access while granting 1-on-1 DM access to selected shared members.'
+                        )
+                      : l(
+                          '自动切换为「指定白名单成员」策略，允许创建者与所选共享成员发起 1对1 单聊。',
+                          'Switches policy to Allowlist so owner and selected shared members can 1-on-1 DM.'
+                        )}
+                  </div>
+                </div>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDmShareConfirm(null)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+                >
+                  {l('返回修改', 'Back')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmDmShareModal()}
+                  className="keep-white px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  {dmShareConfirm.addToAllowlist
+                    ? l('保存并加入单聊白名单', 'Save & Add to DM Allowlist')
+                    : l('仅保存共享设置', 'Save Sharing Only')}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -21,6 +21,7 @@ interface OpenClawBotRow extends Record<string, unknown> {
   handle: string;
   description: string;
   token_hash: string;
+  previous_token_hash?: string | null;
   token_preview: string;
   group_trigger_mode: 'mention' | 'all';
   gateway_url: string | null;
@@ -34,6 +35,9 @@ interface OpenClawBotRow extends Record<string, unknown> {
   enabled: boolean;
   message_count: number;
   last_seen_at: Date | string | null;
+  last_auth_error_code?: string | null;
+  last_auth_error_message?: string | null;
+  last_auth_error_at?: Date | string | null;
   created_by: string;
   created_at: Date | string;
 }
@@ -63,12 +67,30 @@ export interface OpenClawAuthenticatedBot {
 }
 
 export type OpenClawBotActivityStatus = 'thinking' | 'processing' | 'done' | 'idle' | 'error';
+export type OpenClawAuthErrorCode = 'missing_token' | 'invalid_token' | 'disabled';
+export type OpenClawConnectionState = 'connected' | 'pending' | 'token_invalid' | 'disabled';
+
+export type OpenClawTokenVerificationResult =
+  | { ok: true; bot: OpenClawAuthenticatedBot }
+  | {
+      ok: false;
+      status: 401;
+      code: OpenClawAuthErrorCode;
+      message: string;
+      botId?: string;
+      botName?: string;
+    };
 
 export interface OpenClawChannelCapabilityV1 {
   authenticateBotToken(token: string): Promise<OpenClawAuthenticatedBot | null>;
+  verifyBotToken?(
+    token: string,
+    options?: { botIdHint?: string | null; recordFailure?: boolean }
+  ): Promise<OpenClawTokenVerificationResult>;
   attachChannelStream(
     botId: string,
-    sendFrame: (frame: Record<string, unknown>) => void
+    sendFrame: (frame: Record<string, unknown>) => void,
+    closeConnection?: (code?: number, reason?: string) => void
   ): () => void;
   reportBotStatus?(
     botId: string,
@@ -325,6 +347,10 @@ export const openclawPlugin = definePlugin({
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS shared_user_ids_json TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_policy TEXT NOT NULL DEFAULT 'managers';
       ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_allow_user_ids_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS previous_token_hash TEXT;
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS last_auth_error_code TEXT;
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS last_auth_error_message TEXT;
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS last_auth_error_at TIMESTAMPTZ;
       CREATE INDEX IF NOT EXISTS idx_openclaw_bots_ws ON openclaw_bots(workspace_id);
 
       CREATE TABLE IF NOT EXISTS openclaw_events (
@@ -344,9 +370,26 @@ export const openclawPlugin = definePlugin({
     `);
 
     // Active WebSocket OpenClaw Channel stream connections keyed by botId
-    const streamClients = new Map<string, Set<(frame: Record<string, unknown>) => void>>();
+    interface StreamClientEntry {
+      sendFrame: (frame: Record<string, unknown>) => void;
+      close?: (code?: number, reason?: string) => void;
+    }
+    const streamClients = new Map<string, Set<StreamClientEntry>>();
 
     const isBotStreamOnline = (botId: string): boolean => (streamClients.get(botId)?.size ?? 0) > 0;
+
+    const disconnectBotStreams = (botId: string, code: number, reason: string) => {
+      const set = streamClients.get(botId);
+      if (!set || set.size === 0) return;
+      for (const entry of Array.from(set)) {
+        try {
+          entry.close?.(code, reason);
+        } catch {
+          // ignore close errors
+        }
+      }
+      streamClients.delete(botId);
+    };
 
     const publishBotActivity = async (params: {
       bot: Pick<OpenClawBotRow, 'id' | 'name' | 'handle' | 'workspace_id'>;
@@ -497,6 +540,8 @@ export const openclawPlugin = definePlugin({
       }
       if (policy === 'managers') {
         if (isWorkspaceBotAdmin(principal)) return { allowed: true };
+        const allowIds = parseUserIdList(b.dm_allow_user_ids_json);
+        if (allowIds.includes(principal.id)) return { allowed: true };
         return {
           allowed: false,
           reason: '该 OpenClaw 机器人仅限创建者与管理员单聊；普通成员请在群聊中 @它 使用，或联系管理员开通白名单',
@@ -592,6 +637,27 @@ export const openclawPlugin = definePlugin({
         )
         .map((c) => ({ id: c.id, name: c.name }));
       const streamCount = streamClients.get(b.id)?.size ?? 0;
+      const isOnline = Boolean(b.enabled) && (streamCount > 0 || Boolean(b.gateway_url));
+      const lastAuthErrorCode = b.last_auth_error_code?.trim() || null;
+      const connectionState: OpenClawConnectionState = !b.enabled
+        ? 'disabled'
+        : isOnline
+          ? 'connected'
+          : lastAuthErrorCode === 'invalid_token'
+            ? 'token_invalid'
+            : 'pending';
+      const lastAuthError =
+        lastAuthErrorCode && !isOnline
+          ? {
+              code: lastAuthErrorCode,
+              message: b.last_auth_error_message?.trim() || '',
+              at: b.last_auth_error_at
+                ? typeof b.last_auth_error_at === 'string'
+                  ? b.last_auth_error_at
+                  : b.last_auth_error_at.toISOString()
+                : null,
+            }
+          : null;
 
       return {
         id: b.id,
@@ -620,7 +686,9 @@ export const openclawPlugin = definePlugin({
         hasGatewayToken,
         enabled: Boolean(b.enabled),
         streamConnections: streamCount,
-        online: streamCount > 0 || Boolean(b.gateway_url),
+        online: isOnline,
+        connectionState,
+        lastAuthError,
         connectionMode:
           streamCount > 0
             ? 'channel-stream'
@@ -991,9 +1059,9 @@ export const openclawPlugin = definePlugin({
               attachments: event.attachments ?? [],
               timestamp: event.createdAt,
             };
-            for (const sendFn of liveStreams) {
+            for (const client of liveStreams) {
               try {
-                sendFn(frame);
+                client.sendFrame(frame);
               } catch {
                 // ignore broken socket
               }
@@ -1076,51 +1144,161 @@ export const openclawPlugin = definePlugin({
 
     // ==================== Register cap:openclaw/v1 (HTTP & WS Gateway SPI) ====================
 
-    const openclawChannelCap: OpenClawChannelCapabilityV1 = {
-      authenticateBotToken: async (rawToken: string) => {
-        const token = rawToken.trim();
-        if (!token) return null;
-        const hash = sha256Hex(token);
-        const rows = await ctx.db.query<OpenClawBotRow>(
-          'SELECT * FROM openclaw_bots WHERE token_hash = $1 AND enabled = TRUE',
-          [hash]
-        );
-        const bot = rows[0];
-        if (!bot) return null;
+    const verifyBotTokenCore = async (
+      rawToken: string,
+      options?: { botIdHint?: string | null; recordFailure?: boolean }
+    ): Promise<OpenClawTokenVerificationResult> => {
+      const token = rawToken.trim();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'missing_token',
+          message: '缺少 OpenClaw Bot Token，请在本地配置中填写有效的 botToken',
+        };
+      }
+      const hash = sha256Hex(token);
+      const rows = await ctx.db.query<OpenClawBotRow>(
+        'SELECT * FROM openclaw_bots WHERE token_hash = $1',
+        [hash]
+      );
+      const bot = rows[0];
+      if (bot) {
+        if (!bot.enabled) {
+          const msg = '该 OpenClaw 机器人已被管理员停用，无法建立连接';
+          if (options?.recordFailure) {
+            await ctx.db
+              .query(
+                `UPDATE openclaw_bots
+                 SET last_auth_error_code = 'disabled', last_auth_error_message = $1, last_auth_error_at = NOW()
+                 WHERE id = $2`,
+                [msg, bot.id]
+              )
+              .catch(() => {});
+          }
+          return {
+            ok: false,
+            status: 401,
+            code: 'disabled',
+            message: msg,
+            botId: bot.id,
+            botName: bot.name,
+          };
+        }
         await ctx.db
-          .query('UPDATE openclaw_bots SET last_seen_at = NOW() WHERE id = $1', [bot.id])
+          .query(
+            `UPDATE openclaw_bots
+             SET last_seen_at = NOW(),
+                 last_auth_error_code = NULL,
+                 last_auth_error_message = NULL,
+                 last_auth_error_at = NULL
+             WHERE id = $1`,
+            [bot.id]
+          )
           .catch(() => {});
         return {
-          id: bot.id,
-          workspaceId: bot.workspace_id,
-          name: bot.name,
-          handle: bot.handle,
-          description: bot.description,
-          groupTriggerMode: bot.group_trigger_mode === 'all' ? 'all' : 'mention',
-          enabled: Boolean(bot.enabled),
+          ok: true,
+          bot: {
+            id: bot.id,
+            workspaceId: bot.workspace_id,
+            name: bot.name,
+            handle: bot.handle,
+            description: bot.description,
+            groupTriggerMode: bot.group_trigger_mode === 'all' ? 'all' : 'mention',
+            enabled: Boolean(bot.enabled),
+          },
         };
+      }
+
+      // Token does not match any active token_hash -> check previous_token_hash or explicit botIdHint
+      // so the bot's card in UI immediately shows "Token 失效" instead of misleading "待连接"
+      let matchedStaleBot: OpenClawBotRow | undefined;
+      const byPrevRows = await ctx.db.query<OpenClawBotRow>(
+        'SELECT * FROM openclaw_bots WHERE previous_token_hash = $1 LIMIT 1',
+        [hash]
+      );
+      matchedStaleBot = byPrevRows[0];
+      if (!matchedStaleBot && options?.botIdHint?.trim()) {
+        const byHintRows = await ctx.db.query<OpenClawBotRow>(
+          'SELECT * FROM openclaw_bots WHERE id = $1 LIMIT 1',
+          [options.botIdHint.trim()]
+        );
+        matchedStaleBot = byHintRows[0];
+      }
+
+      const invalidMsg = 'Token 失效或已重置 (HTTP 401 invalid_token)，请在 NebulaLoom 重置或复制最新 Token 更新本地配置';
+      if (matchedStaleBot && options?.recordFailure) {
+        await ctx.db
+          .query(
+            `UPDATE openclaw_bots
+             SET last_auth_error_code = 'invalid_token',
+                 last_auth_error_message = $1,
+                 last_auth_error_at = NOW()
+             WHERE id = $2`,
+            [invalidMsg, matchedStaleBot.id]
+          )
+          .catch(() => {});
+        const targets = resolveBotEventTargets(matchedStaleBot);
+        ctx.events.publish(
+          'openclaw.bot.status',
+          {
+            botId: matchedStaleBot.id,
+            online: false,
+            connectionState: 'token_invalid',
+            authErrorCode: 'invalid_token',
+          },
+          targets,
+          matchedStaleBot.workspace_id
+        );
+      }
+
+      return {
+        ok: false,
+        status: 401,
+        code: 'invalid_token',
+        message: invalidMsg,
+        ...(matchedStaleBot ? { botId: matchedStaleBot.id, botName: matchedStaleBot.name } : {}),
+      };
+    };
+
+    const openclawChannelCap: OpenClawChannelCapabilityV1 = {
+      verifyBotToken: verifyBotTokenCore,
+
+      authenticateBotToken: async (rawToken: string) => {
+        const res = await verifyBotTokenCore(rawToken, { recordFailure: false });
+        return res.ok ? res.bot : null;
       },
 
-      attachChannelStream: (botId, sendFrame) => {
+      attachChannelStream: (botId, sendFrame, closeConnection) => {
         let set = streamClients.get(botId);
         if (!set) {
           set = new Set();
           streamClients.set(botId, set);
         }
-        set.add(sendFrame);
+        const entry: StreamClientEntry = { sendFrame, close: closeConnection };
+        set.add(entry);
         void ctx.db
-          .query('UPDATE openclaw_bots SET last_seen_at = NOW() WHERE id = $1', [botId])
+          .query(
+            `UPDATE openclaw_bots
+             SET last_seen_at = NOW(),
+                 last_auth_error_code = NULL,
+                 last_auth_error_message = NULL,
+                 last_auth_error_at = NULL
+             WHERE id = $1`,
+            [botId]
+          )
           .catch(() => {});
         ctx.events.publish('openclaw.bot.status', {
           botId,
           online: true,
+          connectionState: 'connected',
           streamConnections: set.size,
         });
 
         return () => {
           const cur = streamClients.get(botId);
           if (!cur) return;
-          cur.delete(sendFrame);
+          cur.delete(entry);
           if (cur.size === 0) streamClients.delete(botId);
           ctx.events.publish('openclaw.bot.status', {
             botId,
@@ -1296,7 +1474,7 @@ export const openclawPlugin = definePlugin({
           : [];
       const dmPolicy = normalizeDmPolicy(payload.dmPolicy, 'owner_only');
       const dmAllowUserIds =
-        dmPolicy === 'allowlist'
+        dmPolicy === 'allowlist' || dmPolicy === 'managers'
           ? parseUserIdList(payload.dmAllowUserIds).filter((uid) => uid !== principal.id)
           : [];
       const allowPrivateGateway = payload.allowPrivateGateway !== false;
@@ -1498,7 +1676,20 @@ export const openclawPlugin = definePlugin({
           hasGatewayUrl: Boolean(gatewayUrl),
         },
       });
-      const updated = updatedRows[0]!;
+      let updated = updatedRows[0]!;
+      if (!enabled && cur.enabled) {
+        disconnectBotStreams(botId, 4403, 'disabled');
+      } else if (enabled && !cur.enabled && cur.last_auth_error_code === 'disabled') {
+        const cleared = await ctx.db
+          .query<OpenClawBotRow>(
+            `UPDATE openclaw_bots
+             SET last_auth_error_code = NULL, last_auth_error_message = NULL, last_auth_error_at = NULL
+             WHERE id = $1 RETURNING *`,
+            [botId]
+          )
+          .catch(() => []);
+        if (cleared[0]) updated = cleared[0];
+      }
       const bot = await serializeBot(updated, principal);
       const prevTargets = resolveBotEventTargets(cur);
       const nextTargets = resolveBotEventTargets(updated);
@@ -1532,18 +1723,48 @@ export const openclawPlugin = definePlugin({
       const rawToken = `ocl_${generateSecureToken(24)}`;
       const tokenHash = sha256Hex(rawToken);
       const tokenPreview = `${rawToken.slice(0, 10)}…${rawToken.slice(-4)}`;
+      const hadLiveOrPastConn = isBotStreamOnline(botId) || Boolean(cur.last_seen_at);
+      const rotatedNotice = hadLiveOrPastConn
+        ? 'Token 已重置，旧 Token 已失效，请更新本地 OpenClaw 配置中的 botToken'
+        : null;
       const rows = await ctx.db.query<OpenClawBotRow>(
-        `UPDATE openclaw_bots SET token_hash = $1, token_preview = $2
-         WHERE id = $3 AND workspace_id = $4 RETURNING *`,
-        [tokenHash, tokenPreview, botId, principal.workspaceId]
+        `UPDATE openclaw_bots
+         SET previous_token_hash = token_hash,
+             token_hash = $1,
+             token_preview = $2,
+             last_auth_error_code = $3,
+             last_auth_error_message = $4,
+             last_auth_error_at = $5
+         WHERE id = $6 AND workspace_id = $7 RETURNING *`,
+        [
+          tokenHash,
+          tokenPreview,
+          hadLiveOrPastConn ? 'invalid_token' : null,
+          rotatedNotice,
+          hadLiveOrPastConn ? new Date().toISOString() : null,
+          botId,
+          principal.workspaceId,
+        ]
       );
       if (!rows[0]) throw new Error('OpenClaw 机器人不存在');
+      disconnectBotStreams(botId, 4401, 'token_rotated');
       await ctx.security.audit({
         principal,
         action: 'openclaw.bot.rotate_token',
         resource: botId,
         decision: 'allow',
       });
+      const targets = resolveBotEventTargets(rows[0]);
+      ctx.events.publish(
+        'openclaw.bot.status',
+        {
+          botId,
+          online: false,
+          connectionState: hadLiveOrPastConn ? 'token_invalid' : 'pending',
+        },
+        targets,
+        principal.workspaceId
+      );
       return { bot: await serializeBot(rows[0], principal), botToken: rawToken };
     });
 
@@ -1565,7 +1786,7 @@ export const openclawPlugin = definePlugin({
         botId,
         principal.workspaceId,
       ]);
-      streamClients.delete(botId);
+      disconnectBotStreams(botId, 4401, 'bot_deleted');
       await ctx.secrets.delete(`gw_token:${botId}`).catch(() => {});
       await ctx.security.audit({
         principal,

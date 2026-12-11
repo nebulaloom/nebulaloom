@@ -5,8 +5,17 @@ import {
 } from './channel.mjs';
 
 export {
+  AUTH_BACKOFF_BASE_MS,
+  AUTH_BACKOFF_MAX_MS,
+  NETWORK_BACKOFF_BASE_MS,
+  NETWORK_BACKOFF_MAX_MS,
+  buildStreamUrl,
+  classifyOpenClawAuthFailure,
+  computeReconnectDelayMs,
+  getNebulaLoomChannelStatus,
   getNebulaLoomRuntime,
   nebulaloomChannelPlugin,
+  preflightOpenClawChannel,
   setNebulaLoomRuntime,
 } from './channel.mjs';
 

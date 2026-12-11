@@ -775,37 +775,99 @@ export async function createNebulaLoomServer(
     return c.req.header('x-openclaw-token')?.trim() || c.req.query('token')?.trim() || null;
   };
 
+  const verifyOpenClawHttpToken = async (
+    cap: OpenClawChannelCapabilityV1,
+    c: {
+      req: { header: (k: string) => string | undefined; query: (k: string) => string | undefined };
+    },
+    recordFailure = false
+  ) => {
+    const token = extractOpenClawToken(c) ?? '';
+    const botIdHint =
+      c.req.header('x-openclaw-bot-id')?.trim() || c.req.query('botId')?.trim() || null;
+    if (cap.verifyBotToken) {
+      return cap.verifyBotToken(token, { botIdHint, recordFailure });
+    }
+    const bot = token ? await cap.authenticateBotToken(token) : null;
+    if (bot) return { ok: true as const, bot };
+    return {
+      ok: false as const,
+      status: 401 as const,
+      code: (token ? 'invalid_token' : 'missing_token') as 'invalid_token' | 'missing_token',
+      message: token ? 'Invalid or disabled OpenClaw bot token' : 'Missing OpenClaw bot token',
+    };
+  };
+
+  /** Preflight probe so OpenClaw channel clients can inspect auth status & exact failure code before WS upgrade */
+  app.get('/api/openclaw/v1/preflight', async (c) => {
+    const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
+    if (!cap) {
+      return c.json(
+        { ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' },
+        503
+      );
+    }
+    const verified = await verifyOpenClawHttpToken(cap, c, true);
+    if (!verified.ok) {
+      return c.json(
+        {
+          ok: false,
+          code: verified.code,
+          error: verified.message,
+          ...(verified.botId ? { botId: verified.botId, botName: verified.botName } : {}),
+        },
+        verified.status
+      );
+    }
+    return c.json({
+      ok: true,
+      code: 'ok',
+      bot: verified.bot,
+      serverVersion,
+      wsPath: '/ws/openclaw',
+    });
+  });
+
   app.get('/api/openclaw/v1/bot/me', async (c) => {
     const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
-    if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
-    const token = extractOpenClawToken(c);
-    const bot = token ? await cap.authenticateBotToken(token) : null;
-    if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
-    const channels = await cap.listBotChannels(bot.id);
-    return c.json({ ok: true, bot, channels });
+    if (!cap) {
+      return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+    }
+    const verified = await verifyOpenClawHttpToken(cap, c, true);
+    if (!verified.ok) {
+      return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+    }
+    const channels = await cap.listBotChannels(verified.bot.id);
+    return c.json({ ok: true, bot: verified.bot, channels });
   });
 
   app.get('/api/openclaw/v1/channels', async (c) => {
     const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
-    if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
-    const token = extractOpenClawToken(c);
-    const bot = token ? await cap.authenticateBotToken(token) : null;
-    if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
-    const channels = await cap.listBotChannels(bot.id);
+    if (!cap) {
+      return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+    }
+    const verified = await verifyOpenClawHttpToken(cap, c, false);
+    if (!verified.ok) {
+      return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+    }
+    const channels = await cap.listBotChannels(verified.bot.id);
     return c.json({ ok: true, channels });
   });
 
   app.post('/api/openclaw/v1/channels/direct', async (c) => {
     try {
       const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
-      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
-      const token = extractOpenClawToken(c);
-      const bot = token ? await cap.authenticateBotToken(token) : null;
-      if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+      if (!cap) {
+        return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+      }
+      const verified = await verifyOpenClawHttpToken(cap, c, false);
+      if (!verified.ok) {
+        return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+      }
       const body = (await c.req.json()) as { targetUserId?: string; username?: string };
       const target = String(body.targetUserId ?? body.username ?? '').trim();
       if (!target) return c.json({ error: 'targetUserId or username is required' }, 400);
-      const channel = await cap.openDirectWithUser(bot.id, target);
+      const channel = await cap.openDirectWithUser(verified.bot.id, target);
       return c.json({ ok: true, channel });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -815,16 +877,19 @@ export async function createNebulaLoomServer(
   app.post('/api/openclaw/v1/status', async (c) => {
     try {
       const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
-      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
-      const token = extractOpenClawToken(c);
-      const bot = token ? await cap.authenticateBotToken(token) : null;
-      if (!bot) return c.json({ error: 'Invalid OpenClaw bot token' }, 401);
+      if (!cap) {
+        return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+      }
+      const verified = await verifyOpenClawHttpToken(cap, c, false);
+      if (!verified.ok) {
+        return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+      }
       const body = (await c.req.json()) as {
         channelId: string;
         status: 'thinking' | 'processing' | 'done' | 'idle' | 'error';
         detail?: string;
       };
-      await cap.reportBotStatus?.(bot.id, body);
+      await cap.reportBotStatus?.(verified.bot.id, body);
       return c.json({ ok: true });
     } catch (err) {
       return handleError(c, err);
@@ -834,17 +899,20 @@ export async function createNebulaLoomServer(
   app.post('/api/openclaw/v1/messages', async (c) => {
     try {
       const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
-      if (!cap) return c.json({ error: 'official.openclaw 插件未启用' }, 503);
-      const token = extractOpenClawToken(c);
-      const bot = token ? await cap.authenticateBotToken(token) : null;
-      if (!bot) return c.json({ error: 'Invalid or disabled OpenClaw bot token' }, 401);
+      if (!cap) {
+        return c.json({ ok: false, code: 'plugin_disabled', error: 'official.openclaw 插件未启用' }, 503);
+      }
+      const verified = await verifyOpenClawHttpToken(cap, c, false);
+      if (!verified.ok) {
+        return c.json({ ok: false, code: verified.code, error: verified.message }, verified.status);
+      }
       const body = (await c.req.json()) as {
         channelId: string;
         text?: string;
         card?: Parameters<OpenClawChannelCapabilityV1['sendBotMessage']>[1]['card'];
         replyToId?: string;
       };
-      const sent = await cap.sendBotMessage(bot.id, {
+      const sent = await cap.sendBotMessage(verified.bot.id, {
         channelId: body.channelId,
         text: body.text,
         card: body.card,
@@ -3308,12 +3376,31 @@ export async function createNebulaLoomServer(
       try {
         const urlObj = new URL(req.url ?? '/', `http://${host}:${port}`);
 
+        const writeUpgradeJsonError = (
+          statusCode: number,
+          statusText: string,
+          payload: { ok: false; code: string; error: string; botId?: string; botName?: string }
+        ) => {
+          const body = JSON.stringify(payload);
+          socket.end(
+            `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
+              `Content-Type: application/json; charset=utf-8\r\n` +
+              `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n` +
+              `X-OpenClaw-Error-Code: ${payload.code}\r\n` +
+              `Connection: close\r\n\r\n` +
+              body
+          );
+        };
+
         // OpenClaw Channel Bidirectional WebSocket Stream (/ws/openclaw or /api/openclaw/v1/stream)
         if (urlObj.pathname === '/ws/openclaw' || urlObj.pathname === '/api/openclaw/v1/stream') {
           const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
           if (!cap) {
-            socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
-            socket.destroy();
+            writeUpgradeJsonError(503, 'Service Unavailable', {
+              ok: false,
+              code: 'plugin_disabled',
+              error: 'official.openclaw 插件未启用',
+            });
             return;
           }
           const authHeader =
@@ -3322,19 +3409,59 @@ export async function createNebulaLoomServer(
             ? authHeader.slice(7).trim()
             : null;
           const queryToken = urlObj.searchParams.get('token')?.trim() || null;
-          const botToken = queryToken ?? bearerToken;
-          const bot = botToken ? await cap.authenticateBotToken(botToken) : null;
-          if (!bot) {
-            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-            socket.destroy();
+          const botIdHint =
+            urlObj.searchParams.get('botId')?.trim() ||
+            (typeof req.headers['x-openclaw-bot-id'] === 'string'
+              ? req.headers['x-openclaw-bot-id'].trim()
+              : null);
+          const botToken = queryToken ?? bearerToken ?? '';
+          const verified = cap.verifyBotToken
+            ? await cap.verifyBotToken(botToken, { botIdHint, recordFailure: true })
+            : botToken
+              ? await cap.authenticateBotToken(botToken).then((b) =>
+                  b
+                    ? ({ ok: true as const, bot: b })
+                    : ({
+                        ok: false as const,
+                        status: 401 as const,
+                        code: 'invalid_token' as const,
+                        message: 'Invalid or disabled OpenClaw bot token',
+                      })
+                )
+              : {
+                  ok: false as const,
+                  status: 401 as const,
+                  code: 'missing_token' as const,
+                  message: 'Missing OpenClaw bot token',
+                };
+          if (!verified.ok) {
+            writeUpgradeJsonError(401, 'Unauthorized', {
+              ok: false,
+              code: verified.code,
+              error: verified.message,
+              ...('botId' in verified && verified.botId
+                ? { botId: verified.botId, botName: verified.botName }
+                : {}),
+            });
             return;
           }
+          const bot = verified.bot;
           wss.handleUpgrade(req, socket, head, (ws) => {
-            const detach = cap.attachChannelStream(bot.id, (frame) => {
-              if (ws.readyState === 1) {
-                ws.send(JSON.stringify(frame));
+            const detach = cap.attachChannelStream(
+              bot.id,
+              (frame) => {
+                if (ws.readyState === 1) {
+                  ws.send(JSON.stringify(frame));
+                }
+              },
+              (closeCode = 4401, closeReason = 'disconnected') => {
+                try {
+                  ws.close(closeCode, closeReason);
+                } catch {
+                  ws.terminate();
+                }
               }
-            });
+            );
             ws.send(
               JSON.stringify({
                 type: 'hello',
@@ -3570,6 +3697,13 @@ export async function createNebulaLoomServer(
           }
         }
         clients.clear();
+        for (const ws of wss.clients) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
         wss.close();
         await new Promise<void>((res) => server.close(() => res()));
         await kernel.close();
