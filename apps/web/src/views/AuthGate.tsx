@@ -18,6 +18,8 @@ export function AuthGate({
   publicSignupEnabled = false,
   guestQuickTryEnabled = false,
   demoBanner = null,
+  noticeBanner = null,
+  initialUsername,
   onAuthenticated,
   onSwitchServer,
 }: {
@@ -25,13 +27,15 @@ export function AuthGate({
   publicSignupEnabled?: boolean;
   guestQuickTryEnabled?: boolean;
   demoBanner?: string | null;
+  noticeBanner?: string | null;
+  initialUsername?: string;
   onAuthenticated: () => void;
   onSwitchServer?: () => void;
 }) {
   const { locale, toggleLocale, l } = useI18n();
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
-  const [username, setUsername] = useState(requiresSetupAdmin ? 'admin' : '');
+  const [username, setUsername] = useState(requiresSetupAdmin ? 'admin' : initialUsername ?? '');
   const [displayName, setDisplayName] = useState(
     requiresSetupAdmin ? (locale === 'en' ? 'Super Admin' : '超级管理员') : ''
   );
@@ -160,6 +164,13 @@ export function AuthGate({
             </button>
           </div>
         </div>
+
+        {/* Session Expired / Re-login Notice Banner */}
+        {noticeBanner && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 leading-relaxed">
+            {noticeBanner}
+          </div>
+        )}
 
         {/* Connected Server Bar + Switch Server Button */}
         {onSwitchServer && (

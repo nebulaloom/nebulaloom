@@ -32,6 +32,10 @@ const PROFILES_KEY = 'nebulaloom_server_profiles_v1';
 const ACTIVE_ID_KEY = 'nebulaloom_active_server_id_v1';
 const LEGACY_URL_KEY = 'nebulaloom_server_url';
 const SAME_ORIGIN_TOKEN_KEY = 'nebulaloom_same_origin_token_v1';
+const LEGACY_OPENLOOM_PROFILES_KEY = 'openloom_server_profiles_v1';
+const LEGACY_OPENLOOM_ACTIVE_ID_KEY = 'openloom_active_server_id_v1';
+const LEGACY_OPENLOOM_URL_KEY = 'openloom_server_url';
+const LEGACY_OPENLOOM_TOKEN_KEY = 'openloom_same_origin_token_v1';
 
 interface NativeWindow extends Window {
   __TAURI_INTERNALS__?: unknown;
@@ -107,8 +111,24 @@ function writeStorage(key: string, value: string | null): void {
 
 function migrateLegacyIfNeeded(): void {
   const existing = readStorage(PROFILES_KEY);
-  const legacyUrl = readStorage(LEGACY_URL_KEY)?.trim();
-  if (!existing && legacyUrl) {
+  if (!existing) {
+    const oldProfiles = readStorage(LEGACY_OPENLOOM_PROFILES_KEY);
+    if (oldProfiles) {
+      writeStorage(PROFILES_KEY, oldProfiles);
+      const oldActive = readStorage(LEGACY_OPENLOOM_ACTIVE_ID_KEY);
+      if (oldActive && !readStorage(ACTIVE_ID_KEY)) {
+        writeStorage(ACTIVE_ID_KEY, oldActive);
+      }
+    }
+    const oldSameOriginToken = readStorage(LEGACY_OPENLOOM_TOKEN_KEY);
+    if (oldSameOriginToken && !readStorage(SAME_ORIGIN_TOKEN_KEY)) {
+      writeStorage(SAME_ORIGIN_TOKEN_KEY, oldSameOriginToken);
+    }
+  }
+
+  const afterOpenloomCheck = readStorage(PROFILES_KEY);
+  const legacyUrl = (readStorage(LEGACY_URL_KEY) || readStorage(LEGACY_OPENLOOM_URL_KEY))?.trim();
+  if (!afterOpenloomCheck && legacyUrl) {
     const normalized = normalizeServerUrl(legacyUrl);
     if (normalized) {
       const id = `srv_legacy_${Date.now().toString(36)}`;

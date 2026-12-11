@@ -101,6 +101,8 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const SESSION_COOKIE = 'nebulaloom_session';
+const LEGACY_SESSION_COOKIE = 'openloom_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600;
 
 export async function createNebulaLoomServer(
   options: CreateServerOptions = {}
@@ -357,7 +359,26 @@ export async function createNebulaLoomServer(
     if (authHeader?.toLowerCase().startsWith('bearer ')) {
       return authHeader.slice(7).trim();
     }
-    return getCookie(c as Parameters<typeof getCookie>[0], SESSION_COOKIE) ?? null;
+    return (
+      getCookie(c as Parameters<typeof getCookie>[0], SESSION_COOKIE) ??
+      getCookie(c as Parameters<typeof getCookie>[0], LEGACY_SESSION_COOKIE) ??
+      null
+    );
+  };
+
+  const applySessionCookie = (c: Parameters<typeof setCookie>[0], token: string): void => {
+    const origin = c.req.header('origin') ?? '';
+    const forwardedProto = c.req.header('x-forwarded-proto') ?? '';
+    const isHttps =
+      forwardedProto.toLowerCase().includes('https') || c.req.url.toLowerCase().startsWith('https://');
+    const isCrossOriginNative = Boolean(origin && nativeCorsOrigins.has(origin));
+    setCookie(c, SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: isCrossOriginNative && isHttps ? 'None' : 'Strict',
+      secure: isHttps,
+      path: '/',
+      maxAge: SESSION_COOKIE_MAX_AGE_SEC,
+    });
   };
 
   const extractPreferredWorkspaceId = (c: {
@@ -1383,6 +1404,10 @@ export async function createNebulaLoomServer(
       const token = extractToken(c);
       const preferredWs = extractPreferredWorkspaceId(c);
       const principal = await kernel.resolvePrincipal(token, preferredWs);
+      // Sliding cookie refresh on valid session (also migrates legacy openloom_session -> nebulaloom_session)
+      if (principal && token) {
+        applySessionCookie(c, token);
+      }
       const bootstrap = await kernel.getUiBootstrap(principal);
       const installedIds = new Set(bootstrap.plugins.map((p) => p.manifest.id));
       return c.json({
@@ -1603,12 +1628,7 @@ export async function createNebulaLoomServer(
         body,
         bootPrincipal
       );
-      setCookie(c, SESSION_COOKIE, session.token, {
-        httpOnly: true,
-        sameSite: 'Strict',
-        path: '/',
-        maxAge: 7 * 24 * 3600,
-      });
+      applySessionCookie(c, session.token);
       return c.json({ session });
     } catch (err) {
       return handleError(c, err);
@@ -1624,12 +1644,7 @@ export async function createNebulaLoomServer(
         body,
         bootPrincipal
       );
-      setCookie(c, SESSION_COOKIE, session.token, {
-        httpOnly: true,
-        sameSite: 'Strict',
-        path: '/',
-        maxAge: 7 * 24 * 3600,
-      });
+      applySessionCookie(c, session.token);
       return c.json({ session });
     } catch (err) {
       return handleError(c, err);
@@ -1655,12 +1670,7 @@ export async function createNebulaLoomServer(
         email: body.email ? String(body.email) : undefined,
         password: String(body.password ?? ''),
       });
-      setCookie(c, SESSION_COOKIE, res.session.token, {
-        httpOnly: true,
-        sameSite: 'Strict',
-        path: '/',
-        maxAge: 7 * 24 * 3600,
-      });
+      applySessionCookie(c, res.session.token);
       return c.json({ session: res.session, workspace: res.workspace }, 201);
     } catch (err) {
       return handleError(c, err);
@@ -1683,12 +1693,7 @@ export async function createNebulaLoomServer(
       const res = await idp.createGuestDemoSession({
         displayName: body.displayName ? String(body.displayName) : undefined,
       });
-      setCookie(c, SESSION_COOKIE, res.session.token, {
-        httpOnly: true,
-        sameSite: 'Strict',
-        path: '/',
-        maxAge: 7 * 24 * 3600,
-      });
+      applySessionCookie(c, res.session.token);
       return c.json(
         { session: res.session, workspace: res.workspace, credentials: res.credentials },
         201
@@ -1705,6 +1710,7 @@ export async function createNebulaLoomServer(
       await idp.revokeSession(token);
     }
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    deleteCookie(c, LEGACY_SESSION_COOKIE, { path: '/' });
     return c.json({ ok: true });
   });
 
@@ -3322,7 +3328,9 @@ export async function createNebulaLoomServer(
           ? authHeader.slice(7).trim()
           : null;
         const cookieHeader = req.headers.cookie ?? '';
-        const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
+        const cookieMatch =
+          cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`)) ??
+          cookieHeader.match(new RegExp(`(?:^|;\\s*)${LEGACY_SESSION_COOKIE}=([^;]+)`));
         const queryToken = urlObj.searchParams.get('token')?.trim() || null;
         const queryWs = urlObj.searchParams.get('workspaceId')?.trim() || null;
         const token = queryToken ?? bearerToken ?? cookieMatch?.[1] ?? null;

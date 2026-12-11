@@ -242,6 +242,26 @@ export function buildAuthHeaders(extra?: Record<string, string>): Record<string,
   return headers;
 }
 
+type SessionExpiredListener = (reason: string) => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+
+export function subscribeSessionExpired(listener: SessionExpiredListener): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function notifySessionExpired(reason: string): void {
+  for (const listener of sessionExpiredListeners) {
+    try {
+      listener(reason);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown } = {}
@@ -258,7 +278,16 @@ export async function apiRequest<T = unknown>(
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`));
+    const errMsg = data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`);
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      notifySessionExpired(
+        tl(
+          '登录凭证已过期或已失效 (HTTP 401)，请重新登录',
+          'Session expired or revoked (HTTP 401) — please sign in again'
+        )
+      );
+    }
+    throw new Error(errMsg);
   }
   return data;
 }

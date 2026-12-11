@@ -19,7 +19,8 @@ import {
 import { definePlugin } from '@nebulaloom/sdk';
 import { generateSecureToken, hashPassword, sha256Hex, verifyPassword } from '@nebulaloom/security';
 
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_RENEW_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
 const DEFAULT_WS = 'ws_default';
 const PUBLIC_LOBBY_WS = 'ws_public_lobby';
 
@@ -1059,9 +1060,20 @@ export const authOrgPlugin = definePlugin({
         );
         const sess = sessRows[0];
         if (!sess || sess.account_status !== 'active') return null;
-        if (new Date(sess.expires_at).getTime() <= Date.now()) {
+        const expiresAtMs = new Date(sess.expires_at).getTime();
+        if (expiresAtMs <= Date.now()) {
           await ctx.db.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
           return null;
+        }
+        // Sliding session renewal: automatically extend active sessions when < 15 days remain
+        if (expiresAtMs - Date.now() < SESSION_RENEW_THRESHOLD_MS) {
+          const renewedExpiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+          await ctx.db
+            .query('UPDATE sessions SET expires_at = $1 WHERE token_hash = $2', [
+              renewedExpiresAt,
+              tokenHash,
+            ])
+            .catch(() => {});
         }
 
         const candidateWsIds = uniqueStrings([

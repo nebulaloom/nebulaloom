@@ -61,6 +61,7 @@ import {
   joinPublicLobbyApi,
   setActiveServerToken,
   subscribeRealtimeStatus,
+  subscribeSessionExpired,
   type BootstrapData,
   type RealtimeStatusSnapshot,
 } from './api';
@@ -380,6 +381,8 @@ function AuthenticatedWorkspaceApp() {
   } | null>(null);
   const [serverGateOpen, setServerGateOpen] = useState<boolean>(() => requiresServerOnboarding());
   const [connectionError, setConnectionError] = useState<string>('');
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string>('');
+  const [lastKnownUsername, setLastKnownUsername] = useState<string>('');
   const [serverGeneration, setServerGeneration] = useState<number>(0);
   const [route, setRoute] = useState<string>(() => detectInitialRoute());
   const routeRef = useRef(route);
@@ -489,6 +492,59 @@ function AuthenticatedWorkspaceApp() {
   useEffect(() => {
     return subscribeRealtimeStatus((snap) => setRtStatus(snap));
   }, []);
+
+  // Automatic 401 session-expired recovery: purge stale token/hotCache & pop AuthGate cleanly
+  const authRecoveryInFlightRef = useRef(false);
+  useEffect(() => {
+    return subscribeSessionExpired((reason) => {
+      if (authRecoveryInFlightRef.current) return;
+      authRecoveryInFlightRef.current = true;
+      setSessionExpiredNotice(reason);
+      setActiveServerToken(null);
+      clearClientCache();
+      setBootstrap((cur) =>
+        cur && cur.authMode === 'multi-user' ? { ...cur, principal: null } : cur
+      );
+      void loadBootstrap().finally(() => {
+        authRecoveryInFlightRef.current = false;
+      });
+    });
+  }, []);
+
+  // When realtime sync detects HTTP 401 / WS 4401 (auth_expired), verify once against /api/bootstrap
+  // and cleanly transition to AuthGate instead of stranding the user in a zombie cached UI.
+  useEffect(() => {
+    if (rtStatus.lastErrorCode !== 'auth_expired') return;
+    if (!bootstrap || bootstrap.authMode !== 'multi-user' || !bootstrap.principal) return;
+    if (authRecoveryInFlightRef.current) return;
+    authRecoveryInFlightRef.current = true;
+    void apiRequest<BootstrapData>('/api/bootstrap')
+      .then((rawData) => {
+        const data = normalizeBootstrapData(rawData);
+        if (data && data.authMode === 'multi-user' && !data.principal) {
+          setSessionExpiredNotice(
+            rtStatus.lastError ||
+              l(
+                '登录凭证已过期或被撤销 (HTTP 401)，请重新登录',
+                'Session expired or revoked (HTTP 401) — please sign in again'
+              )
+          );
+          setActiveServerToken(null);
+          clearClientCache();
+          setBootstrap(data);
+        } else if (data?.principal) {
+          // Server session is actually valid — refresh bootstrap & reconnect realtime
+          setBootstrap(data);
+          void forceReconnectRealtime();
+        }
+      })
+      .catch(() => {
+        // Network error — keep offline diagnostics retryable without logging user out
+      })
+      .finally(() => {
+        authRecoveryInFlightRef.current = false;
+      });
+  }, [rtStatus.lastErrorCode, bootstrap?.principal?.id]);
 
   // Only show the subtle connection pill if disconnected/degraded for >2.5s (avoids brief flicker on normal switches)
   useEffect(() => {
@@ -641,9 +697,14 @@ function AuthenticatedWorkspaceApp() {
         }
       }
       if (data.authMode === 'multi-user' && !data.principal) {
+        setActiveServerToken(null);
         clearClientCache();
         setBootstrap(data);
       } else {
+        setSessionExpiredNotice('');
+        if (data.principal?.username) {
+          setLastKnownUsername(data.principal.username);
+        }
         if (data.principal?.workspaceId) {
           setActiveCacheWorkspaceId(data.principal.workspaceId);
         }
@@ -1190,7 +1251,12 @@ function AuthenticatedWorkspaceApp() {
         publicSignupEnabled={Boolean(bootstrap.publicSignupEnabled)}
         guestQuickTryEnabled={Boolean(bootstrap.guestQuickTryEnabled)}
         demoBanner={bootstrap.demoBanner ? localizeText(bootstrap.demoBanner) : null}
-        onAuthenticated={() => void loadBootstrap()}
+        noticeBanner={sessionExpiredNotice || null}
+        initialUsername={lastKnownUsername || undefined}
+        onAuthenticated={() => {
+          setSessionExpiredNotice('');
+          void loadBootstrap();
+        }}
         onSwitchServer={() => setServerGateOpen(true)}
       />
     );
