@@ -159,6 +159,32 @@ let currentStatus: RealtimeStatusSnapshot = {
 };
 
 let activeForceReconnect: (() => Promise<RealtimeReconnectResult>) | null = null;
+let activeEngineTeardown: (() => void) | null = null;
+
+/**
+ * Immediately terminates any active realtime WebSocket / HTTP poll engine
+ * and resets error status cleanly (used on local-first logout or 401 halt).
+ */
+export function stopRealtimeSyncEngine(): void {
+  const fn = activeEngineTeardown;
+  activeEngineTeardown = null;
+  if (fn) {
+    try {
+      fn();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+  updateStatus({
+    state: 'connecting',
+    checking: false,
+    reconnectAttempt: 0,
+    disconnectedSince: null,
+    lastError: null,
+    lastErrorCode: null,
+    lastWsCloseCode: null,
+  });
+}
 
 /**
  * Lossless in-memory pub/sub bus for Realtime events.
@@ -1461,8 +1487,12 @@ export function startRealtimeSyncEngine(
     openSocket();
   }
 
-  return () => {
+  const teardown = () => {
+    if (closedByCaller) return;
     closedByCaller = true;
+    if (activeEngineTeardown === teardown) {
+      activeEngineTeardown = null;
+    }
     activeForceReconnect = null;
     clearSocketTimers();
     clearReconnectTimer();
@@ -1476,4 +1506,6 @@ export function startRealtimeSyncEngine(
     window.removeEventListener('offline', onWindowOffline);
     detachAndKillSocket(ws);
   };
+  activeEngineTeardown = teardown;
+  return teardown;
 }

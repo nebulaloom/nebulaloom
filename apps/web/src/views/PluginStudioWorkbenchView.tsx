@@ -32,6 +32,7 @@ import {
 import {
   apiRequest,
   buildAuthHeaders,
+  notifySessionExpired,
   resolveApiUrl,
   type BootstrapData,
 } from '../api';
@@ -458,6 +459,12 @@ export function PluginStudioWorkbenchView({
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
+      if (res.status === 401) {
+        notifySessionExpired(
+          l('登录已过期 (HTTP 401)，请重新登录或切换账号', 'Session expired (HTTP 401) — please sign in again')
+        );
+        return;
+      }
       if (!res.ok || !res.body) {
         const text = await res.text().catch(() => '');
         throw new Error(text || `HTTP ${res.status}`);

@@ -56,10 +56,13 @@ import {
   connectRealtime,
   forceReconnectRealtime,
   getRealtimeStatus,
+  getActiveServerToken,
   invokePluginAction,
   isNativeClient,
   joinPublicLobbyApi,
+  resolveApiUrl,
   setActiveServerToken,
+  stopRealtimeSyncEngine,
   subscribeRealtimeStatus,
   subscribeSessionExpired,
   type BootstrapData,
@@ -382,6 +385,9 @@ function AuthenticatedWorkspaceApp() {
   const [serverGateOpen, setServerGateOpen] = useState<boolean>(() => requiresServerOnboarding());
   const [connectionError, setConnectionError] = useState<string>('');
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string>('');
+  const [sessionExpiredModal, setSessionExpiredModal] = useState<{ reason: string } | null>(null);
+  const sessionExpiredModalRef = useRef<{ reason: string } | null>(null);
+  sessionExpiredModalRef.current = sessionExpiredModal;
   const [lastKnownUsername, setLastKnownUsername] = useState<string>('');
   const [serverGeneration, setServerGeneration] = useState<number>(0);
   const [route, setRoute] = useState<string>(() => detectInitialRoute());
@@ -493,53 +499,80 @@ function AuthenticatedWorkspaceApp() {
     return subscribeRealtimeStatus((snap) => setRtStatus(snap));
   }, []);
 
-  // Automatic 401 session-expired recovery: purge stale token/hotCache & pop AuthGate cleanly
-  const authRecoveryInFlightRef = useRef(false);
+  const triggerSessionExpiredPrompt = (reason: string) => {
+    const cleanReason =
+      reason ||
+      l(
+        '当前登录凭证已过期或已被撤销 (HTTP 401)，请重新登录或切换账号。',
+        'Your session has expired or been revoked (HTTP 401). Please sign in again.'
+      );
+    // Halt realtime polling immediately and suppress cascading error toasts
+    stopRealtimeSyncEngine();
+    setToast(null);
+    setConnDiagOpen(false);
+    setSessionExpiredModal((prev) => prev ?? { reason: cleanReason });
+  };
+
+  // Global 401 interceptor: unify all 401 responses into a single clear "Session Expired" dialog
+  // with a 1-click "Re-login / Switch Account" button instead of cascading error toasts.
   useEffect(() => {
     return subscribeSessionExpired((reason) => {
-      if (authRecoveryInFlightRef.current) return;
-      authRecoveryInFlightRef.current = true;
-      setSessionExpiredNotice(reason);
-      setActiveServerToken(null);
-      clearClientCache();
-      setBootstrap((cur) =>
-        cur && cur.authMode === 'multi-user' ? { ...cur, principal: null } : cur
-      );
-      void loadBootstrap().finally(() => {
-        authRecoveryInFlightRef.current = false;
-      });
+      if (!bootstrap?.principal) {
+        // Already on or heading to AuthGate
+        setActiveServerToken(null);
+        clearClientCache();
+        setSessionExpiredNotice(reason);
+        return;
+      }
+      triggerSessionExpiredPrompt(reason);
     });
-  }, []);
+  }, [bootstrap?.principal?.id]);
 
   // When realtime sync detects HTTP 401 / WS 4401 (auth_expired), verify once against /api/bootstrap
-  // and cleanly transition to AuthGate instead of stranding the user in a zombie cached UI.
+  // and immediately surface the unified "Session Expired" dialog instead of stranding the user.
+  const authRecoveryInFlightRef = useRef(false);
   useEffect(() => {
     if (rtStatus.lastErrorCode !== 'auth_expired') return;
     if (!bootstrap || bootstrap.authMode !== 'multi-user' || !bootstrap.principal) return;
-    if (authRecoveryInFlightRef.current) return;
+    if (sessionExpiredModalRef.current || authRecoveryInFlightRef.current) return;
     authRecoveryInFlightRef.current = true;
-    void apiRequest<BootstrapData>('/api/bootstrap')
-      .then((rawData) => {
-        const data = normalizeBootstrapData(rawData);
-        if (data && data.authMode === 'multi-user' && !data.principal) {
-          setSessionExpiredNotice(
+    const token = getActiveServerToken();
+    const hdrs: Record<string, string> = { Accept: 'application/json' };
+    if (token) hdrs['Authorization'] = `Bearer ${token}`;
+    void fetch(resolveApiUrl('/api/bootstrap'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: hdrs,
+    })
+      .then(async (res) => {
+        if (res.status === 401) {
+          triggerSessionExpiredPrompt(
             rtStatus.lastError ||
               l(
-                '登录凭证已过期或被撤销 (HTTP 401)，请重新登录',
+                '登录已过期或凭证已被撤销 (HTTP 401)，请重新登录或切换账号',
                 'Session expired or revoked (HTTP 401) — please sign in again'
               )
           );
-          setActiveServerToken(null);
-          clearClientCache();
-          setBootstrap(data);
+          return;
+        }
+        if (!res.ok) return;
+        const rawData = (await res.json().catch(() => null)) as BootstrapData | null;
+        const data = normalizeBootstrapData(rawData);
+        if (data && data.authMode === 'multi-user' && !data.principal) {
+          triggerSessionExpiredPrompt(
+            rtStatus.lastError ||
+              l(
+                '登录已过期或凭证已被撤销 (HTTP 401)，请重新登录或切换账号',
+                'Session expired or revoked (HTTP 401) — please sign in again'
+              )
+          );
         } else if (data?.principal) {
-          // Server session is actually valid — refresh bootstrap & reconnect realtime
           setBootstrap(data);
           void forceReconnectRealtime();
         }
       })
       .catch(() => {
-        // Network error — keep offline diagnostics retryable without logging user out
+        // Pure network error — keep offline diagnostics retryable without falsely claiming session expired
       })
       .finally(() => {
         authRecoveryInFlightRef.current = false;
@@ -611,6 +644,10 @@ function AuthenticatedWorkspaceApp() {
   }, []);
 
   const showToast = (msg: string, tone: 'info' | 'error' = 'info') => {
+    // Suppress cascading error toasts once the unified Session Expired dialog is displayed
+    if (tone === 'error' && sessionExpiredModalRef.current) {
+      return;
+    }
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -1262,19 +1299,96 @@ function AuthenticatedWorkspaceApp() {
     );
   }
 
-  const handleLogout = async () => {
+  /**
+   * Local-first, failure-proof sign-out:
+   * Immediately wipes local credentials, disconnects realtime WS/polling, clears caches,
+   * and transitions synchronously to AuthGate in 0ms without depending on server availability
+   * or HTTP status (never throws or shows error toasts even if offline or server returns 401/500).
+   */
+  const handleLogout = (options?: { notice?: string; openServerGate?: boolean }) => {
+    const oldToken = getActiveServerToken();
+    const logoutUrl = resolveApiUrl('/api/auth/logout');
+    const bootstrapUrl = resolveApiUrl('/api/bootstrap');
+
+    // 1. Synchronous, guaranteed local cleanup & immediate transition to AuthGate
+    stopRealtimeSyncEngine();
+    void stopNativeBackgroundPushSession().catch(() => {});
+    setActiveServerToken(null);
+    clearClientCache();
     setProfileMenuOpen(false);
-    void stopNativeBackgroundPushSession();
-    try {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore offline logout error and clear local token
-    } finally {
-      setActiveServerToken(null);
-      clearClientCache();
-      setMountedTabs({ '/home': true });
+    setConnDiagOpen(false);
+    setSearchOpen(false);
+    setCopilotOpen(false);
+    setQuickCreateOpen(false);
+    setActiveTytalkSession(null);
+    setActiveP2pSession(null);
+    setIncomingCall(null);
+    setSessionExpiredModal(null);
+    setToast(null);
+    setConnectionError('');
+    setSessionExpiredNotice(options?.notice ?? '');
+    setMountedTabs({ '/home': true });
+    setRoute('/home');
+    setServerGeneration((g) => g + 1);
+
+    if (options?.openServerGate) {
+      setServerGateOpen(true);
     }
-    await loadBootstrap();
+
+    setBootstrap((prev) => ({
+      ...(prev ?? {
+        safeMode: false,
+        instanceFingerprint: '',
+        requiresSetupAdmin: false,
+        workspaces: [],
+        activeWorkspace: null,
+        canCreateWorkspace: false,
+        allowMemberCreateWorkspace: false,
+        navItems: [],
+        slots: {},
+        declaredPermissions: [],
+        plugins: [],
+        capabilities: [],
+        models: [],
+        pendingApprovals: [],
+        tools: [],
+        devLicenseHelperAvailable: false,
+      }),
+      authMode: 'multi-user',
+      principal: null,
+    }));
+
+    // 2. Best-effort background server revocation -> silent AuthGate metadata refresh (100% non-blocking & error-free)
+    void fetch(logoutUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: oldToken ? { Authorization: `Bearer ${oldToken}` } : undefined,
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (options?.openServerGate) return;
+        void fetch(bootstrapUrl, {
+          method: 'GET',
+          credentials: 'include',
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const raw = (await res.json().catch(() => null)) as BootstrapData | null;
+            const next = normalizeBootstrapData(raw);
+            if (next) {
+              setBootstrap((cur) => {
+                // Never overwrite if the user already logged back in while background refresh was in flight
+                if (cur?.principal) return cur;
+                return {
+                  ...next,
+                  authMode: next.authMode === 'local-single-user' ? 'local-single-user' : 'multi-user',
+                  principal: next.authMode === 'local-single-user' ? next.principal : null,
+                };
+              });
+            }
+          })
+          .catch(() => {});
+      });
   };
 
   const navigateTo = (nextRoute: string) => {
@@ -3604,10 +3718,69 @@ function AuthenticatedWorkspaceApp() {
         canLogout={bootstrap.authMode === 'multi-user'}
         onRefreshBootstrap={loadBootstrap}
         onSwitchServer={() => setServerGateOpen(true)}
-        onLogout={() => void handleLogout()}
+        onLogout={() => handleLogout()}
         onToast={showToast}
         onClose={() => setConnDiagOpen(false)}
       />
+
+      {sessionExpiredModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-expired-title"
+          className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5 text-amber-400" />
+              </div>
+              <div className="min-w-0">
+                <h2 id="session-expired-title" className="text-base font-bold text-white">
+                  {l('登录已过期', 'Session Expired')}
+                </h2>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  {sessionExpiredModal.reason}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/75 border border-slate-800 px-3.5 py-2.5 text-[11px] text-slate-400 leading-relaxed">
+              {l(
+                '重新登录将清理本地失效凭证并断开旧连接，你在服务端的消息、文档与数据均完整保留。',
+                'Signing in again clears the stale local credential cleanly. All your server messages, docs, and data remain intact.'
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  handleLogout({
+                    notice: l(
+                      '登录已过期，请重新登录或切换账号',
+                      'Your session expired — please sign in again or switch account'
+                    ),
+                  })
+                }
+                className="keep-white flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>{l('重新登录 / 切换账号', 'Sign In Again / Switch Account')}</span>
+              </button>
+              {(nativeClient || activeServerUrl) && (
+                <button
+                  type="button"
+                  onClick={() => handleLogout({ openServerGate: true })}
+                  className="py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer whitespace-nowrap"
+                >
+                  {l('切换服务器', 'Switch Server')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================== Desktop Sidebar Right-Click Context Menu ==================== */}
       {navContextMenu && (

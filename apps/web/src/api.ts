@@ -262,6 +262,10 @@ export function notifySessionExpired(reason: string): void {
   }
 }
 
+export function isSessionExpiredError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'SessionExpiredError');
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown } = {}
@@ -280,12 +284,14 @@ export async function apiRequest<T = unknown>(
   if (!res.ok) {
     const errMsg = data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`);
     if (res.status === 401 && !path.startsWith('/api/auth/')) {
-      notifySessionExpired(
-        tl(
-          '登录凭证已过期或已失效 (HTTP 401)，请重新登录',
-          'Session expired or revoked (HTTP 401) — please sign in again'
-        )
+      const reason = tl(
+        '登录已过期或凭证已被撤销 (HTTP 401)，请重新登录或切换账号',
+        'Session expired or revoked (HTTP 401) — please sign in again'
       );
+      notifySessionExpired(reason);
+      const authErr = new Error(reason);
+      authErr.name = 'SessionExpiredError';
+      throw authErr;
     }
     throw new Error(errMsg);
   }
@@ -401,6 +407,7 @@ import {
   forceReconnectRealtime,
   getRealtimeStatus,
   startRealtimeSyncEngine,
+  stopRealtimeSyncEngine,
   subscribeRealtimeEvent,
   subscribeRealtimeStatus,
   type RealtimeClientEvent,
@@ -415,6 +422,7 @@ import {
 export {
   forceReconnectRealtime,
   getRealtimeStatus,
+  stopRealtimeSyncEngine,
   subscribeRealtimeEvent,
   subscribeRealtimeStatus,
   type RealtimeClientEvent,
