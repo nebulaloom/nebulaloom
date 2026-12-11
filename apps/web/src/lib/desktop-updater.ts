@@ -110,6 +110,68 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/**
+ * Extracts clean, user-readable bullet highlights from either a compact updater
+ * `notes` string (`latest.json` / `mobile-latest.json`) or a full GitHub Release
+ * Markdown body (ignoring download tables, code fences, and legacy boilerplate).
+ */
+export function parseReleaseNotesSummary(raw?: string | null): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  // If this is a full GitHub Release body containing a dedicated What's New / 更新摘要 section, isolate it
+  const lines = normalized.split('\n');
+  let scoped = lines;
+  const summaryHeaderIdx = lines.findIndex((line) =>
+    /^#{2,4}\s+.*(what's new|release highlights|更新摘要|更新内容|更新日志|新版特性)/i.test(line.trim())
+  );
+  if (summaryHeaderIdx !== -1) {
+    const slice: string[] = [];
+    for (let i = summaryHeaderIdx + 1; i < lines.length; i++) {
+      const t = lines[i]!.trim();
+      if (/^#{1,3}\s+/.test(t)) break;
+      slice.push(lines[i]!);
+    }
+    scoped = slice;
+  }
+
+  const results: string[] = [];
+  let inCodeFence = false;
+  for (const rawLine of scoped) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || !trimmed) continue;
+    // Skip markdown headings, tables, horizontal rules, blockquotes, and old generic boilerplate
+    if (
+      /^#{1,6}\s+/.test(trimmed) ||
+      trimmed.startsWith('|') ||
+      /^[-*_]{3,}$/.test(trimmed) ||
+      trimmed.startsWith('>') ||
+      /In-app desktop auto-update release\.\s*See GitHub Releases/i.test(trimmed)
+    ) {
+      continue;
+    }
+
+    const cleaned = trimmed
+      .replace(/^[-*•·]\s+/, '')
+      .replace(/^\d+[.)]\s+/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .trim();
+
+    if (cleaned.length >= 2) {
+      results.push(cleaned);
+      if (results.length >= 10) break;
+    }
+  }
+  return results;
+}
+
 let state: DesktopUpdaterState = {
   supported: isTauriDesktop() || isAndroidInAppUpdater(),
   platformKind: isTauriDesktop() ? 'desktop' : isAndroidInAppUpdater() ? 'android' : 'web',
@@ -139,8 +201,43 @@ export function getDesktopUpdaterState(): DesktopUpdaterState {
 }
 
 export function dismissDesktopUpdateBanner(): void {
+  if (state.status === 'error') {
+    setState({
+      status: state.latestVersion && state.latestVersion !== CLIENT_VERSION ? 'available' : 'idle',
+      dismissedVersion: state.latestVersion || CLIENT_VERSION,
+    });
+    return;
+  }
   if (!state.latestVersion) return;
   setState({ dismissedVersion: state.latestVersion });
+}
+
+export function reopenDesktopUpdateBanner(): void {
+  if (!state.latestVersion) return;
+  setState({ dismissedVersion: undefined });
+}
+
+/**
+ * Triggers a silent background update check if enough time has elapsed since the
+ * last check (used on foreground resume, periodic polling, and server-recommended upgrades).
+ */
+export async function checkForClientUpdatesIfStale(
+  minIntervalMs = 30 * 60_000,
+  force = false
+): Promise<DesktopUpdaterState> {
+  if (!isTauriDesktop() && !isAndroidInAppUpdater()) return state;
+  if (
+    state.status === 'checking' ||
+    state.status === 'downloading' ||
+    state.status === 'installing' ||
+    state.status === 'ready-to-relaunch'
+  ) {
+    return state;
+  }
+  if (!force && state.checkedAt && Date.now() - state.checkedAt < minIntervalMs) {
+    return state;
+  }
+  return checkForClientUpdates({ silent: true });
 }
 
 async function releasePendingUpdate(): Promise<void> {
@@ -223,10 +320,7 @@ export async function checkForClientUpdates(options?: {
           checkedAt: Date.now(),
         });
       } catch (tauriErr) {
-        if (silent) {
-          return state;
-        }
-        // Fallback to GitHub Releases REST check so user still gets version info & manual download link
+        // Fallback to GitHub Releases / mirror check so user still gets version info, release notes & download link
         try {
           const fallback = await checkLatestClientRelease();
           return setState({
@@ -235,15 +329,17 @@ export async function checkForClientUpdates(options?: {
             status: fallback.hasUpdate ? 'available' : 'up-to-date',
             latestVersion: fallback.latestVersion,
             latestTag: fallback.latestTag,
+            releaseNotes: fallback.releaseNotes,
             publishedAt: fallback.publishedAt,
             releaseUrl: fallback.releaseUrl,
-            error: fallback.hasUpdate
-              ? undefined
-              : undefined,
+            error: undefined,
             checkedAt: Date.now(),
-            dismissedVersion: undefined,
+            dismissedVersion: silent ? state.dismissedVersion : undefined,
           });
         } catch {
+          if (silent) {
+            return state;
+          }
           const msg = tauriErr instanceof Error ? tauriErr.message : String(tauriErr);
           return setState({
             supported: true,

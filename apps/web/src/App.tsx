@@ -13,6 +13,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Download,
   Globe,
   GripVertical,
   Home,
@@ -83,8 +84,10 @@ import {
 } from './lib/client-cache';
 import {
   checkForClientUpdates,
+  checkForClientUpdatesIfStale,
   isAndroidInAppUpdater,
   isTauriDesktop,
+  reopenDesktopUpdateBanner,
   resumePendingAndroidInstallIfAllowed,
   useDesktopUpdater,
 } from './lib/desktop-updater';
@@ -235,14 +238,25 @@ export function App() {
   useEffect(() => {
     const cleanupShell = initNativeDesktopShell();
     let timer: number | undefined;
-    if (isTauriDesktop() || isAndroidInAppUpdater()) {
+    let periodicTimer: number | undefined;
+    const supportsAutoUpdate = isTauriDesktop() || isAndroidInAppUpdater();
+    if (supportsAutoUpdate) {
       timer = window.setTimeout(() => {
         void checkForClientUpdates({ silent: true });
       }, 1200);
+      // Periodically re-check every 2 hours while app remains open
+      periodicTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void checkForClientUpdatesIfStale(2 * 60 * 60_000);
+        }
+      }, 2 * 60 * 60_000);
     }
     const onVisChange = () => {
       if (document.visibilityState === 'visible') {
         void resumePendingAndroidInstallIfAllowed();
+        if (supportsAutoUpdate) {
+          void checkForClientUpdatesIfStale(30 * 60_000);
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisChange);
@@ -250,6 +264,7 @@ export function App() {
       cleanupShell();
       document.removeEventListener('visibilitychange', onVisChange);
       if (timer !== undefined) window.clearTimeout(timer);
+      if (periodicTimer !== undefined) window.clearInterval(periodicTimer);
     };
   }, []);
 
@@ -316,7 +331,12 @@ function AuthenticatedWorkspaceApp() {
   const macDesktop = isMacDesktop();
   const hasDesktopUpdateBadge =
     desktopUpdater.supported &&
-    (desktopUpdater.status === 'available' || desktopUpdater.status === 'ready-to-relaunch');
+    (desktopUpdater.status === 'available' ||
+      desktopUpdater.status === 'downloading' ||
+      desktopUpdater.status === 'installing' ||
+      desktopUpdater.status === 'permission-required' ||
+      desktopUpdater.status === 'installer-launched' ||
+      desktopUpdater.status === 'ready-to-relaunch');
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(() => {
     if (requiresServerOnboarding()) return null;
     const cached = normalizeBootstrapData(readHotCache<BootstrapData>('bootstrap'));
@@ -610,6 +630,12 @@ function AuthenticatedWorkspaceApp() {
         );
       }
       setServerClientUpdateBaseUrl(data.clientUpdateBaseUrl ?? null);
+      if (isTauriDesktop() || isAndroidInAppUpdater()) {
+        const compat = evaluateServerClientCompatibility(data);
+        if (compat.tier === 'update_recommended' || compat.tier === 'incompatible_too_old') {
+          void checkForClientUpdatesIfStale(60_000, true);
+        }
+      }
       if (data.authMode === 'multi-user' && !data.principal) {
         clearClientCache();
         setBootstrap(data);
@@ -1395,6 +1421,26 @@ function AuthenticatedWorkspaceApp() {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {hasDesktopUpdateBadge && (
+              <button
+                type="button"
+                onClick={reopenDesktopUpdateBanner}
+                title={l(
+                  `发现新版本 ${desktopUpdater.latestTag || ''}，点击查看更新摘要并开始更新`,
+                  `New version ${desktopUpdater.latestTag || ''} available — tap to view highlights & update`
+                )}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3 h-3 shrink-0" />
+                <span>
+                  {desktopUpdater.status === 'downloading'
+                    ? `${desktopUpdater.percent}%`
+                    : desktopUpdater.status === 'ready-to-relaunch'
+                      ? l('重启', 'Restart')
+                      : l('更新', 'Update')}
+                </span>
+              </button>
+            )}
             {showConnPill && (
               <button
                 type="button"
@@ -2703,7 +2749,14 @@ function AuthenticatedWorkspaceApp() {
 
               <button
                 type="button"
-                onClick={() => navigateTo('/settings')}
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  if (hasDesktopUpdateBadge) {
+                    reopenDesktopUpdateBanner();
+                  } else {
+                    navigateTo('/settings');
+                  }
+                }}
                 className="w-full pt-2.5 border-t border-slate-800 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400 hover:text-indigo-300 transition cursor-pointer"
                 title={l('查看客户端/服务端版本与检查更新', 'View client/server versions & check for updates')}
               >
@@ -2829,6 +2882,26 @@ function AuthenticatedWorkspaceApp() {
 
           {/* Right Quick Utility Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {hasDesktopUpdateBadge && (
+              <button
+                type="button"
+                onClick={reopenDesktopUpdateBanner}
+                title={l(
+                  `发现客户端新版本 ${desktopUpdater.latestTag || ''}，点击查看更新摘要并立即更新`,
+                  `New version ${desktopUpdater.latestTag || ''} available — click to view highlights & update`
+                )}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3 h-3 shrink-0" />
+                <span>
+                  {desktopUpdater.status === 'downloading'
+                    ? l(`下载中 ${desktopUpdater.percent}%`, `Downloading ${desktopUpdater.percent}%`)
+                    : desktopUpdater.status === 'ready-to-relaunch'
+                      ? l('重启完成更新', 'Restart to Apply')
+                      : l(`新版本 ${desktopUpdater.latestTag || ''}`, `Update ${desktopUpdater.latestTag || ''}`)}
+                </span>
+              </button>
+            )}
             {showConnPill && (
               <button
                 type="button"

@@ -1,4 +1,15 @@
-import { CheckCircle2, Download, ExternalLink, Loader2, RotateCw, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useI18n } from '../i18n';
 import { CLIENT_VERSION_TAG } from '../lib/app-version';
 import {
@@ -9,11 +20,13 @@ import {
   relaunchDesktopApp,
   useDesktopUpdater,
 } from '../lib/desktop-updater';
+import { ReleaseNotesSummary } from './ReleaseNotesSummary';
 
 /**
- * Non-intrusive floating update card shown in the top-right notification zone
- * (or centered below header on mobile) whenever Tauri Desktop OR Android Capacitor
- * discovers, downloads, verifies, or installs an in-app client update.
+ * Proactive floating app-update prompt shown automatically on Desktop (Tauri v2)
+ * and Android (Capacitor) whenever a newer release is detected, with structured
+ * release highlights ("更新摘要"), 1-click in-app update start, live progress,
+ * and clean error retry.
  */
 export function DesktopUpdateBanner() {
   const { l } = useI18n();
@@ -27,11 +40,12 @@ export function DesktopUpdateBanner() {
     updater.status === 'installing' ||
     updater.status === 'permission-required' ||
     updater.status === 'installer-launched' ||
-    updater.status === 'ready-to-relaunch';
+    updater.status === 'ready-to-relaunch' ||
+    (updater.status === 'error' && Boolean(updater.latestVersion));
 
   if (!isActiveState) return null;
   if (
-    updater.status === 'available' &&
+    (updater.status === 'available' || updater.status === 'error') &&
     updater.dismissedVersion &&
     updater.dismissedVersion === updater.latestVersion
   ) {
@@ -40,45 +54,59 @@ export function DesktopUpdateBanner() {
 
   return (
     <div
-      role="status"
-      className="fixed top-[calc(env(safe-area-inset-top,0px)+12px)] sm:top-14 left-4 right-4 sm:left-auto sm:right-4 z-50 sm:w-80 rounded-2xl border border-indigo-500/40 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5"
+      role="dialog"
+      aria-label={l('客户端版本更新提示', 'Client Update Available')}
+      className="fixed top-[calc(env(safe-area-inset-top,0px)+12px)] sm:top-14 left-3 right-3 sm:left-auto sm:right-4 z-[70] sm:w-[376px] rounded-2xl border border-indigo-500/45 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-4 space-y-3"
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          {updater.status === 'ready-to-relaunch' || updater.status === 'installer-launched' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          {updater.status === 'error' ? (
+            <div className="w-8 h-8 rounded-xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4 text-rose-400" />
+            </div>
+          ) : updater.status === 'ready-to-relaunch' || updater.status === 'installer-launched' ? (
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            </div>
           ) : updater.status === 'downloading' || updater.status === 'installing' ? (
-            <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+            <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center shrink-0">
+              <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
+            </div>
           ) : (
-            <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
+            <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-indigo-400" />
+            </div>
           )}
           <div className="min-w-0">
             <div className="text-xs font-bold text-white truncate">
-              {updater.status === 'ready-to-relaunch'
-                ? l(`NebulaLoom ${updater.latestTag} 已安装就绪`, `NebulaLoom ${updater.latestTag} Ready`)
-                : updater.status === 'permission-required'
-                  ? l('请开启应用内安装权限', 'Allow App Installs')
-                  : updater.status === 'installer-launched'
-                    ? l(`已调起 ${updater.latestTag} 安装器`, `Installer Opened (${updater.latestTag})`)
-                    : updater.status === 'installing'
-                      ? l('正在校验安装包并启动安装...', 'Verifying & Launching Installer...')
-                      : updater.status === 'downloading'
-                        ? l(`正在下载 ${updater.latestTag}...`, `Downloading ${updater.latestTag}...`)
-                        : l(`发现客户端新版本 ${updater.latestTag}`, `Update ${updater.latestTag} Available`)}
+              {updater.status === 'error'
+                ? l(`更新 ${updater.latestTag || ''} 遇到问题`, `Update ${updater.latestTag || ''} Failed`)
+                : updater.status === 'ready-to-relaunch'
+                  ? l(`NebulaLoom ${updater.latestTag} 已安装就绪`, `NebulaLoom ${updater.latestTag} Ready`)
+                  : updater.status === 'permission-required'
+                    ? l('请开启应用内安装权限', 'Allow App Installs')
+                    : updater.status === 'installer-launched'
+                      ? l(`已调起 ${updater.latestTag} 安装器`, `Installer Opened (${updater.latestTag})`)
+                      : updater.status === 'installing'
+                        ? l('正在校验安装包并启动安装...', 'Verifying & Launching Installer...')
+                        : updater.status === 'downloading'
+                          ? l(`正在下载 ${updater.latestTag}...`, `Downloading ${updater.latestTag}...`)
+                          : l(`发现客户端新版本 ${updater.latestTag}`, `Update ${updater.latestTag} Available`)}
             </div>
-            <div className="text-[10px] font-mono text-slate-400 truncate">
+            <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
               {CLIENT_VERSION_TAG} → {updater.latestTag}
             </div>
           </div>
         </div>
 
         {(updater.status === 'available' ||
+          updater.status === 'error' ||
           updater.status === 'permission-required' ||
           updater.status === 'installer-launched') && (
           <button
             type="button"
             onClick={dismissDesktopUpdateBanner}
-            title={l('关闭提示', 'Dismiss')}
+            title={l('稍后更新（可在顶栏随时再次打开）', 'Dismiss (reopen from top bar anytime)')}
             className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
@@ -88,28 +116,22 @@ export function DesktopUpdateBanner() {
 
       {updater.status === 'available' && (
         <>
-          <p className="text-[11px] text-slate-300 leading-relaxed line-clamp-2">
-            {updater.releaseNotes?.trim() ||
-              (updater.platformKind === 'android'
-                ? l(
-                    '支持应用内直接下载并校验 SHA-256 后一键调起系统安装，无需跳转浏览器。',
-                    'Download with SHA-256 check and install directly in-app.'
-                  )
-                : l(
-                    '包含体验优化与功能更新，支持应用内 Ed25519 加密验签一键升级。',
-                    'Includes improvements and fixes with Ed25519-verified in-app update.'
-                  ))}
-          </p>
+          <ReleaseNotesSummary
+            notes={updater.releaseNotes}
+            publishedAt={updater.publishedAt}
+            packageSize={updater.androidApk?.size}
+            platformKind={updater.platformKind}
+          />
           <div className="flex items-center gap-2">
             {updater.canInstallInApp ? (
               <button
                 type="button"
                 onClick={() => void downloadAndInstallDesktopUpdate()}
-                className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-sm cursor-pointer transition"
               >
                 <Download className="w-3.5 h-3.5" />
                 {updater.platformKind === 'android'
-                  ? l('应用内下载并安装', 'Download & Install')
+                  ? l('立即下载并安装', 'Download & Install')
                   : l('立即更新', 'Update Now')}
               </button>
             ) : (
@@ -117,16 +139,16 @@ export function DesktopUpdateBanner() {
                 href={updater.releaseUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                {l('前往下载', 'Download')}
+                {l('前往下载新版', 'Download Update')}
               </a>
             )}
             <button
               type="button"
               onClick={dismissDesktopUpdateBanner}
-              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer transition"
             >
               {l('稍后', 'Later')}
             </button>
@@ -135,7 +157,7 @@ export function DesktopUpdateBanner() {
       )}
 
       {(updater.status === 'downloading' || updater.status === 'installing') && (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
             <div
               className="h-full bg-indigo-500 transition-all duration-200"
@@ -207,11 +229,40 @@ export function DesktopUpdateBanner() {
           <button
             type="button"
             onClick={() => void relaunchDesktopApp()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+            className="keep-white w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
           >
             <RotateCw className="w-3.5 h-3.5" />
             {l('立即重启完成更新', 'Restart & Apply Update')}
           </button>
+        </div>
+      )}
+
+      {updater.status === 'error' && (
+        <div className="space-y-2">
+          {updater.error && (
+            <div className="rounded-lg bg-rose-950/60 border border-rose-500/30 px-2.5 py-1.5 text-[11px] text-rose-200 break-words">
+              {updater.error}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void downloadAndInstallDesktopUpdate()}
+              className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {l('重试更新', 'Retry Update')}
+            </button>
+            <a
+              href={updater.releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {l('手动下载', 'Manual')}
+            </a>
+          </div>
         </div>
       )}
     </div>

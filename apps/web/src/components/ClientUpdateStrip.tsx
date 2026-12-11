@@ -23,6 +23,7 @@ import {
   relaunchDesktopApp,
   useDesktopUpdater,
 } from '../lib/desktop-updater';
+import { ReleaseNotesSummary } from './ReleaseNotesSummary';
 
 /**
  * Compact inline version & auto-update strip embedded inside pre-login gates
@@ -97,29 +98,38 @@ export function ClientUpdateStrip() {
           </div>
 
           {updater.status === 'available' && (
-            <div className="flex items-center gap-2">
-              {updater.canInstallInApp ? (
-                <button
-                  type="button"
-                  onClick={() => void downloadAndInstallDesktopUpdate()}
-                  className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {updater.platformKind === 'android'
-                    ? l('应用内下载并安装', 'Download & Install')
-                    : l('立即更新客户端', 'Update Now')}
-                </button>
-              ) : (
-                <a
-                  href={updater.releaseUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  {l('前往下载新版', 'Download Update')}
-                </a>
-              )}
+            <div className="space-y-2">
+              <ReleaseNotesSummary
+                notes={updater.releaseNotes}
+                publishedAt={updater.publishedAt}
+                packageSize={updater.androidApk?.size}
+                platformKind={updater.platformKind}
+                compact
+              />
+              <div className="flex items-center gap-2">
+                {updater.canInstallInApp ? (
+                  <button
+                    type="button"
+                    onClick={() => void downloadAndInstallDesktopUpdate()}
+                    className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {updater.platformKind === 'android'
+                      ? l('立即下载并安装', 'Download & Install')
+                      : l('立即更新客户端', 'Update Now')}
+                  </button>
+                ) : (
+                  <a
+                    href={updater.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="keep-white flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    {l('前往下载新版', 'Download Update')}
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

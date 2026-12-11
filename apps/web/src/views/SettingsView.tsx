@@ -60,6 +60,7 @@ import {
   relaunchDesktopApp,
   useDesktopUpdater,
 } from '../lib/desktop-updater';
+import { ReleaseNotesSummary } from '../components/ReleaseNotesSummary';
 import {
   fetchPushGatewayConfig,
   getNativePushStatus,
@@ -1554,38 +1555,48 @@ export function SettingsView({
             </button>
 
             {updater.status === 'available' && (
-              <div className="flex flex-wrap items-center gap-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-200">
-                <span className="font-semibold text-emerald-300">
-                  {l(
-                    `发现新版本 ${updater.latestTag}（当前 ${CLIENT_VERSION_TAG}）`,
-                    `New version ${updater.latestTag} available (current ${CLIENT_VERSION_TAG})`
-                  )}
-                </span>
-                {updater.supported && updater.canInstallInApp && (
-                  <button
-                    type="button"
-                    onClick={() => void handleInstallDesktopUpdate()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    {l('应用内一键更新', 'Update In-App')}
-                  </button>
-                )}
-                <a
-                  href={updater.releaseUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
-                    updater.supported && updater.canInstallInApp
-                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  }`}
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  {updater.supported && updater.canInstallInApp
-                    ? l('手动下载', 'Manual')
-                    : l('前往下载新版', 'Download Update')}
-                </a>
+              <div className="w-full rounded-xl bg-emerald-950/40 border border-emerald-500/40 p-3 space-y-2.5 text-xs text-emerald-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-300">
+                    {l(
+                      `发现新版本 ${updater.latestTag}（当前 ${CLIENT_VERSION_TAG}）`,
+                      `New version ${updater.latestTag} available (current ${CLIENT_VERSION_TAG})`
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {updater.supported && updater.canInstallInApp && (
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallDesktopUpdate()}
+                        className="keep-white inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        {l('立即更新', 'Update Now')}
+                      </button>
+                    )}
+                    <a
+                      href={updater.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                        updater.supported && updater.canInstallInApp
+                          ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                          : 'keep-white bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {updater.supported && updater.canInstallInApp
+                        ? l('手动下载', 'Manual')
+                        : l('前往下载新版', 'Download Update')}
+                    </a>
+                  </div>
+                </div>
+                <ReleaseNotesSummary
+                  notes={updater.releaseNotes}
+                  publishedAt={updater.publishedAt}
+                  packageSize={updater.androidApk?.size}
+                  platformKind={updater.platformKind}
+                />
               </div>
             )}
 
