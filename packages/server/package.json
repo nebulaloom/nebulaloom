@@ -23,6 +23,7 @@
     "@nebulaloom/plugin-base": "workspace:*",
     "@nebulaloom/plugin-calendar": "workspace:*",
     "@nebulaloom/plugin-docs": "workspace:*",
+    "@nebulaloom/plugin-federation": "workspace:*",
     "@nebulaloom/plugin-im": "workspace:*",
     "@nebulaloom/plugin-integrations": "workspace:*",
     "@nebulaloom/plugin-mail": "workspace:*",

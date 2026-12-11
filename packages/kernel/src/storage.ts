@@ -274,17 +274,56 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
  *  - `s3`       (AWS S3 / MinIO / SeaweedFS / R2 / OSS / COS via native SigV4)
  *  - `db`       (in-memory / ephemeral test fallback; transparently reads legacy rows)
  */
+export interface WorkspaceStorageUsage {
+  workspaceId: string;
+  usedBytes: number;
+  fileCount: number;
+  limitBytes: number;
+  remainingBytes: number | null;
+}
+
 export class BlobStorageService {
   private readonly maxFileBytes: number;
+  private readonly maxWorkspaceStorageBytes: number;
   private readonly driver?: StorageBackendDriver;
 
   constructor(
     private readonly db: KernelDatabase,
     private readonly signingSecret: string,
-    options?: { maxFileBytes?: number; driver?: StorageBackendDriver }
+    options?: {
+      maxFileBytes?: number;
+      maxWorkspaceStorageBytes?: number;
+      driver?: StorageBackendDriver;
+    }
   ) {
     this.maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    const envQuotaMb = Number.parseInt(process.env.NEBULALOOM_MAX_WORKSPACE_STORAGE_MB ?? '0', 10);
+    const defaultWsQuota =
+      Number.isFinite(envQuotaMb) && envQuotaMb > 0 ? envQuotaMb * 1024 * 1024 : 0;
+    this.maxWorkspaceStorageBytes = options?.maxWorkspaceStorageBytes ?? defaultWsQuota;
     this.driver = options?.driver;
+  }
+
+  get workspaceQuotaBytes(): number {
+    return this.maxWorkspaceStorageBytes;
+  }
+
+  async getWorkspaceStorageUsage(workspaceId: string): Promise<WorkspaceStorageUsage> {
+    const rows = await this.db.coreQuery<{ used_bytes: string | number; file_count: string | number }>(
+      `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes, COUNT(*)::int AS file_count
+       FROM core_storage_blobs WHERE workspace_id = $1`,
+      [workspaceId]
+    );
+    const usedBytes = Number(rows[0]?.used_bytes ?? 0);
+    const fileCount = Number(rows[0]?.file_count ?? 0);
+    const limitBytes = this.maxWorkspaceStorageBytes;
+    return {
+      workspaceId,
+      usedBytes,
+      fileCount,
+      limitBytes,
+      remainingBytes: limitBytes > 0 ? Math.max(0, limitBytes - usedBytes) : null,
+    };
   }
 
   get driverName(): 'db' | 'local-fs' | 's3' {
@@ -335,6 +374,18 @@ export class BlobStorageService {
       throw new Error(
         `File exceeds storage quota (${input.data.length} bytes > max ${this.maxFileBytes} bytes)`
       );
+    }
+    if (this.maxWorkspaceStorageBytes > 0) {
+      const usage = await this.getWorkspaceStorageUsage(input.principal.workspaceId);
+      if (usage.usedBytes + input.data.length > this.maxWorkspaceStorageBytes) {
+        const usedMb = (usage.usedBytes / (1024 * 1024)).toFixed(1);
+        const limitMb = (this.maxWorkspaceStorageBytes / (1024 * 1024)).toFixed(1);
+        const err = new Error(
+          `当前组织存储空间已达配额上限（已用 ${usedMb} MB / 上限 ${limitMb} MB），请清理旧文件或联系管理员扩容`
+        );
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
     }
 
     const id = `blob_${randomUUID().slice(0, 12)}`;

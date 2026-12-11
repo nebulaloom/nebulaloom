@@ -99,6 +99,12 @@ export function PluginsAndSecurityView({
 }) {
   const { l } = useI18n();
   const isServerAdmin = bootstrap.principal?.isServerAdmin !== false;
+  const isWorkspaceAdmin = Boolean(
+    isServerAdmin ||
+      bootstrap.principal?.roles?.includes('owner') ||
+      bootstrap.principal?.roles?.includes('admin') ||
+      bootstrap.principal?.permissions?.includes('*')
+  );
   const [tab, setTab] = useState<'plugins' | 'hub' | 'security'>('plugins');
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [auditScope, setAuditScope] = useState<'global' | 'sandbox'>('global');
@@ -106,6 +112,25 @@ export function PluginsAndSecurityView({
   const [egressUrl, setEgressUrl] = useState('http://169.254.169.254/latest/meta-data');
   const [egressRes, setEgressRes] = useState<{ allowed: boolean; reason: string } | null>(null);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+
+  // Cross-Site Federation configuration state (Server Admin only)
+  const [fedConfig, setFedConfig] = useState<{
+    publicDomain: string;
+    instanceFingerprint: string;
+    federationEnabled: boolean;
+    allowlistDomains: string[];
+    denylistDomains: string[];
+  } | null>(null);
+  const [fedOutboxSummary, setFedOutboxSummary] = useState<{
+    pending: number;
+    delivered: number;
+    dead: number;
+  }>({ pending: 0, delivered: 0, dead: 0 });
+  const [fedDomainInput, setFedDomainInput] = useState('');
+  const [fedAllowInput, setFedAllowInput] = useState('');
+  const [fedDenyInput, setFedDenyInput] = useState('');
+  const [fedSaving, setFedSaving] = useState(false);
+  const [fedFlushing, setFedFlushing] = useState(false);
 
   // Live Hub Federation state
   const [hubUrl, setHubUrl] = useState('https://hub.nebulaloom.com');
@@ -494,25 +519,134 @@ export function PluginsAndSecurityView({
     }
   };
 
+  const loadFederationConfig = async () => {
+    if (!isServerAdmin) return;
+    try {
+      const res = await apiRequest<{
+        identity: {
+          publicDomain: string;
+          instanceFingerprint: string;
+          federationEnabled: boolean;
+          allowlistDomains: string[];
+          denylistDomains: string[];
+        };
+        outboxSummary: { pending: number; delivered: number; dead: number };
+      }>('/api/federation/config');
+      setFedConfig(res.identity);
+      setFedDomainInput(res.identity.publicDomain || '');
+      setFedAllowInput((res.identity.allowlistDomains ?? []).join(', '));
+      setFedDenyInput((res.identity.denylistDomains ?? []).join(', '));
+      setFedOutboxSummary(res.outboxSummary ?? { pending: 0, delivered: 0, dead: 0 });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveFederation = async (overrideEnabled?: boolean) => {
+    if (!isServerAdmin || fedSaving) return;
+    setFedSaving(true);
+    try {
+      const nextEnabled =
+        overrideEnabled !== undefined ? overrideEnabled : Boolean(fedConfig?.federationEnabled);
+      const parseDomains = (s: string) =>
+        s
+          .split(/[,\n]/)
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean);
+      const res = await apiRequest<{
+        identity: {
+          publicDomain: string;
+          instanceFingerprint: string;
+          federationEnabled: boolean;
+          allowlistDomains: string[];
+          denylistDomains: string[];
+        };
+        outboxSummary: { pending: number; delivered: number; dead: number };
+      }>('/api/federation/config', {
+        method: 'PUT',
+        body: {
+          publicDomain: fedDomainInput.trim().toLowerCase(),
+          federationEnabled: nextEnabled,
+          allowlistDomains: parseDomains(fedAllowInput),
+          denylistDomains: parseDomains(fedDenyInput),
+        },
+      });
+      setFedConfig(res.identity);
+      setFedOutboxSummary(res.outboxSummary ?? { pending: 0, delivered: 0, dead: 0 });
+      onToast(
+        res.identity.federationEnabled
+          ? l('已开启跨站点星云联邦（Ed25519 签名互联在线）', 'Cross-Site Federation enabled')
+          : l('已关闭跨站点星云联邦（当前为纯单节点隔离模式）', 'Cross-Site Federation disabled')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setFedSaving(false);
+    }
+  };
+
+  const handleFlushFederationOutbox = async () => {
+    if (!isServerAdmin || fedFlushing) return;
+    setFedFlushing(true);
+    try {
+      const res = await apiRequest<{
+        result: { attempted: number; delivered: number; pending: number; dead: number };
+        summary: { pending: number; delivered: number; dead: number };
+      }>('/api/federation/outbox/flush', { method: 'POST' });
+      setFedOutboxSummary(res.summary);
+      onToast(
+        l(
+          `已重试 ${res.result.attempted} 条跨站投递（成功 ${res.result.delivered}，待重试 ${res.result.pending}）`,
+          `Retried ${res.result.attempted} deliveries (${res.result.delivered} delivered, ${res.result.pending} pending)`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setFedFlushing(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'security') {
       void loadAudit();
+      void loadFederationConfig();
     } else if (tab === 'hub') {
       void loadHub();
     }
   }, [tab]);
 
-  const togglePlugin = async (p: InstalledPlugin) => {
+  const togglePlugin = async (p: InstalledPlugin, scope: 'server' | 'workspace' = isServerAdmin ? 'server' : 'workspace') => {
     setBusyPluginId(p.manifest.id);
     try {
-      const endpoint =
-        p.status === 'enabled'
-          ? `/api/plugins/${encodeURIComponent(p.manifest.id)}/disable`
-          : `/api/plugins/${encodeURIComponent(p.manifest.id)}/enable`;
+      if (scope === 'workspace') {
+        const currentlyOn = p.workspaceEnabled !== false && p.status === 'enabled';
+        const endpoint = currentlyOn
+          ? `/api/workspaces/plugins/${encodeURIComponent(p.manifest.id)}/disable`
+          : `/api/workspaces/plugins/${encodeURIComponent(p.manifest.id)}/enable`;
+        await apiRequest(endpoint, { method: 'POST', body: {} });
+        onRefresh();
+        onToast(
+          currentlyOn
+            ? l(
+                `已在本组织停用「${p.manifest.name}」（不影响其他组织）`,
+                `Disabled "${p.manifest.name}" for this workspace (other workspaces unaffected)`
+              )
+            : l(
+                `已在本组织启用「${p.manifest.name}」`,
+                `Enabled "${p.manifest.name}" for this workspace`
+              )
+        );
+        return;
+      }
+      const nodeEnabled = (p.serverStatus ?? p.status) === 'enabled';
+      const endpoint = nodeEnabled
+        ? `/api/plugins/${encodeURIComponent(p.manifest.id)}/disable`
+        : `/api/plugins/${encodeURIComponent(p.manifest.id)}/enable`;
       await apiRequest(endpoint, { method: 'POST', body: {} });
       onRefresh();
       onToast(
-        p.status === 'enabled'
+        nodeEnabled
           ? l(
               `插件「${p.manifest.name}」已停用并回收全部资源`,
               `Plugin "${p.manifest.name}" disabled and resources reclaimed`
@@ -695,12 +829,19 @@ export function PluginsAndSecurityView({
         <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/45 px-4 py-3 text-xs text-indigo-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <span className="font-semibold text-white">
-              {l('公开体验模式 · 全局只读保护：', 'Public Sandbox · Global Read-Only Guard: ')}
+              {isWorkspaceAdmin
+                ? l('组织级应用治理 · 多租户隔离：', 'Workspace Plugin Controls · Multi-Tenant Isolation: ')
+                : l('只读权限视图：', 'Read-Only Permissions View: ')}
             </span>
-            {l(
-              '你可以自由浏览全部插件与权限声明、体验 SSRF 防火墙在线攻防演练、查看本沙箱 SHA-256 审计链与 Hub 市场；全局插件启停/熔断/导入仅限私有部署超管控制。',
-              'Browse all plugins & permission manifests, test the live SSRF firewall, inspect your sandbox SHA-256 audit chain & browse Hub; global enable/disable/quarantine/install are reserved for self-hosted super admins.'
-            )}
+            {isWorkspaceAdmin
+              ? l(
+                  '你可以为当前组织独立启用或停用各项业务插件（不影响同服务器其他组织），并浏览 Hub 插件市场与审计链；节点级插件热装、熔断与宿主机安全策略由服务器超管维护。',
+                  'Toggle any installed business plugin independently for your workspace without affecting other organizations. Host-level installs and quarantine remain managed by server admins.'
+                )
+              : l(
+                  '你可以查看本组织已启用的插件、权限声明与审计记录；如需调整模块开关请联系组织管理员。',
+                  'Inspect enabled workspace plugins, permissions, and audit records. Contact your workspace admin to change module availability.'
+                )}
           </div>
         </div>
       )}
@@ -810,7 +951,11 @@ export function PluginsAndSecurityView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {bootstrap.plugins.map((p) => {
-            const isEnabled = p.status === 'enabled';
+            const nodeStatus = p.serverStatus ?? p.status;
+            const isNodeEnabled = nodeStatus === 'enabled';
+            const isWsEnabled = isNodeEnabled && p.workspaceEnabled !== false;
+            const isEnabled = isServerAdmin ? isNodeEnabled : isWsEnabled;
+            const isEssential = Boolean(p.essential || p.manifest.id === 'official.auth-org');
             const isCommercial = p.manifest.pricing.licenseCheck === 'ed25519-offline';
             return (
               <div
@@ -834,14 +979,20 @@ export function PluginsAndSecurityView({
 
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                        isEnabled
+                        isWsEnabled
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                          : p.status === 'quarantined'
+                          : nodeStatus === 'quarantined'
                             ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                            : 'bg-slate-800 text-slate-400'
+                            : isNodeEnabled && !isWsEnabled
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              : 'bg-slate-800 text-slate-400'
                       }`}
                     >
-                      {p.status}
+                      {isNodeEnabled && !isWsEnabled
+                        ? l('本组织已停用', 'Off in Workspace')
+                        : isWsEnabled
+                          ? l('已启用', 'enabled')
+                          : nodeStatus}
                     </span>
                   </div>
 
@@ -888,23 +1039,62 @@ export function PluginsAndSecurityView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
-                  <button
-                    disabled={!isServerAdmin || busyPluginId !== null || p.status === 'quarantined'}
-                    title={
-                      isServerAdmin
-                        ? undefined
-                        : l('公开体验服全局只读，私有部署后可自由启停任意插件', 'Protected in public demo; full control on self-hosted instances')
-                    }
-                    onClick={() => void togglePlugin(p)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      isEnabled
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    {isEnabled ? l('停用插件', 'Disable') : l('启用插件', 'Enable')}
-                  </button>
+                  {isServerAdmin ? (
+                    <>
+                      <button
+                        disabled={busyPluginId !== null || nodeStatus === 'quarantined'}
+                        onClick={() => void togglePlugin(p, 'server')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isNodeEnabled
+                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                        }`}
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        {isNodeEnabled ? l('全局停用', 'Disable Globally') : l('全局启用', 'Enable Globally')}
+                      </button>
+                      {isNodeEnabled && !isEssential && (
+                        <button
+                          disabled={busyPluginId !== null}
+                          onClick={() => void togglePlugin(p, 'workspace')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 ${
+                            isWsEnabled
+                              ? 'bg-emerald-950/50 hover:bg-emerald-900/50 border-emerald-500/35 text-emerald-300'
+                              : 'bg-amber-950/50 hover:bg-amber-900/50 border-amber-500/35 text-amber-300'
+                          }`}
+                          title={l('仅在当前组织开关此插件，不影响其他组织', 'Toggle for this workspace only')}
+                        >
+                          {isWsEnabled ? l('本组织：开', 'Workspace: On') : l('本组织：关', 'Workspace: Off')}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      disabled={!isWorkspaceAdmin || !isNodeEnabled || isEssential || busyPluginId !== null}
+                      title={
+                        isEssential
+                          ? l('核心身份与组织模块不可关闭', 'Essential core plugin cannot be disabled')
+                          : !isNodeEnabled
+                            ? l('服务器节点尚未开启该插件', 'Not enabled on this server node')
+                            : !isWorkspaceAdmin
+                              ? l('仅组织管理员可开关本组织应用', 'Workspace admin required')
+                              : l('独立开关本组织是否使用此插件，不影响其他组织', 'Toggle independently for this workspace')
+                      }
+                      onClick={() => void togglePlugin(p, 'workspace')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isWsEnabled
+                          ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                      }`}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      {isEssential
+                        ? l('核心必选', 'Core Required')
+                        : isWsEnabled
+                          ? l('本组织停用', 'Disable in Workspace')
+                          : l('本组织启用', 'Enable in Workspace')}
+                    </button>
+                  )}
 
                   {isServerAdmin && isCommercial && p.licenseStatus !== 'valid' && bootstrap.devLicenseHelperAvailable && (
                     <button
@@ -1266,6 +1456,120 @@ export function PluginsAndSecurityView({
         </div>
       ) : (
         <div className="space-y-6">
+          {/* Cross-Site Encrypted Nebula Federation Controls (Server Admin Only) */}
+          {isServerAdmin && fedConfig && (
+            <div className="rounded-xl border border-amber-500/30 bg-slate-900/75 p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-amber-400" />
+                  <span className="text-sm font-semibold text-white">
+                    {l('跨站点星云联邦（Ed25519 加密服务器互联）', 'Cross-Site Nebula Federation (Ed25519)')}
+                  </span>
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${
+                      fedConfig.federationEnabled
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {fedConfig.federationEnabled
+                      ? l('联邦在线', 'Enabled')
+                      : l('已关闭 · 单节点隔离', 'Disabled · Isolated')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={fedSaving}
+                  onClick={() => void handleSaveFederation(!fedConfig.federationEnabled)}
+                  className={`keep-white inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                    fedConfig.federationEnabled
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {fedConfig.federationEnabled
+                    ? l('一键关闭联邦（熔断）', 'Disable Federation')
+                    : l('开启跨站点联邦', 'Enable Federation')}
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                {l(
+                  '类似 Email/Matrix 的去中心化协议：开启后其他自托管站点可通过 /.well-known/nebulaloom-server 发现本节点 Ed25519 公钥并建立加密跨站好友、私聊与协作群；关闭时对外 404 且零出站请求。',
+                  'Decentralized server-to-server federation using Ed25519 HTTP signatures & replay protection. Defaults to off; when disabled, discovery returns 404 with zero outbound traffic.'
+                )}
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('本节点公网域名 (publicDomain)', 'Public Domain')}</span>
+                  <input
+                    value={fedDomainInput}
+                    onChange={(e) => setFedDomainInput(e.target.value)}
+                    placeholder="app.nebulaloom.com"
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('域名白名单（留空表示不限，逗号分隔）', 'Allowlist Domains (optional, CSV)')}</span>
+                  <input
+                    value={fedAllowInput}
+                    onChange={(e) => setFedAllowInput(e.target.value)}
+                    placeholder="partner-a.com, partner-b.com"
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('域名黑名单（逗号分隔）', 'Denylist Domains (CSV)')}</span>
+                  <input
+                    value={fedDenyInput}
+                    onChange={(e) => setFedDenyInput(e.target.value)}
+                    placeholder="spam.example.com"
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3 text-slate-400 font-mono">
+                  <span>ID: {fedConfig.instanceFingerprint.slice(0, 16)}</span>
+                  <span>
+                    {l('Outbox 队列', 'Outbox')}:{' '}
+                    <span className="text-emerald-400">{fedOutboxSummary.delivered} {l('已送达', 'sent')}</span>
+                    {' · '}
+                    <span className="text-amber-300">{fedOutboxSummary.pending} {l('待重试', 'pending')}</span>
+                    {fedOutboxSummary.dead > 0 && (
+                      <>
+                        {' · '}
+                        <span className="text-rose-400">{fedOutboxSummary.dead} {l('失败', 'dead')}</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={fedFlushing}
+                    onClick={() => void handleFlushFederationOutbox()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${fedFlushing ? 'animate-spin' : ''}`} />
+                    {l('重试队列', 'Flush Outbox')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fedSaving}
+                    onClick={() => void handleSaveFederation()}
+                    className="keep-white px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {l('保存联邦策略', 'Save Policy')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* SSRF Egress Firewall Live Tester */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
             <div className="text-sm font-semibold text-white">

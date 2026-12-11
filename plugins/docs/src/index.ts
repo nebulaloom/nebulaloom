@@ -1,8 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   buildResourceUri,
+  formatUserHandle,
+  GLOBAL_WORKSPACE_ID,
+  parseUserHandle,
+  type ContactsCapabilityV1,
   type DirectoryProviderContract,
   type DocsCapabilityV1,
+  type FederationCapabilityV1,
   type MessagingCapabilityV1,
   type Principal,
 } from '@nebulaloom/protocol';
@@ -360,6 +365,27 @@ export const docsPlugin = definePlugin({
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (doc_id, principal_id)
       );
+
+      CREATE TABLE IF NOT EXISTS doc_external_grants (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        origin_workspace_id TEXT NOT NULL,
+        grantee_user_id TEXT,
+        grantee_handle TEXT NOT NULL,
+        grantee_display_name TEXT NOT NULL DEFAULT '',
+        grantee_domain TEXT NOT NULL DEFAULT 'local',
+        access_level TEXT NOT NULL DEFAULT 'view',
+        granted_by TEXT NOT NULL,
+        granted_by_name TEXT NOT NULL DEFAULT '',
+        revoked BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (doc_id, grantee_handle)
+      );
+      CREATE INDEX IF NOT EXISTS idx_doc_external_grants_user
+        ON doc_external_grants (grantee_user_id, revoked);
+      CREATE INDEX IF NOT EXISTS idx_doc_external_grants_handle
+        ON doc_external_grants (grantee_handle, revoked);
     `);
 
     // Zero-downtime idempotent schema migration for pre-existing deployments
@@ -1203,21 +1229,93 @@ export const docsPlugin = definePlugin({
       return { docs: filtered.map(({ row, access }) => formatDoc(row, access)) };
     });
 
+    interface DocExternalGrantRow extends Record<string, unknown> {
+      id: string;
+      doc_id: string;
+      origin_workspace_id: string;
+      grantee_user_id: string | null;
+      grantee_handle: string;
+      grantee_display_name: string;
+      grantee_domain: string;
+      access_level: 'view' | 'edit';
+      granted_by: string;
+      granted_by_name: string;
+      revoked: boolean;
+      created_at: Date | string;
+      updated_at: Date | string;
+    }
+
+    const getExternalDocGrant = async (
+      docId: string,
+      principal: Principal
+    ): Promise<DocExternalGrantRow | null> => {
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      const localDomain = contactsCap?.getLocalDomain() || 'local';
+      const handle = (
+        principal.federatedHandle || formatUserHandle(principal.username, localDomain)
+      ).toLowerCase();
+      const rows = await ctx.db.query<DocExternalGrantRow>(
+        `SELECT * FROM doc_external_grants
+         WHERE doc_id = $1 AND revoked = FALSE
+           AND (grantee_user_id = $2 OR LOWER(grantee_handle) = LOWER($3))
+         LIMIT 1`,
+        [docId, principal.id, handle]
+      );
+      return rows[0] ?? null;
+    };
+
+    const formatExternalGrant = (r: DocExternalGrantRow) => ({
+      id: r.id,
+      docId: r.doc_id,
+      originWorkspaceId: r.origin_workspace_id,
+      granteeUserId: r.grantee_user_id ?? null,
+      granteeHandle: r.grantee_handle,
+      granteeDisplayName: r.grantee_display_name || r.grantee_handle,
+      granteeDomain: r.grantee_domain || 'local',
+      accessLevel: r.access_level === 'edit' ? ('edit' as const) : ('view' as const),
+      grantedBy: r.granted_by,
+      grantedByName: r.granted_by_name || r.granted_by,
+      revoked: Boolean(r.revoked),
+      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+    });
+
     ctx.actions.register('get_doc', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'docs.read');
       const docId = String(payload.docId ?? '').trim();
-      const [doc] = await ctx.db.query<DocRow>(
+      let isExternalShare = false;
+      let access: DocAccessLevel = 'none';
+      const wsRows = await ctx.db.query<DocRow>(
         'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
         [docId, principal.workspaceId]
       );
-      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
-      const grant = await getSingleDocGrant(docId, principal.id);
-      const access = resolveDocAccess(doc, principal, grant);
+      let doc = wsRows[0];
+      if (doc) {
+        const grant = await getSingleDocGrant(docId, principal.id);
+        access = resolveDocAccess(doc, principal, grant);
+      } else {
+        // Check controlled cross-org external grant (origin doc never leaves its workspace DB!)
+        const extGrant = await getExternalDocGrant(docId, principal);
+        if (extGrant) {
+          const extRows = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+          doc = extRows[0];
+          if (doc) {
+            isExternalShare = true;
+            access = extGrant.access_level === 'edit' ? 'edit' : 'view';
+          }
+        }
+      }
+      if (!doc) {
+        const err = new Error(`文档 "${docId}" 不存在或外部共享权限已被撤销`);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       if (access === 'none') {
-        throw new Error('无权访问该受限文档，请联系文档作者或管理员授予协作者权限');
+        const err = new Error('无权访问该受限文档，请联系文档作者或管理员授予协作者权限');
+        err.name = 'PermissionDeniedError';
+        throw err;
       }
       const docUri = buildResourceUri({
-        workspaceId: principal.workspaceId,
+        workspaceId: doc.workspace_id,
         pluginId: 'official.docs',
         entityType: 'document',
         entityId: docId,
@@ -1247,14 +1345,23 @@ export const docsPlugin = definePlugin({
           )
           .catch(() => []),
       ]);
+      const formattedDoc = {
+        ...formatDoc(doc, access),
+        isExternalShare,
+        originWorkspaceId: doc.workspace_id,
+        canEdit: access === 'edit' || access === 'manage',
+        canManageShare: !isExternalShare && access === 'manage',
+      };
       return {
-        doc: formatDoc(doc, access),
+        doc: formattedDoc,
         docUri,
         linkedEntities,
         accessLevel: access,
+        isExternalShare,
+        originWorkspaceId: doc.workspace_id,
         canEdit: access === 'edit' || access === 'manage',
-        canManageShare: access === 'manage',
-        permissions: permRows.map(formatPermission),
+        canManageShare: !isExternalShare && access === 'manage',
+        permissions: isExternalShare ? [] : permRows.map(formatPermission),
         revisions: revisions.map(formatRevision),
         comments: comments.map(formatComment),
         collaborators,
@@ -1370,15 +1477,34 @@ export const docsPlugin = definePlugin({
     ctx.actions.register('update_doc', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'docs.write');
       const docId = String(payload.docId ?? '').trim();
-      const [existing] = await ctx.db.query<DocRow>(
+      const wsRows = await ctx.db.query<DocRow>(
         'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
         [docId, principal.workspaceId]
       );
-      if (!existing) throw new Error(`文档 "${docId}" 不存在`);
-      const grant = await getSingleDocGrant(docId, principal.id);
-      const access = resolveDocAccess(existing, principal, grant);
+      let existing = wsRows[0];
+      let access: DocAccessLevel = 'none';
+      if (existing) {
+        const grant = await getSingleDocGrant(docId, principal.id);
+        access = resolveDocAccess(existing, principal, grant);
+      } else {
+        const extGrant = await getExternalDocGrant(docId, principal);
+        if (extGrant) {
+          const extRows = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+          existing = extRows[0];
+          if (existing) {
+            access = extGrant.access_level === 'edit' ? 'edit' : 'view';
+          }
+        }
+      }
+      if (!existing) {
+        const err = new Error(`文档 "${docId}" 不存在或外部共享权限已被撤销`);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       if (access !== 'edit' && access !== 'manage') {
-        throw new Error('当前文档对你为只读权限，无法编辑保存，请联系作者开启编辑权限');
+        const err = new Error('当前文档对你为只读权限，无法编辑保存，请联系作者开启编辑权限');
+        err.name = 'PermissionDeniedError';
+        throw err;
       }
 
       const docType: DocType =
@@ -2244,6 +2370,235 @@ export const docsPlugin = definePlugin({
         [docId]
       );
       return { members: permRows.map(formatPermission) };
+    });
+
+    // ==================== Controlled Cross-Org & Federated External Doc Sharing ====================
+
+    ctx.actions.register('grant_external_access', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const rawGrantee = String(payload.granteeHandle ?? payload.granteeUserId ?? '').trim();
+      const accessLevel: 'view' | 'edit' = payload.accessLevel === 'edit' ? 'edit' : 'view';
+      if (!docId || !rawGrantee) throw new Error('缺少文档 ID 或外部协作者账号');
+
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const ownGrant = await getSingleDocGrant(docId, principal.id);
+      if (resolveDocAccess(doc, principal, ownGrant) !== 'manage') {
+        const err = new Error('仅文档作者或管理员可授予跨组织外部访问权限');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      if (!contactsCap) throw new Error('联系人能力 cap:contacts/v1 未启用');
+      const localDomain = contactsCap.getLocalDomain();
+      const contact = await contactsCap.getContactByPeer(principal.id, rawGrantee);
+      let granteeUserId: string | null = null;
+      let granteeHandle = '';
+      let granteeDisplayName = '';
+      let granteeDomain = localDomain;
+      let isRemote = false;
+
+      if (contact && contact.status === 'accepted') {
+        granteeUserId = contact.peerUserId ?? null;
+        granteeHandle = contact.peerHandle;
+        granteeDisplayName = contact.peerDisplayName;
+        granteeDomain = contact.peerDomain;
+        isRemote = contact.isRemote;
+      } else {
+        const parsed = parseUserHandle(rawGrantee, localDomain);
+        if (!parsed) throw new Error('请输入有效的外部协作者账号（如 @bob 或 @bob@partner.com）');
+        const byHandle = await contactsCap.getContactByPeer(principal.id, parsed.handle);
+        if (!byHandle || byHandle.status !== 'accepted') {
+          const err = new Error(`外部账号 "${parsed.handle}" 尚未建立好友关系，请先添加好友后再授控分享`);
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        granteeUserId = byHandle.peerUserId ?? null;
+        granteeHandle = byHandle.peerHandle;
+        granteeDisplayName = byHandle.peerDisplayName;
+        granteeDomain = byHandle.peerDomain;
+        isRemote = byHandle.isRemote;
+      }
+
+      const grantId = `dxg_${randomUUID().slice(0, 12)}`;
+      const rows = await ctx.db.query<DocExternalGrantRow>(
+        `INSERT INTO doc_external_grants
+         (id, doc_id, origin_workspace_id, grantee_user_id, grantee_handle, grantee_display_name, grantee_domain, access_level, granted_by, granted_by_name, revoked, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, NOW(), NOW())
+         ON CONFLICT (doc_id, grantee_handle) DO UPDATE SET
+           grantee_user_id = COALESCE(EXCLUDED.grantee_user_id, doc_external_grants.grantee_user_id),
+           grantee_display_name = EXCLUDED.grantee_display_name,
+           access_level = EXCLUDED.access_level,
+           granted_by = EXCLUDED.granted_by,
+           granted_by_name = EXCLUDED.granted_by_name,
+           revoked = FALSE,
+           updated_at = NOW()
+         RETURNING *`,
+        [
+          grantId,
+          docId,
+          principal.workspaceId,
+          granteeUserId,
+          granteeHandle.toLowerCase(),
+          granteeDisplayName,
+          granteeDomain.toLowerCase(),
+          accessLevel,
+          principal.id,
+          principal.displayName,
+        ]
+      );
+      const saved = formatExternalGrant(rows[0]!);
+      await ctx.security.audit({
+        principal,
+        action: 'docs.external_share.grant',
+        resource: docId,
+        decision: 'allow',
+        metadata: { granteeHandle, accessLevel, isRemote },
+      });
+
+      if (granteeUserId) {
+        ctx.events.publish(
+          'docs.external_share.granted',
+          { docId, docTitle: doc.title, grant: saved },
+          [granteeUserId],
+          GLOBAL_WORKSPACE_ID
+        );
+      } else if (isRemote) {
+        const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+        if (fedCap && fedCap.isEnabled()) {
+          const parsed = parseUserHandle(granteeHandle, localDomain);
+          if (parsed) {
+            await fedCap
+              .deliverSignedEvent(parsed.domain, 'doc.share', {
+                docId,
+                docTitle: doc.title,
+                originDomain: localDomain,
+                fromHandle: formatUserHandle(principal.username, localDomain),
+                fromDisplayName: principal.displayName,
+                targetUsername: parsed.username,
+                accessLevel,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      const allGrants = await ctx.db.query<DocExternalGrantRow>(
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        [docId]
+      );
+      return { grant: saved, externalGrants: allGrants.map(formatExternalGrant) };
+    });
+
+    ctx.actions.register('revoke_external_access', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const grantId = String(payload.grantId ?? '').trim();
+      const granteeHandle = String(payload.granteeHandle ?? '').trim().toLowerCase();
+      if (!docId || (!grantId && !granteeHandle)) throw new Error('缺少 docId 与撤销对象');
+
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const ownGrant = await getSingleDocGrant(docId, principal.id);
+      if (resolveDocAccess(doc, principal, ownGrant) !== 'manage') {
+        const err = new Error('仅文档作者或管理员可撤销外部访问权限');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const revokedRows = grantId
+        ? await ctx.db.query<DocExternalGrantRow>(
+            'UPDATE doc_external_grants SET revoked = TRUE, updated_at = NOW() WHERE doc_id = $1 AND id = $2 RETURNING *',
+            [docId, grantId]
+          )
+        : await ctx.db.query<DocExternalGrantRow>(
+            'UPDATE doc_external_grants SET revoked = TRUE, updated_at = NOW() WHERE doc_id = $1 AND LOWER(grantee_handle) = $2 RETURNING *',
+            [docId, granteeHandle]
+          );
+
+      for (const r of revokedRows) {
+        if (r.grantee_user_id) {
+          ctx.events.publish(
+            'docs.external_share.revoked',
+            { docId, grantId: r.id },
+            [r.grantee_user_id],
+            GLOBAL_WORKSPACE_ID
+          );
+        }
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'docs.external_share.revoke',
+        resource: docId,
+        decision: 'allow',
+        metadata: { grantId: grantId || undefined, granteeHandle: granteeHandle || undefined },
+      });
+
+      const remaining = await ctx.db.query<DocExternalGrantRow>(
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        [docId]
+      );
+      return { ok: true, externalGrants: remaining.map(formatExternalGrant) };
+    });
+
+    ctx.actions.register('list_external_grants', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const ownGrant = await getSingleDocGrant(docId, principal.id);
+      if (resolveDocAccess(doc, principal, ownGrant) !== 'manage') {
+        return { externalGrants: [] };
+      }
+      const rows = await ctx.db.query<DocExternalGrantRow>(
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        [docId]
+      );
+      return { externalGrants: rows.map(formatExternalGrant) };
+    });
+
+    ctx.actions.register('list_shared_with_me_external', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      const localDomain = contactsCap?.getLocalDomain() || 'local';
+      const handle = (
+        principal.federatedHandle || formatUserHandle(principal.username, localDomain)
+      ).toLowerCase();
+      const rows = await ctx.db.query<
+        DocExternalGrantRow & { doc_title: string; doc_type: DocType; doc_updated_at: Date | string }
+      >(
+        `SELECT g.*, d.title AS doc_title, d.doc_type, d.updated_at AS doc_updated_at
+         FROM doc_external_grants g
+         JOIN documents d ON d.id = g.doc_id
+         WHERE g.revoked = FALSE
+           AND (g.grantee_user_id = $1 OR LOWER(g.grantee_handle) = LOWER($2))
+         ORDER BY g.updated_at DESC`,
+        [principal.id, handle]
+      );
+      return {
+        docs: rows.map((r) => ({
+          id: r.doc_id,
+          title: r.doc_title,
+          docType: r.doc_type,
+          originWorkspaceId: r.origin_workspace_id,
+          accessLevel: r.access_level,
+          grantedByName: r.granted_by_name || r.granted_by,
+          updatedAt:
+            typeof r.doc_updated_at === 'string' ? r.doc_updated_at : r.doc_updated_at.toISOString(),
+        })),
+      };
     });
 
     ctx.actions.register('share_to_targets', async (payload, { principal }) => {

@@ -86,6 +86,10 @@ export interface InstalledPlugin {
   schemaName?: string;
   lastError?: string;
   origin: string;
+  serverStatus?: 'installed' | 'enabled' | 'disabled' | 'quarantined' | 'error';
+  workspaceEnabled?: boolean;
+  workspaceConfig?: Record<string, unknown>;
+  essential?: boolean;
 }
 
 export interface BootstrapData {
@@ -108,6 +112,7 @@ export interface BootstrapData {
   allowMemberCreateWorkspace: boolean;
   publicSignupEnabled?: boolean;
   guestQuickTryEnabled?: boolean;
+  deploymentMode?: 'self-hosted' | 'sandbox' | 'cloud-multi-tenant';
   publicLobby?: { id: string; name: string; joined: boolean } | null;
   demoBanner?: string | null;
   navItems: NavItem[];
@@ -140,6 +145,8 @@ export interface BootstrapData {
     isDefault?: boolean;
     allowSensitiveData?: boolean;
     hasApiKey: boolean;
+    workspaceId?: string;
+    scope?: 'global' | 'workspace';
   }>;
   pendingApprovals: AiApprovalTicket[];
   tools: Array<{

@@ -37,6 +37,30 @@ interface ShareMember {
   createdAt: string;
 }
 
+interface ExternalDocGrant {
+  id: string;
+  docId: string;
+  originWorkspaceId: string;
+  granteeUserId?: string | null;
+  granteeHandle: string;
+  granteeDisplayName: string;
+  granteeDomain: string;
+  accessLevel: 'view' | 'edit';
+  grantedBy: string;
+  grantedByName: string;
+  revoked: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ExternalContactOption {
+  id: string;
+  peerHandle: string;
+  peerDisplayName: string;
+  peerDomain: string;
+  isRemote: boolean;
+}
+
 interface DirectoryUserOption {
   id: string;
   username: string;
@@ -107,6 +131,13 @@ export function DocShareModal({
   const [addMemberLevel, setAddMemberLevel] = useState<DocAccessLevel>('edit');
   const [updatingAcl, setUpdatingAcl] = useState(false);
 
+  // Cross-org external grants state
+  const [externalGrants, setExternalGrants] = useState<ExternalDocGrant[]>([]);
+  const [extContacts, setExtContacts] = useState<ExternalContactOption[]>([]);
+  const [extHandleInput, setExtHandleInput] = useState('');
+  const [extAccessLevel, setExtAccessLevel] = useState<'view' | 'edit'>('view');
+  const [updatingExtGrant, setUpdatingExtGrant] = useState(false);
+
   const originBase = useMemo(() => {
     const srv = getActiveServerUrl();
     if (srv) return srv.replace(/\/+$/, '');
@@ -123,6 +154,24 @@ export function DocShareModal({
         { docId }
       );
       setSettings(res.result);
+      if (res.result.canManageShare) {
+        const [grantsRes, contactsRes] = await Promise.all([
+          invokePluginAction<{ externalGrants: ExternalDocGrant[] }>(
+            'official.docs',
+            'list_external_grants',
+            { docId }
+          ).catch(() => null),
+          invokePluginAction<{ accepted: ExternalContactOption[] }>(
+            'official.auth-org',
+            'list_contacts',
+            {}
+          ).catch(() => null),
+        ]);
+        setExternalGrants(grantsRes?.result?.externalGrants ?? []);
+        setExtContacts(contactsRes?.result?.accepted ?? []);
+      } else {
+        setExternalGrants([]);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -139,6 +188,8 @@ export function DocShareModal({
     setShareNote('');
     setGrantAccess('none');
     setAddMemberUserId('');
+    setExtHandleInput('');
+    setExtAccessLevel('view');
     void loadSettings();
   }, [open, docId]);
 
@@ -211,6 +262,53 @@ export function DocShareModal({
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleGrantExternal = async () => {
+    const granteeHandle = extHandleInput.trim();
+    if (!granteeHandle || updatingExtGrant) return;
+    setUpdatingExtGrant(true);
+    try {
+      const res = await invokePluginAction<{
+        grant: ExternalDocGrant;
+        externalGrants: ExternalDocGrant[];
+      }>('official.docs', 'grant_external_access', {
+        docId,
+        granteeHandle,
+        accessLevel: extAccessLevel,
+      });
+      setExternalGrants(res.result.externalGrants ?? []);
+      setExtHandleInput('');
+      onToast(
+        l(
+          `已授权外部联系人 ${res.result.grant.granteeHandle}（${extAccessLevel === 'edit' ? '可编辑' : '仅阅读'}）`,
+          `Granted ${extAccessLevel} access to ${res.result.grant.granteeHandle}`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setUpdatingExtGrant(false);
+    }
+  };
+
+  const handleRevokeExternal = async (grantId: string, handle: string) => {
+    setUpdatingExtGrant(true);
+    try {
+      const res = await invokePluginAction<{ externalGrants: ExternalDocGrant[] }>(
+        'official.docs',
+        'revoke_external_access',
+        { docId, grantId }
+      );
+      setExternalGrants(res.result.externalGrants ?? []);
+      onToast(
+        l(`已撤销外部协作者 ${handle} 的文档访问权限`, `Revoked external access for ${handle}`)
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setUpdatingExtGrant(false);
     }
   };
 
@@ -852,6 +950,100 @@ export function DocShareModal({
                   )}
                 </div>
               </div>
+
+              {/* 4. Cross-Organization Controlled External Share */}
+              {settings?.canManageShare && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-amber-400" />
+                      {l('跨组织受控外部共享', 'Cross-Org Controlled Share')} ({externalGrants.length})
+                    </div>
+                    <span className="text-[10px] text-slate-500">
+                      {l('数据留在归属组织，随时可一键撤销', 'Stays in your org · 1-click revoke')}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    {extContacts.length > 0 ? (
+                      <select
+                        value={extHandleInput}
+                        onChange={(e) => setExtHandleInput(e.target.value)}
+                        className="flex-1 min-w-[160px] rounded-xl bg-slate-950 border border-amber-500/35 px-3 py-1.5 text-xs text-white"
+                      >
+                        <option value="">
+                          {l('选择已通过的外部好友...', 'Select an accepted external contact...')}
+                        </option>
+                        {extContacts.map((c) => (
+                          <option key={c.id} value={c.peerHandle}>
+                            {c.peerDisplayName} ({c.peerHandle})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={extHandleInput}
+                        onChange={(e) => setExtHandleInput(e.target.value)}
+                        placeholder={l('输入外部好友账号（如 @bob@partner.com）', 'Enter external handle (@bob@partner.com)')}
+                        className="flex-1 min-w-[160px] rounded-xl bg-slate-950 border border-amber-500/35 px-3 py-1.5 text-xs text-white"
+                      />
+                    )}
+                    <select
+                      value={extAccessLevel}
+                      onChange={(e) => setExtAccessLevel(e.target.value as 'view' | 'edit')}
+                      className="rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 shrink-0"
+                    >
+                      <option value="view">{l('仅阅读', 'Can View')}</option>
+                      <option value="edit">{l('可编辑', 'Can Edit')}</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!extHandleInput.trim() || updatingExtGrant}
+                      onClick={() => void handleGrantExternal()}
+                      className="keep-white px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {l('授权外部访问', 'Grant')}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {externalGrants.map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/5 border border-amber-500/25 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-semibold shrink-0">
+                              {l('外部', 'Ext')}
+                            </span>
+                            <span className="font-medium text-white truncate">{g.granteeDisplayName}</span>
+                            <span className="text-[10px] font-mono text-amber-300/80 truncate">{g.granteeHandle}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">
+                            {g.accessLevel === 'edit' ? l('可编辑', 'Edit') : l('仅阅读', 'View')}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={updatingExtGrant}
+                            onClick={() => void handleRevokeExternal(g.id, g.granteeHandle)}
+                            className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-medium cursor-pointer"
+                          >
+                            {l('撤销', 'Revoke')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {externalGrants.length === 0 && (
+                      <div className="text-[11px] text-slate-500 py-2.5 text-center rounded-xl border border-dashed border-slate-800">
+                        {l('暂未授权任何跨组织外部协作者（可先在「消息 → 外部」中添加跨组织好友）', 'No cross-org external collaborators yet (add external contacts in Chat → Ext first)')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

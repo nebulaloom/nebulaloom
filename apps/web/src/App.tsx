@@ -1596,7 +1596,7 @@ function AuthenticatedWorkspaceApp() {
   return (
     <div className="nebulaloom-viewport-shell w-full flex flex-col md:flex-row bg-slate-950 text-slate-100 overflow-hidden">
       {/* ==================== Mobile Top Header Bar (< 768px) ==================== */}
-      <header className="md:hidden safe-pt shrink-0 border-b border-slate-800 bg-slate-900/95">
+      <header className="md:hidden safe-pt shrink-0 border-b border-slate-800 bg-slate-900/95 relative z-30">
         <div className="h-12 px-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -2987,7 +2987,7 @@ function AuthenticatedWorkspaceApp() {
         <header
           data-tauri-drag-region
           onDoubleClick={(e) => void handleTitlebarDoubleClick(e)}
-          className="hidden md:flex h-12 px-3 lg:px-4 border-b border-slate-800/90 bg-slate-900/60 backdrop-blur items-center justify-between gap-3 shrink-0 min-w-0"
+          className="hidden md:flex h-12 px-3 lg:px-4 border-b border-slate-800/90 bg-slate-900/60 backdrop-blur items-center justify-between gap-3 shrink-0 min-w-0 relative z-30"
         >
           <div
             data-tauri-drag-region

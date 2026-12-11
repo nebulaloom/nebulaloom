@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
+  formatUserHandle,
+  GLOBAL_WORKSPACE_ID,
   isServerAdminOnlyPermission,
+  parseUserHandle,
   type AuthCredentials,
   type AuthSession,
+  type ContactRecord,
+  type ContactsCapabilityV1,
   type CreateWorkspaceInput,
   type Department,
   type DirectoryProviderContract,
   type DirectoryUser,
+  type FederationCapabilityV1,
   type IdentityProviderContract,
   type LocalPasswordResetInput,
   type LocalPasswordResetResult,
@@ -154,6 +160,7 @@ export const authOrgPlugin = definePlugin({
     provides: [
       { capability: 'cap:identity/v1', description: '多账号登录与会话认证' },
       { capability: 'cap:directory/v1', description: '组织部门树、成员与角色权限解析' },
+      { capability: 'cap:contacts/v1', description: '跨组织与跨站点全局联系人与名片关系' },
     ],
     permissions: {
       declare: [
@@ -296,6 +303,24 @@ export const authOrgPlugin = definePlugin({
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
 
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS active_workspace_id TEXT NOT NULL DEFAULT 'ws_default';
+
+      CREATE TABLE IF NOT EXISTS user_contacts (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        peer_user_id TEXT,
+        peer_handle TEXT NOT NULL,
+        peer_username TEXT NOT NULL,
+        peer_domain TEXT NOT NULL DEFAULT 'local',
+        peer_display_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_outgoing',
+        note TEXT NOT NULL DEFAULT '',
+        is_remote BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (owner_user_id, peer_handle)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_contacts_owner
+        ON user_contacts (owner_user_id, status);
     `);
 
     const rootDeptIdFor = (wsId: string) => (wsId === DEFAULT_WS ? 'dept_hq' : `dept_hq_${wsId}`);
@@ -688,31 +713,51 @@ export const authOrgPlugin = definePlugin({
     `;
 
     const readPublicDemoConfig = (): PublicDemoConfig => {
-      const publicSignupEnabled = envFlagTrue(process.env.NEBULALOOM_PUBLIC_SIGNUP);
+      const modeRaw = (process.env.NEBULALOOM_DEPLOYMENT_MODE ?? '').trim().toLowerCase();
+      const explicitPublicSignup = process.env.NEBULALOOM_PUBLIC_SIGNUP;
+      const isCloudMultiTenant = modeRaw === 'cloud-multi-tenant' || modeRaw === 'cloud';
+      const publicSignupEnabled = isCloudMultiTenant
+        ? !envFlagFalse(explicitPublicSignup)
+        : envFlagTrue(explicitPublicSignup);
       const guestEnv = process.env.NEBULALOOM_GUEST_QUICK_TRY;
       const guestQuickTryEnabled =
         guestEnv !== undefined && guestEnv.trim() !== ''
           ? envFlagTrue(guestEnv)
-          : publicSignupEnabled;
+          : isCloudMultiTenant
+            ? false
+            : publicSignupEnabled;
+      const deploymentMode: 'self-hosted' | 'sandbox' | 'cloud-multi-tenant' = isCloudMultiTenant
+        ? 'cloud-multi-tenant'
+        : modeRaw === 'sandbox' || publicSignupEnabled || guestQuickTryEnabled
+          ? 'sandbox'
+          : 'self-hosted';
       const lobbyEnv = process.env.NEBULALOOM_PUBLIC_LOBBY;
       const publicLobbyEnabled =
         lobbyEnv !== undefined && lobbyEnv.trim() !== ''
           ? !envFlagFalse(lobbyEnv) && envFlagTrue(lobbyEnv)
-          : publicSignupEnabled;
+          : deploymentMode === 'sandbox' && publicSignupEnabled;
       const lobbyName =
         (process.env.NEBULALOOM_PUBLIC_LOBBY_NAME ?? '').trim() || 'NebulaLoom 官方体验大厅';
       const customBanner = (process.env.NEBULALOOM_DEMO_BANNER ?? '').trim();
       const maxWorkspaceMembers = parseNonNegativeIntEnv(
         process.env.NEBULALOOM_MAX_WORKSPACE_MEMBERS,
-        publicSignupEnabled || guestQuickTryEnabled ? 10 : 0
+        deploymentMode === 'cloud-multi-tenant'
+          ? 50
+          : deploymentMode === 'sandbox'
+            ? 10
+            : 0
       );
-      const guestTtlHours = parseNonNegativeIntEnv(process.env.NEBULALOOM_GUEST_TTL_HOURS, 72);
+      const guestTtlHours =
+        deploymentMode === 'cloud-multi-tenant'
+          ? parseNonNegativeIntEnv(process.env.NEBULALOOM_GUEST_TTL_HOURS, 0)
+          : parseNonNegativeIntEnv(process.env.NEBULALOOM_GUEST_TTL_HOURS, 72);
       const demoBanner =
         customBanner ||
-        (publicSignupEnabled || guestQuickTryEnabled
+        (deploymentMode === 'sandbox' && (publicSignupEnabled || guestQuickTryEnabled)
           ? `官方多团队体验环境 · 单体验团队上限 ${maxWorkspaceMembers > 0 ? maxWorkspaceMembers : 10} 人，临时体验数据 ${guestTtlHours > 0 ? `${guestTtlHours} 小时` : '定期'}无活跃自动清理，正式使用请私有化部署（可随时一键加入「官方体验大厅」与他人联调）`
           : null);
       return {
+        deploymentMode,
         publicSignupEnabled,
         guestQuickTryEnabled,
         publicLobbyWorkspaceId: publicLobbyEnabled ? PUBLIC_LOBBY_WS : null,
@@ -2796,6 +2841,481 @@ export const authOrgPlugin = definePlugin({
       });
       const list = await listUserWorkspaces(principal.id);
       return { workspace: list.find((w) => w.id === principal.workspaceId) ?? null };
+    });
+
+    // ==================== Global Cross-Org & Federated Contacts (cap:contacts/v1) ====================
+
+    interface ContactRow extends Record<string, unknown> {
+      id: string;
+      owner_user_id: string;
+      peer_user_id: string | null;
+      peer_handle: string;
+      peer_username: string;
+      peer_domain: string;
+      peer_display_name: string;
+      status: ContactRecord['status'];
+      note: string;
+      is_remote: boolean;
+      created_at: Date | string;
+      updated_at: Date | string;
+    }
+
+    const getLocalDomain = (): string => {
+      const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+      const fromFed = fedCap?.getLocalDomain?.();
+      if (fromFed) return fromFed.trim().toLowerCase();
+      return (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase() || 'local';
+    };
+
+    const serializeContact = (r: ContactRow): ContactRecord => ({
+      id: r.id,
+      ownerUserId: r.owner_user_id,
+      peerUserId: r.peer_user_id ?? null,
+      peerHandle: r.peer_handle,
+      peerUsername: r.peer_username,
+      peerDomain: r.peer_domain || 'local',
+      peerDisplayName: r.peer_display_name,
+      status: r.status,
+      note: r.note || '',
+      isRemote: Boolean(r.is_remote),
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+    });
+
+    const resolveLocalUserByUsername = async (username: string) => {
+      const clean = username.trim().toLowerCase();
+      if (!clean) return null;
+      const rows = await ctx.db.query<Pick<UserRow, 'id' | 'username' | 'display_name' | 'status'>>(
+        `SELECT id, username, display_name, status FROM users WHERE LOWER(username) = $1 LIMIT 1`,
+        [clean]
+      );
+      const u = rows[0];
+      if (!u || u.status !== 'active') return null;
+      const domain = getLocalDomain();
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.display_name,
+        domain,
+        handle: formatUserHandle(u.username, domain),
+      };
+    };
+
+    const resolveLocalUserById = async (userId: string) => {
+      const clean = userId.trim();
+      if (!clean) return null;
+      const rows = await ctx.db.query<Pick<UserRow, 'id' | 'username' | 'display_name' | 'status'>>(
+        `SELECT id, username, display_name, status FROM users WHERE id = $1 LIMIT 1`,
+        [clean]
+      );
+      const u = rows[0];
+      if (!u || u.status !== 'active') return null;
+      const domain = getLocalDomain();
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.display_name,
+        domain,
+        handle: formatUserHandle(u.username, domain),
+      };
+    };
+
+    const upsertContactRow = async (input: {
+      ownerUserId: string;
+      peerUserId?: string | null;
+      peerHandle: string;
+      peerUsername: string;
+      peerDomain: string;
+      peerDisplayName: string;
+      status: ContactRecord['status'];
+      note?: string;
+      isRemote: boolean;
+    }): Promise<ContactRecord> => {
+      const id = `cnt_${randomUUID().slice(0, 12)}`;
+      const rows = await ctx.db.query<ContactRow>(
+        `INSERT INTO user_contacts
+         (id, owner_user_id, peer_user_id, peer_handle, peer_username, peer_domain, peer_display_name, status, note, is_remote, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+         ON CONFLICT (owner_user_id, peer_handle) DO UPDATE SET
+           peer_user_id = COALESCE(EXCLUDED.peer_user_id, user_contacts.peer_user_id),
+           peer_display_name = EXCLUDED.peer_display_name,
+           status = EXCLUDED.status,
+           note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE user_contacts.note END,
+           is_remote = EXCLUDED.is_remote,
+           updated_at = NOW()
+         RETURNING *`,
+        [
+          id,
+          input.ownerUserId,
+          input.peerUserId ?? null,
+          input.peerHandle.toLowerCase(),
+          input.peerUsername.toLowerCase(),
+          input.peerDomain.toLowerCase(),
+          input.peerDisplayName,
+          input.status,
+          (input.note ?? '').slice(0, 200),
+          input.isRemote,
+        ]
+      );
+      return serializeContact(rows[0]!);
+    };
+
+    const contactsCapability: ContactsCapabilityV1 = {
+      getLocalDomain,
+      resolveLocalUserByUsername,
+      resolveLocalUserById,
+      async isAcceptedContact(ownerUserId: string, peerIdOrHandle: string): Promise<boolean> {
+        const clean = peerIdOrHandle.trim();
+        if (!clean) return false;
+        const rows = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM user_contacts
+           WHERE owner_user_id = $1 AND status = 'accepted'
+             AND (peer_user_id = $2 OR LOWER(peer_handle) = LOWER($2))
+           LIMIT 1`,
+          [ownerUserId, clean]
+        );
+        return rows.length > 0;
+      },
+      async getContactByPeer(ownerUserId: string, peerIdOrHandle: string): Promise<ContactRecord | null> {
+        const clean = peerIdOrHandle.trim();
+        if (!clean) return null;
+        const rows = await ctx.db.query<ContactRow>(
+          `SELECT * FROM user_contacts
+           WHERE owner_user_id = $1
+             AND (peer_user_id = $2 OR LOWER(peer_handle) = LOWER($2))
+           LIMIT 1`,
+          [ownerUserId, clean]
+        );
+        return rows[0] ? serializeContact(rows[0]) : null;
+      },
+      async listAcceptedContacts(ownerUserId: string): Promise<ContactRecord[]> {
+        const rows = await ctx.db.query<ContactRow>(
+          `SELECT * FROM user_contacts
+           WHERE owner_user_id = $1 AND status = 'accepted'
+           ORDER BY updated_at DESC`,
+          [ownerUserId]
+        );
+        return rows.map(serializeContact);
+      },
+      async ingestRemoteContactRequest(input) {
+        const target = await resolveLocalUserByUsername(input.targetUsername);
+        if (!target) return null;
+        const handle = formatUserHandle(input.fromUsername, input.fromDomain);
+        const rec = await upsertContactRow({
+          ownerUserId: target.id,
+          peerUserId: null,
+          peerHandle: handle,
+          peerUsername: input.fromUsername,
+          peerDomain: input.fromDomain,
+          peerDisplayName: input.fromDisplayName || input.fromUsername,
+          status: 'pending_incoming',
+          note: input.note,
+          isRemote: true,
+        });
+        ctx.events.publish('contacts.request.received', rec, [target.id], GLOBAL_WORKSPACE_ID);
+        return rec;
+      },
+      async ingestRemoteContactAccept(input) {
+        const target = await resolveLocalUserByUsername(input.targetUsername);
+        if (!target) return null;
+        const handle = formatUserHandle(input.fromUsername, input.fromDomain);
+        const rec = await upsertContactRow({
+          ownerUserId: target.id,
+          peerUserId: null,
+          peerHandle: handle,
+          peerUsername: input.fromUsername,
+          peerDomain: input.fromDomain,
+          peerDisplayName: input.fromDisplayName || input.fromUsername,
+          status: 'accepted',
+          isRemote: true,
+        });
+        ctx.events.publish('contacts.updated', rec, [target.id], GLOBAL_WORKSPACE_ID);
+        return rec;
+      },
+    };
+    ctx.capabilities.register('cap:contacts/v1', contactsCapability);
+
+    ctx.actions.register('my_contact_card', async (_payload, { principal }) => {
+      const domain = getLocalDomain();
+      const handle = formatUserHandle(principal.username, domain);
+      return {
+        userId: principal.id,
+        username: principal.username,
+        displayName: principal.displayName,
+        domain,
+        handle,
+        cardCode: `nlc:${handle}`,
+      };
+    });
+
+    ctx.actions.register('lookup_handle', async (payload, { principal }) => {
+      const raw = String(payload.handle ?? payload.query ?? '').trim();
+      const domain = getLocalDomain();
+      const parsed = parseUserHandle(raw, domain);
+      if (!parsed) {
+        throw new Error('请输入有效账号名片（如 @alice 或 @alice@example.com）');
+      }
+      if (!parsed.isRemote) {
+        const localUser = await resolveLocalUserByUsername(parsed.username);
+        if (!localUser) return { found: false, handle: parsed.handle, isRemote: false };
+        const existing = await contactsCapability.getContactByPeer(principal.id, localUser.handle);
+        return {
+          found: true,
+          isRemote: false,
+          user: {
+            userId: localUser.id,
+            username: localUser.username,
+            displayName: localUser.displayName,
+            domain: localUser.domain,
+            handle: localUser.handle,
+          },
+          contactStatus: existing?.status ?? null,
+        };
+      }
+      const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+      if (!fedCap || !fedCap.isEnabled()) {
+        throw new Error('当前节点未开启跨站点联邦，无法查找外部站点用户（可在安全与插件中心开启）');
+      }
+      const remote = await fedCap.resolveRemoteUser(parsed.handle);
+      if (!remote) return { found: false, handle: parsed.handle, isRemote: true };
+      const existing = await contactsCapability.getContactByPeer(principal.id, remote.handle);
+      return {
+        found: true,
+        isRemote: true,
+        user: {
+          userId: null,
+          username: remote.username,
+          displayName: remote.displayName,
+          domain: remote.domain,
+          handle: remote.handle,
+        },
+        contactStatus: existing?.status ?? null,
+      };
+    });
+
+    ctx.actions.register('request_contact', async (payload, { principal }) => {
+      const raw = String(payload.handle ?? payload.cardCode ?? '').trim();
+      const note = String(payload.note ?? '').trim().slice(0, 200);
+      const localDomain = getLocalDomain();
+      const parsed = parseUserHandle(raw, localDomain);
+      if (!parsed) {
+        throw new Error('请输入有效的好友账号（如 @bob 或 @bob@partner.com）');
+      }
+      const myHandle = formatUserHandle(principal.username, localDomain);
+      if (parsed.handle.toLowerCase() === myHandle.toLowerCase()) {
+        throw new Error('不能添加自己为外部好友');
+      }
+
+      if (!parsed.isRemote) {
+        const peer = await resolveLocalUserByUsername(parsed.username);
+        if (!peer) throw new Error(`未找到用户 ${parsed.handle}`);
+        const existing = await contactsCapability.getContactByPeer(principal.id, peer.handle);
+        if (existing?.status === 'accepted') {
+          return { contact: existing, alreadyConnected: true };
+        }
+        // If peer already sent us a request, auto-accept both sides!
+        if (existing?.status === 'pending_incoming') {
+          const acceptedMine = await upsertContactRow({
+            ownerUserId: principal.id,
+            peerUserId: peer.id,
+            peerHandle: peer.handle,
+            peerUsername: peer.username,
+            peerDomain: peer.domain,
+            peerDisplayName: peer.displayName,
+            status: 'accepted',
+            note,
+            isRemote: false,
+          });
+          const acceptedPeer = await upsertContactRow({
+            ownerUserId: peer.id,
+            peerUserId: principal.id,
+            peerHandle: myHandle,
+            peerUsername: principal.username,
+            peerDomain: localDomain,
+            peerDisplayName: principal.displayName,
+            status: 'accepted',
+            isRemote: false,
+          });
+          ctx.events.publish('contacts.updated', acceptedMine, [principal.id], GLOBAL_WORKSPACE_ID);
+          ctx.events.publish('contacts.updated', acceptedPeer, [peer.id], GLOBAL_WORKSPACE_ID);
+          return { contact: acceptedMine, autoAccepted: true };
+        }
+
+        const outgoing = await upsertContactRow({
+          ownerUserId: principal.id,
+          peerUserId: peer.id,
+          peerHandle: peer.handle,
+          peerUsername: peer.username,
+          peerDomain: peer.domain,
+          peerDisplayName: peer.displayName,
+          status: 'pending_outgoing',
+          note,
+          isRemote: false,
+        });
+        const incoming = await upsertContactRow({
+          ownerUserId: peer.id,
+          peerUserId: principal.id,
+          peerHandle: myHandle,
+          peerUsername: principal.username,
+          peerDomain: localDomain,
+          peerDisplayName: principal.displayName,
+          status: 'pending_incoming',
+          note,
+          isRemote: false,
+        });
+        await ctx.security.audit({
+          principal,
+          action: 'contacts.request',
+          resource: peer.handle,
+          decision: 'allow',
+          metadata: { isRemote: false },
+        });
+        ctx.events.publish('contacts.request.received', incoming, [peer.id], GLOBAL_WORKSPACE_ID);
+        ctx.events.publish('contacts.updated', outgoing, [principal.id], GLOBAL_WORKSPACE_ID);
+        return { contact: outgoing };
+      }
+
+      // Cross-site federated friend request via cap:federation/v1
+      const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+      if (!fedCap || !fedCap.isEnabled()) {
+        throw new Error('跨站点联邦未开启，无法向外部服务器发送好友申请');
+      }
+      const remote = await fedCap.resolveRemoteUser(parsed.handle).catch(() => null);
+      const displayName = remote?.displayName || parsed.username;
+      const delivery = await fedCap.deliverSignedEvent(parsed.domain, 'friend.request', {
+        targetUsername: parsed.username,
+        fromHandle: myHandle,
+        fromUsername: principal.username,
+        fromDomain: localDomain,
+        fromDisplayName: principal.displayName,
+        note,
+      });
+      const outgoing = await upsertContactRow({
+        ownerUserId: principal.id,
+        peerUserId: null,
+        peerHandle: parsed.handle,
+        peerUsername: parsed.username,
+        peerDomain: parsed.domain,
+        peerDisplayName: displayName,
+        status: 'pending_outgoing',
+        note,
+        isRemote: true,
+      });
+      await ctx.security.audit({
+        principal,
+        action: 'contacts.request.federated',
+        resource: parsed.handle,
+        decision: 'allow',
+        metadata: { targetDomain: parsed.domain, queued: !delivery.ok },
+      });
+      ctx.events.publish('contacts.updated', outgoing, [principal.id], GLOBAL_WORKSPACE_ID);
+      return { contact: outgoing, federated: true, delivered: delivery.ok };
+    });
+
+    ctx.actions.register('respond_contact', async (payload, { principal }) => {
+      const contactId = String(payload.contactId ?? '').trim();
+      const decision = String(payload.decision ?? 'accept').trim().toLowerCase();
+      if (!contactId) throw new Error('缺少 contactId');
+      const rows = await ctx.db.query<ContactRow>(
+        'SELECT * FROM user_contacts WHERE id = $1 AND owner_user_id = $2 LIMIT 1',
+        [contactId, principal.id]
+      );
+      const row = rows[0];
+      if (!row) throw new Error('好友申请不存在');
+      const localDomain = getLocalDomain();
+      const myHandle = formatUserHandle(principal.username, localDomain);
+
+      if (decision === 'decline' || decision === 'reject') {
+        await ctx.db.query('DELETE FROM user_contacts WHERE id = $1', [row.id]);
+        if (!row.is_remote && row.peer_user_id) {
+          await ctx.db.query(
+            'DELETE FROM user_contacts WHERE owner_user_id = $1 AND LOWER(peer_handle) = LOWER($2)',
+            [row.peer_user_id, myHandle]
+          );
+        }
+        ctx.events.publish('contacts.updated', { id: row.id, status: 'declined' }, [principal.id], GLOBAL_WORKSPACE_ID);
+        return { ok: true, decision: 'declined' };
+      }
+
+      const updatedRows = await ctx.db.query<ContactRow>(
+        `UPDATE user_contacts SET status = 'accepted', updated_at = NOW() WHERE id = $1 RETURNING *`,
+        [row.id]
+      );
+      const acceptedMine = serializeContact(updatedRows[0]!);
+
+      if (!row.is_remote && row.peer_user_id) {
+        const acceptedPeer = await upsertContactRow({
+          ownerUserId: row.peer_user_id,
+          peerUserId: principal.id,
+          peerHandle: myHandle,
+          peerUsername: principal.username,
+          peerDomain: localDomain,
+          peerDisplayName: principal.displayName,
+          status: 'accepted',
+          isRemote: false,
+        });
+        ctx.events.publish('contacts.updated', acceptedPeer, [row.peer_user_id], GLOBAL_WORKSPACE_ID);
+      } else if (row.is_remote) {
+        const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+        if (fedCap && fedCap.isEnabled()) {
+          await fedCap
+            .deliverSignedEvent(row.peer_domain, 'friend.accept', {
+              targetUsername: row.peer_username,
+              fromHandle: myHandle,
+              fromUsername: principal.username,
+              fromDomain: localDomain,
+              fromDisplayName: principal.displayName,
+            })
+            .catch(() => {});
+        }
+      }
+      ctx.events.publish('contacts.updated', acceptedMine, [principal.id], GLOBAL_WORKSPACE_ID);
+      return { ok: true, decision: 'accepted', contact: acceptedMine };
+    });
+
+    ctx.actions.register('remove_contact', async (payload, { principal }) => {
+      const contactId = String(payload.contactId ?? '').trim();
+      const rows = await ctx.db.query<ContactRow>(
+        'SELECT * FROM user_contacts WHERE id = $1 AND owner_user_id = $2 LIMIT 1',
+        [contactId, principal.id]
+      );
+      const row = rows[0];
+      if (!row) return { ok: true };
+      const localDomain = getLocalDomain();
+      const myHandle = formatUserHandle(principal.username, localDomain);
+      await ctx.db.query('DELETE FROM user_contacts WHERE id = $1', [row.id]);
+      if (!row.is_remote && row.peer_user_id) {
+        await ctx.db.query(
+          'DELETE FROM user_contacts WHERE owner_user_id = $1 AND LOWER(peer_handle) = LOWER($2)',
+          [row.peer_user_id, myHandle]
+        );
+        ctx.events.publish('contacts.updated', { peerHandle: myHandle, removed: true }, [row.peer_user_id], GLOBAL_WORKSPACE_ID);
+      }
+      ctx.events.publish('contacts.updated', { id: row.id, removed: true }, [principal.id], GLOBAL_WORKSPACE_ID);
+      return { ok: true };
+    });
+
+    ctx.actions.register('list_contacts', async (_payload, { principal }) => {
+      const rows = await ctx.db.query<ContactRow>(
+        'SELECT * FROM user_contacts WHERE owner_user_id = $1 ORDER BY updated_at DESC',
+        [principal.id]
+      );
+      const all = rows.map(serializeContact);
+      const domain = getLocalDomain();
+      const handle = formatUserHandle(principal.username, domain);
+      return {
+        myCard: {
+          userId: principal.id,
+          username: principal.username,
+          displayName: principal.displayName,
+          domain,
+          handle,
+          cardCode: `nlc:${handle}`,
+        },
+        accepted: all.filter((c) => c.status === 'accepted'),
+        pendingIncoming: all.filter((c) => c.status === 'pending_incoming'),
+        pendingOutgoing: all.filter((c) => c.status === 'pending_outgoing'),
+      };
     });
 
     // Run startup & periodic stale guest cleanup when guest quick-try is active

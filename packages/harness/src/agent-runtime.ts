@@ -77,7 +77,7 @@ export class AgentHarness {
       id,
       workspaceId: principal.workspaceId,
       actorId: principal.id,
-      modelId: modelId ?? this.modelGateway.getModel().id,
+      modelId: modelId ?? this.modelGateway.getModel(undefined, principal.workspaceId).id,
       createdAt: new Date().toISOString(),
       entries: [],
     };
@@ -104,9 +104,9 @@ export class AgentHarness {
     return result;
   }
 
-  /** Returns only tools the current user is permitted to invoke */
+  /** Returns only tools the current user is permitted to invoke (respecting workspace plugin switches) */
   discoverAllowedTools(principal: Principal): RegisteredAiTool[] {
-    return this.kernel.listRegisteredTools().filter((tool) => {
+    return this.kernel.listRegisteredTools(principal.workspaceId).filter((tool) => {
       if (!tool.declaration.requiredPermission) return true;
       const pluginRec = this.kernel.getPlugin(tool.pluginId);
       const pluginGranted = [
@@ -166,6 +166,7 @@ export class AgentHarness {
 
     const completion = await this.modelGateway.complete({
       modelId: session.modelId,
+      workspaceId: input.principal.workspaceId,
       messages,
       tools: llmTools,
       containsSensitiveData: input.containsSensitiveData,
@@ -247,7 +248,7 @@ export class AgentHarness {
     });
 
     const session = this.getOrCreateSession(input.principal, input.sessionId, input.modelId);
-    const modelCfg = this.modelGateway.getModel(session.modelId);
+    const modelCfg = this.modelGateway.getModel(session.modelId, input.principal.workspaceId);
 
     session.entries.push({
       id: `ent_${randomUUID().slice(0, 10)}`,
@@ -287,6 +288,7 @@ export class AgentHarness {
 
     const completion = await this.modelGateway.completeStream({
       modelId: session.modelId,
+      workspaceId: input.principal.workspaceId,
       messages,
       tools: llmTools,
       containsSensitiveData: input.containsSensitiveData,
@@ -391,6 +393,12 @@ export class AgentHarness {
     const tool = this.kernel.getRegisteredTool(fullToolName);
     if (!tool) {
       return { status: 'denied', reason: `Tool "${fullToolName}" is not registered` };
+    }
+    if (!this.kernel.isPluginEnabledForWorkspace(principal.workspaceId, tool.pluginId)) {
+      return {
+        status: 'denied',
+        reason: `Plugin "${tool.pluginId}" is disabled in this workspace`,
+      };
     }
 
     // 1. User ∩ Plugin permission enforcement
@@ -552,6 +560,9 @@ export class AgentHarness {
     const tool = this.kernel.getRegisteredTool(fullName);
     if (!tool) {
       throw new Error(`Tool "${fullName}" is no longer registered`);
+    }
+    if (!this.kernel.isPluginEnabledForWorkspace(confirmingPrincipal.workspaceId, tool.pluginId)) {
+      throw new Error(`Plugin "${tool.pluginId}" is disabled in this workspace`);
     }
 
     const result = await tool.handler(ticket.args, { principal: confirmingPrincipal });

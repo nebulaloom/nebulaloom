@@ -30,6 +30,8 @@ export interface ModelCompletionResult {
   provider: ModelConfig['provider'];
 }
 
+export const GLOBAL_MODEL_SCOPE = '__global__';
+
 const DEFAULT_DEMO_MODEL: ModelConfig = {
   id: 'builtin-demo',
   name: 'NebulaLoom 内置演示 Harness（零密钥可用）',
@@ -38,13 +40,16 @@ const DEFAULT_DEMO_MODEL: ModelConfig = {
   maxTokens: 2048,
   isDefault: true,
   allowSensitiveData: true,
+  workspaceId: GLOBAL_MODEL_SCOPE,
+  scope: 'global',
 };
 
 /**
- * Model-Agnostic LLM Gateway.
+ * Model-Agnostic LLM Gateway with Workspace-Scoped BYOK Isolation.
  * Supports DeepSeek, OpenAI-compatible APIs, Anthropic, local Ollama, and
  * a zero-key built-in demo engine for offline evaluation.
- * API keys are stored encrypted inside the Kernel SecretVault.
+ * Global fallback models live under `__global__`; workspace admins can configure
+ * isolated per-workspace models whose API keys are encrypted under `ws:<workspaceId>:model:<id>`.
  */
 export class ModelGateway {
   private readonly models = new Map<string, ModelConfig>();
@@ -52,11 +57,16 @@ export class ModelGateway {
   constructor(private readonly kernel: NebulaLoomKernel) {}
 
   async init(): Promise<void> {
-    const rows = await this.kernel.db.coreQuery<{ id: string; config_json: string }>(
-      'SELECT id, config_json FROM core_model_configs'
-    );
+    const rows = await this.kernel.db.coreQuery<{
+      id: string;
+      workspace_id?: string | null;
+      config_json: string;
+    }>('SELECT id, workspace_id, config_json FROM core_model_configs');
     for (const row of rows) {
       const cfg = JSON.parse(row.config_json) as ModelConfig;
+      const wsId = (row.workspace_id || cfg.workspaceId || GLOBAL_MODEL_SCOPE).trim() || GLOBAL_MODEL_SCOPE;
+      cfg.workspaceId = wsId;
+      cfg.scope = wsId === GLOBAL_MODEL_SCOPE ? 'global' : 'workspace';
       this.models.set(cfg.id, cfg);
     }
     if (!this.models.has(DEFAULT_DEMO_MODEL.id)) {
@@ -66,52 +76,142 @@ export class ModelGateway {
   }
 
   private async persistModel(config: ModelConfig): Promise<void> {
+    const wsId = config.workspaceId || GLOBAL_MODEL_SCOPE;
+    const normalized: ModelConfig = {
+      ...config,
+      workspaceId: wsId,
+      scope: wsId === GLOBAL_MODEL_SCOPE ? 'global' : 'workspace',
+    };
     await this.kernel.db.coreQuery(
-      `INSERT INTO core_model_configs (id, config_json, updated_at)
-       VALUES ($1, $2, NOW())
-       ON CONFLICT (id) DO UPDATE SET config_json = EXCLUDED.config_json, updated_at = NOW()`,
-      [config.id, JSON.stringify(config)]
+      `INSERT INTO core_model_configs (id, workspace_id, config_json, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         workspace_id = EXCLUDED.workspace_id,
+         config_json = EXCLUDED.config_json,
+         updated_at = NOW()`,
+      [normalized.id, wsId, JSON.stringify(normalized)]
     );
   }
 
-  listModels(): Array<ModelConfig & { hasApiKey: boolean }> {
-    return [...this.models.values()].map((m) => ({
+  listModels(workspaceId?: string): Array<ModelConfig & { hasApiKey: boolean }> {
+    const all = [...this.models.values()].filter((m) => {
+      const ownerWs = m.workspaceId || GLOBAL_MODEL_SCOPE;
+      if (ownerWs === GLOBAL_MODEL_SCOPE) return true;
+      return Boolean(workspaceId && ownerWs === workspaceId);
+    });
+    // Sort workspace-owned models first, then global models
+    all.sort((a, b) => {
+      const aWs = a.workspaceId && a.workspaceId !== GLOBAL_MODEL_SCOPE ? 0 : 1;
+      const bWs = b.workspaceId && b.workspaceId !== GLOBAL_MODEL_SCOPE ? 0 : 1;
+      if (aWs !== bWs) return aWs - bWs;
+      return (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
+    });
+    return all.map((m) => ({
       ...m,
+      workspaceId: m.workspaceId || GLOBAL_MODEL_SCOPE,
+      scope: (m.workspaceId || GLOBAL_MODEL_SCOPE) === GLOBAL_MODEL_SCOPE ? 'global' : 'workspace',
       hasApiKey: Boolean(m.apiKeySecretRef),
     }));
   }
 
-  getModel(modelId?: string): ModelConfig {
+  getModel(modelId?: string, workspaceId?: string): ModelConfig {
     if (modelId) {
       const found = this.models.get(modelId);
-      if (found) return found;
+      if (found) {
+        const ownerWs = found.workspaceId || GLOBAL_MODEL_SCOPE;
+        if (ownerWs !== GLOBAL_MODEL_SCOPE && workspaceId && ownerWs !== workspaceId) {
+          const err = new Error('禁止跨组织访问其他团队的专属 AI 模型配置');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        return found;
+      }
+    }
+    if (workspaceId) {
+      for (const m of this.models.values()) {
+        if (m.workspaceId === workspaceId && m.isDefault) return m;
+      }
     }
     for (const m of this.models.values()) {
-      if (m.isDefault) return m;
+      if ((m.workspaceId || GLOBAL_MODEL_SCOPE) === GLOBAL_MODEL_SCOPE && m.isDefault) return m;
     }
     return DEFAULT_DEMO_MODEL;
   }
 
   async upsertModel(
-    input: Omit<ModelConfig, 'apiKeySecretRef'> & { apiKey?: string },
+    input: Omit<ModelConfig, 'apiKeySecretRef'> & { apiKey?: string; scope?: 'global' | 'workspace' },
     actor: Principal
   ): Promise<ModelConfig> {
-    this.kernel.policy.assertAllowed({
-      principal: actor,
-      requiredPermission: 'core.models.manage',
-    });
+    const isServerAdmin = Boolean(
+      actor.isServerAdmin || actor.isLocalSingleUser || actor.type === 'system'
+    );
+    const isWsAdmin = this.kernel.isWorkspaceAdmin(actor);
+    if (!isServerAdmin && !isWsAdmin) {
+      const err = new Error('需要组织管理员或服务器管理员权限才能配置 AI 模型');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if (isServerAdmin) {
+      this.kernel.policy.assertAllowed({
+        principal: actor,
+        requiredPermission: 'core.models.manage',
+      });
+    }
 
-    const existing = this.models.get(input.id);
+    const targetWsId =
+      isServerAdmin && input.scope !== 'workspace'
+        ? GLOBAL_MODEL_SCOPE
+        : actor.workspaceId || 'ws_default';
+    const rawId = input.id.trim();
+    if (!rawId) {
+      throw new Error('模型 ID 不能为空');
+    }
+
+    // Namespace workspace-owned BYOK model IDs cleanly so multiple workspaces never collide
+    const wsPrefix = `${targetWsId}:`;
+    const canonicalId =
+      targetWsId === GLOBAL_MODEL_SCOPE
+        ? rawId
+        : rawId.startsWith(wsPrefix)
+          ? rawId
+          : `${wsPrefix}${rawId}`;
+
+    const existingByRaw = this.models.get(rawId);
+    if (
+      existingByRaw &&
+      targetWsId !== GLOBAL_MODEL_SCOPE &&
+      (existingByRaw.workspaceId || GLOBAL_MODEL_SCOPE) !== targetWsId &&
+      rawId === canonicalId
+    ) {
+      const err = new Error('禁止修改全服共享模型或其他组织的模型配置');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+
+    const existing = this.models.get(canonicalId);
+    if (
+      existing &&
+      (existing.workspaceId || GLOBAL_MODEL_SCOPE) !== targetWsId &&
+      !isServerAdmin
+    ) {
+      const err = new Error('禁止覆盖其他组织的模型配置');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+
     let apiKeySecretRef = existing?.apiKeySecretRef;
-
     if (input.apiKey && input.apiKey.trim().length > 0) {
-      apiKeySecretRef = `model_key_${input.id}`;
+      apiKeySecretRef =
+        targetWsId === GLOBAL_MODEL_SCOPE
+          ? `model_key_${canonicalId}`
+          : `ws:${targetWsId}:model:${canonicalId}`;
       await this.kernel.vault.setSecret('core:models', apiKeySecretRef, input.apiKey.trim());
     }
 
     if (input.isDefault) {
       for (const m of this.models.values()) {
-        if (m.isDefault && m.id !== input.id) {
+        const ownerWs = m.workspaceId || GLOBAL_MODEL_SCOPE;
+        if (ownerWs === targetWsId && m.isDefault && m.id !== canonicalId) {
           m.isDefault = false;
           await this.persistModel(m);
         }
@@ -119,7 +219,7 @@ export class ModelGateway {
     }
 
     const saved: ModelConfig = {
-      id: input.id.trim(),
+      id: canonicalId,
       name: input.name.trim(),
       provider: input.provider,
       baseUrl: input.baseUrl?.trim() || undefined,
@@ -130,6 +230,8 @@ export class ModelGateway {
       allowSensitiveData:
         input.allowSensitiveData ??
         (input.provider === 'ollama' || input.provider === 'mock-demo'),
+      workspaceId: targetWsId,
+      scope: targetWsId === GLOBAL_MODEL_SCOPE ? 'global' : 'workspace',
     };
 
     this.models.set(saved.id, saved);
@@ -145,6 +247,8 @@ export class ModelGateway {
       metadata: {
         provider: saved.provider,
         model: saved.model,
+        scope: saved.scope,
+        targetWorkspaceId: targetWsId,
         isDefault: saved.isDefault,
         allowSensitiveData: saved.allowSensitiveData,
       },
@@ -154,30 +258,79 @@ export class ModelGateway {
   }
 
   async deleteModel(modelId: string, actor: Principal): Promise<void> {
-    this.kernel.policy.assertAllowed({
-      principal: actor,
-      requiredPermission: 'core.models.manage',
-    });
     if (modelId === DEFAULT_DEMO_MODEL.id) {
       throw new Error('内置演示模型不可删除');
     }
     const existing = this.models.get(modelId);
     if (!existing) return;
+
+    const ownerWs = existing.workspaceId || GLOBAL_MODEL_SCOPE;
+    const isServerAdmin = Boolean(
+      actor.isServerAdmin || actor.isLocalSingleUser || actor.type === 'system'
+    );
+    if (ownerWs === GLOBAL_MODEL_SCOPE) {
+      if (!isServerAdmin) {
+        const err = new Error('仅服务器超管可删除全服共享模型');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      this.kernel.policy.assertAllowed({
+        principal: actor,
+        requiredPermission: 'core.models.manage',
+      });
+    } else if (!isServerAdmin) {
+      if (!this.kernel.isWorkspaceAdmin(actor) || actor.workspaceId !== ownerWs) {
+        const err = new Error('禁止删除其他组织的专属模型配置');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    }
+
     if (existing.apiKeySecretRef) {
       await this.kernel.vault.deleteSecret('core:models', existing.apiKeySecretRef);
     }
     this.models.delete(modelId);
     await this.kernel.db.coreQuery('DELETE FROM core_model_configs WHERE id = $1', [modelId]);
+    await this.kernel.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      action: 'harness.model.delete',
+      resource: modelId,
+      decision: 'allow',
+      metadata: { ownerWorkspaceId: ownerWs },
+    });
   }
 
-  async testModel(modelId: string): Promise<{
+  async testModel(
+    modelId: string,
+    actor?: Principal
+  ): Promise<{
     ok: boolean;
     latencyMs: number;
     endpoint: string;
     reply?: string;
     error?: string;
   }> {
-    const model = this.getModel(modelId);
+    const model = this.getModel(modelId, actor?.workspaceId);
+    if (actor) {
+      const ownerWs = model.workspaceId || GLOBAL_MODEL_SCOPE;
+      const isServerAdmin = Boolean(
+        actor.isServerAdmin || actor.isLocalSingleUser || actor.type === 'system'
+      );
+      if (ownerWs === GLOBAL_MODEL_SCOPE) {
+        if (!isServerAdmin) {
+          this.kernel.policy.assertAllowed({
+            principal: actor,
+            requiredPermission: 'core.models.manage',
+          });
+        }
+      } else if (!isServerAdmin && (!this.kernel.isWorkspaceAdmin(actor) || actor.workspaceId !== ownerWs)) {
+        const err = new Error('禁止测试其他组织的专属模型');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    }
     const endpoint =
       model.provider === 'mock-demo'
         ? 'local://builtin-demo'
@@ -189,6 +342,7 @@ export class ModelGateway {
     try {
       const res = await this.complete({
         modelId: model.id,
+        workspaceId: actor?.workspaceId,
         messages: [{ role: 'user', content: 'Reply with OK only.' }],
         tools: [],
       });
@@ -208,12 +362,15 @@ export class ModelGateway {
     }
   }
 
-  async discoverRemoteModels(input: {
-    provider: ModelConfig['provider'];
-    baseUrl?: string;
-    apiKey?: string;
-    existingModelId?: string;
-  }): Promise<{ endpoint: string; models: string[] }> {
+  async discoverRemoteModels(
+    input: {
+      provider: ModelConfig['provider'];
+      baseUrl?: string;
+      apiKey?: string;
+      existingModelId?: string;
+    },
+    workspaceId?: string
+  ): Promise<{ endpoint: string; models: string[] }> {
     const base = (
       input.baseUrl?.trim() ||
       (input.provider === 'deepseek'
@@ -229,6 +386,12 @@ export class ModelGateway {
     let apiKey = input.apiKey?.trim() || null;
     if (!apiKey && input.existingModelId) {
       const existing = this.models.get(input.existingModelId);
+      const ownerWs = existing?.workspaceId || GLOBAL_MODEL_SCOPE;
+      if (existing && ownerWs !== GLOBAL_MODEL_SCOPE && workspaceId && ownerWs !== workspaceId) {
+        const err = new Error('禁止借用其他组织的模型密钥拉取模型列表');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       if (existing?.apiKeySecretRef) {
         apiKey = await this.kernel.vault.getSecret('core:models', existing.apiKeySecretRef);
       }
@@ -309,12 +472,13 @@ export class ModelGateway {
 
   async complete(input: {
     modelId?: string;
+    workspaceId?: string;
     messages: ChatMessage[];
     tools: ToolSpecForLlm[];
     containsSensitiveData?: boolean;
     maxTokens?: number;
   }): Promise<ModelCompletionResult> {
-    const model = this.getModel(input.modelId);
+    const model = this.getModel(input.modelId, input.workspaceId);
 
     // Layer 5 AI DLP Policy: block routing sensitive enterprise data to untrusted cloud models
     if (input.containsSensitiveData && !model.allowSensitiveData) {
@@ -346,6 +510,7 @@ export class ModelGateway {
    */
   async completeStream(input: {
     modelId?: string;
+    workspaceId?: string;
     messages: ChatMessage[];
     tools: ToolSpecForLlm[];
     containsSensitiveData?: boolean;
@@ -353,7 +518,7 @@ export class ModelGateway {
     signal?: AbortSignal;
     onDelta?: (event: ModelStreamDelta) => void;
   }): Promise<ModelCompletionResult> {
-    const model = this.getModel(input.modelId);
+    const model = this.getModel(input.modelId, input.workspaceId);
 
     // Layer 5 AI DLP Policy
     if (input.containsSensitiveData && !model.allowSensitiveData) {

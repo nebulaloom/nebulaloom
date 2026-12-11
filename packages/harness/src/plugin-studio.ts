@@ -1662,7 +1662,7 @@ export class PluginStudio {
     const inferredName = input.name?.trim() || this.inferPluginName(input.prompt);
     const pluginId = input.pluginId?.trim() || slugifyPluginId(inferredName);
     const attachToImSlot = input.attachToImSlot ?? true;
-    const model = this.modelGateway.getModel(input.modelId);
+    const model = this.modelGateway.getModel(input.modelId, input.principal.workspaceId);
     const studioMaxTokens = Math.max(model.maxTokens ?? 4096, 8192);
 
     const draft: StudioPluginDraft = {
@@ -1745,6 +1745,7 @@ export class PluginStudio {
       try {
         const res = await this.modelGateway.completeStream({
           modelId: model.id,
+          workspaceId: input.principal.workspaceId,
           tools: [],
           messages,
           maxTokens: studioMaxTokens,
@@ -1924,7 +1925,7 @@ export class PluginStudio {
       draft.sourceCode = input.currentSourceCode;
     }
 
-    const model = this.modelGateway.getModel(input.modelId);
+    const model = this.modelGateway.getModel(input.modelId, input.principal.workspaceId);
     const studioMaxTokens = Math.max(model.maxTokens ?? 4096, 8192);
     draft.modelUsed = model.model;
 
@@ -2002,6 +2003,7 @@ export class PluginStudio {
     let combinedReasoning = '';
     const res = await this.modelGateway.completeStream({
       modelId: model.id,
+      workspaceId: input.principal.workspaceId,
       tools: [],
       messages,
       maxTokens: studioMaxTokens,

@@ -66,6 +66,37 @@ export interface MessagingCapabilityV1 {
     readerName: string;
     upToMessageId?: string;
   }): Promise<{ channelId: string; markedCount: number; messageIds: string[] }>;
+
+  ensureExternalChannel?(input: {
+    channelId?: string;
+    type: 'direct' | 'group';
+    name: string;
+    memberIds: string[];
+    createdBy: string;
+    hostDomain: string;
+    externalDomains?: string[];
+    remoteChannelId?: string;
+  }): Promise<{ id: string; type: 'direct' | 'group'; name: string; memberIds: string[] }>;
+
+  ingestFederatedMessage?(input: {
+    channelId: string;
+    senderId: string;
+    senderName: string;
+    text?: string;
+    card?: InteractiveCard;
+    attachments?: MessagingAttachment[];
+    remoteSeq?: number;
+  }): Promise<{ messageId: string; seq: number; createdAt: string }>;
+
+  getExternalChannel?(channelId: string): Promise<{
+    id: string;
+    type: 'direct' | 'group';
+    name: string;
+    memberIds: string[];
+    hostDomain: string;
+    externalDomains: string[];
+    remoteChannelId: string | null;
+  } | null>;
 }
 
 export type ChatBotVisibility = 'private' | 'shared' | 'workspace';
@@ -420,6 +451,14 @@ export interface InstalledPluginRecord {
   /** When set, this plugin is installed privately for this user (no admin required) */
   ownerUserId?: string;
   installScope?: 'workspace' | 'personal';
+  /** Node-level lifecycle status on the host server (independent of workspace override) */
+  serverStatus?: PluginLifecycleStatus;
+  /** Workspace-level enabled state for the active workspace (inherits node status when unset) */
+  workspaceEnabled?: boolean;
+  /** Optional workspace-scoped JSON configuration for this plugin */
+  workspaceConfig?: Record<string, unknown>;
+  /** Essential core identity/system plugins cannot be disabled at workspace scope */
+  essential?: boolean;
 }
 
 export interface PermissionDiff {
@@ -467,6 +506,9 @@ export interface ModelConfig {
   maxTokens?: number;
   isDefault?: boolean;
   allowSensitiveData?: boolean;
+  /** Owning workspace ID (`'__global__'` for server-wide fallback models, or `ws_*` for workspace BYOK) */
+  workspaceId?: string;
+  scope?: 'global' | 'workspace';
 }
 
 /** cap:ai-gateway/v1 — Host-provided neutral AI LLM completion gateway (respects Layer 5 DLP) */

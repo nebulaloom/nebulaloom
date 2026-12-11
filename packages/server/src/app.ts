@@ -31,6 +31,10 @@ import { automationPlugin } from '@nebulaloom/plugin-automation';
 import { basePlugin } from '@nebulaloom/plugin-base';
 import { calendarPlugin } from '@nebulaloom/plugin-calendar';
 import { docsPlugin } from '@nebulaloom/plugin-docs';
+import {
+  createFederationPlugin,
+  type FederationRuntimeCapabilityV1,
+} from '@nebulaloom/plugin-federation';
 import { imPlugin } from '@nebulaloom/plugin-im';
 import {
   integrationsPlugin,
@@ -80,6 +84,7 @@ export interface CreateServerOptions {
   ephemeralStore?: EphemeralStore;
   storageDriver?: StorageBackendDriver;
   maxBlobBytes?: number;
+  maxWorkspaceStorageBytes?: number;
   redisUrl?: string;
   safeMode?: boolean;
   useWorkerThreadsForUntrusted?: boolean;
@@ -88,6 +93,7 @@ export interface CreateServerOptions {
   autoEnablePlugins?: string[];
   hubUrl?: string;
   hubFetchFn?: typeof fetch;
+  federationFetchFn?: typeof fetch;
   pushFetchFn?: typeof fetch;
   corsOrigins?: string[];
   coreVersion?: string;
@@ -185,6 +191,7 @@ export async function createNebulaLoomServer(
     ephemeralStore,
     storageDriver: options.storageDriver,
     maxBlobBytes: options.maxBlobBytes,
+    maxWorkspaceStorageBytes: options.maxWorkspaceStorageBytes,
     safeMode: options.safeMode,
     useWorkerThreadsForUntrusted: options.useWorkerThreadsForUntrusted,
     vaultMasterKey: options.vaultMasterKey,
@@ -196,7 +203,7 @@ export async function createNebulaLoomServer(
   await modelGateway.init();
   const aiGatewayCap: AiGatewayCapabilityV1 = {
     listModels: () =>
-      modelGateway.listModels().map((m) => ({
+      modelGateway.listModels(kernel.getActiveWorkspaceId()).map((m) => ({
         id: m.id,
         name: m.name,
         provider: m.provider,
@@ -205,13 +212,15 @@ export async function createNebulaLoomServer(
         allowSensitiveData: m.allowSensitiveData,
       })),
     completeText: async (input) => {
-      const picked = modelGateway.getModel(input.modelId);
+      const wsId = kernel.getActiveWorkspaceId();
+      const picked = modelGateway.getModel(input.modelId, wsId);
       const messages = [
         ...(input.systemPrompt ? [{ role: 'system' as const, content: input.systemPrompt }] : []),
         { role: 'user' as const, content: input.userPrompt },
       ];
       const res = await modelGateway.complete({
         modelId: picked.id,
+        workspaceId: wsId,
         messages,
         tools: [],
         containsSensitiveData: input.containsSensitiveData,
@@ -254,6 +263,13 @@ export async function createNebulaLoomServer(
   await kernel.registerPlugin(integrationsPlugin, { origin: 'official' });
   await kernel.registerPlugin(openclawPlugin, { origin: 'official' });
   await kernel.registerPlugin(automationPlugin, { origin: 'official' });
+  const federationPluginInstance = createFederationPlugin({
+    getInstanceIdentity: () => kernel.getInstanceIdentity(),
+    getInstanceIdentitySync: () => kernel.getInstanceIdentitySync(),
+    getInstancePrivateKeyPem: () => kernel.getInstancePrivateKeyPem(),
+    fetchFn: options.federationFetchFn,
+  });
+  await kernel.registerPlugin(federationPluginInstance, { origin: 'official' });
 
   // Rehydrate persisted dynamic bundles & previous plugin states across restarts;
   // falls back to personal-mode defaults on first-ever boot.
@@ -271,6 +287,7 @@ export async function createNebulaLoomServer(
     'official.integrations',
     'official.openclaw',
     'official.automation',
+    'official.federation',
   ];
   await kernel.rehydratePersistedPlugins(defaultAutoEnable);
 
@@ -448,8 +465,10 @@ export async function createNebulaLoomServer(
     const status =
       e.name === 'UnauthorizedError'
         ? 401
-        : e.name === 'RateLimitError'
-          ? 429
+        : e.name === 'QuotaExceededError'
+          ? 413
+          : e.name === 'RateLimitError'
+            ? 429
           : e.name === 'PermissionDeniedError' ||
             e.name === 'PasswordChangeRequiredError' ||
             e.name === 'EgressBlockedError' ||
@@ -501,14 +520,120 @@ export async function createNebulaLoomServer(
     })
   );
 
-  // ==================== Federation Discovery (.well-known) & Instance Identity ====================
+  // ==================== Federation Discovery (.well-known), S2S Inbox & Instance Identity ====================
 
-  app.get('/.well-known/nebulaloom-federation.json', async (c) => {
-    const doc = await kernel.getWellKnownFederationDocument();
-    if (!doc) {
+  for (const wellKnownPath of [
+    '/.well-known/nebulaloom-federation.json',
+    '/.well-known/nebulaloom-server',
+  ]) {
+    app.get(wellKnownPath, async (c) => {
+      const doc = await kernel.getWellKnownFederationDocument();
+      if (!doc) {
+        return c.json({ error: 'Federation is disabled on this instance' }, 404);
+      }
+      return c.json(doc);
+    });
+  }
+
+  app.get('/api/federation/v1/users/:username', async (c) => {
+    const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+    if (!fedCap || !fedCap.isEnabled()) {
       return c.json({ error: 'Federation is disabled on this instance' }, 404);
     }
-    return c.json(doc);
+    const username = c.req.param('username');
+    const user = await fedCap.resolveLocalPublicUser(username);
+    if (!user) {
+      return c.json({ error: 'User not found' }, 404);
+    }
+    return c.json({ ok: true, user });
+  });
+
+  app.post('/api/federation/v1/inbox', async (c) => {
+    const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+    if (!fedCap) {
+      return c.json({ error: 'Federation plugin is not enabled' }, 404);
+    }
+    const rawBody = await c.req.text();
+    const headers: Record<string, string | undefined> = {};
+    c.req.raw.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const res = await fedCap.handleInboundInbox({
+      rawBody,
+      headers,
+      path: '/api/federation/v1/inbox',
+    });
+    return c.json(res.body, res.status as 200 | 400 | 401 | 403 | 404 | 409 | 503);
+  });
+
+  app.get('/api/federation/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const identity = await kernel.getInstanceIdentity();
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      const outboxSummary = fedCap
+        ? await fedCap.getOutboxSummary()
+        : { pending: 0, delivered: 0, dead: 0 };
+      return c.json({ ok: true, identity, outboxSummary, pluginActive: Boolean(fedCap) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/federation/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as {
+        publicDomain?: string;
+        federationEnabled?: boolean;
+        allowlistDomains?: string[];
+        denylistDomains?: string[];
+      };
+      const identity = await kernel.updateInstanceIdentity(body, principal);
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      const outboxSummary = fedCap
+        ? await fedCap.getOutboxSummary()
+        : { pending: 0, delivered: 0, dead: 0 };
+      return c.json({ ok: true, identity, outboxSummary, pluginActive: Boolean(fedCap) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/federation/outbox', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      if (!fedCap) {
+        return c.json({ ok: true, items: [], summary: { pending: 0, delivered: 0, dead: 0 } });
+      }
+      const limit = Number(c.req.query('limit') ?? 50) || 50;
+      const [items, summary] = await Promise.all([
+        fedCap.listOutbox(limit),
+        fedCap.getOutboxSummary(),
+      ]);
+      return c.json({ ok: true, items, summary });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/federation/outbox/flush', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      if (!fedCap) {
+        return c.json({ error: 'Federation plugin is not active' }, 404);
+      }
+      const result = await fedCap.flushOutbox({ ignoreBackoff: true });
+      const summary = await fedCap.getOutboxSummary();
+      return c.json({ ok: true, result, summary });
+    } catch (err) {
+      return handleError(c, err);
+    }
   });
 
   app.get('/api/instance/identity', async (c) => {
@@ -1511,6 +1636,16 @@ export async function createNebulaLoomServer(
 
   // ==================== Unified Signed Object Storage (cap:storage/v1) ====================
 
+  app.get('/api/storage/quota', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const quota = await kernel.storage.getWorkspaceStorageUsage(principal.workspaceId);
+      return c.json({ quota });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.get('/api/storage/files', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -1701,7 +1836,7 @@ export async function createNebulaLoomServer(
         clientUpdateBaseUrls,
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
-        models: modelGateway.listModels(),
+        models: modelGateway.listModels(principal?.workspaceId),
         pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
         tools: principal
           ? agentHarness.discoverAllowedTools(principal).map((t) => ({
@@ -2228,6 +2363,67 @@ export async function createNebulaLoomServer(
     }
   });
 
+  app.get('/api/workspaces/plugins', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      return c.json({
+        workspaceId: principal.workspaceId,
+        plugins: kernel.listPlugins(principal),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/plugins/:id/enable', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        config?: Record<string, unknown>;
+      };
+      const record = await kernel.setWorkspacePluginState(
+        principal.workspaceId,
+        c.req.param('id'),
+        { enabled: true, config: body.config },
+        principal
+      );
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/workspaces/plugins/:id/disable', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const record = await kernel.setWorkspacePluginState(
+        principal.workspaceId,
+        c.req.param('id'),
+        { enabled: false },
+        principal
+      );
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/workspaces/plugins/:id/config', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const body = (await c.req.json()) as { config?: Record<string, unknown> };
+      const record = await kernel.setWorkspacePluginState(
+        principal.workspaceId,
+        c.req.param('id'),
+        { config: body.config ?? {} },
+        principal
+      );
+      return c.json({ plugin: record });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.post('/api/plugins/:id/enable', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -2509,8 +2705,8 @@ export async function createNebulaLoomServer(
 
   app.get('/api/harness/models', async (c) => {
     try {
-      await requirePrincipal(c);
-      return c.json({ models: modelGateway.listModels() });
+      const principal = await requirePrincipal(c);
+      return c.json({ models: modelGateway.listModels(principal.workspaceId) });
     } catch (err) {
       return handleError(c, err);
     }
@@ -2521,7 +2717,7 @@ export async function createNebulaLoomServer(
       const principal = await requirePrincipal(c);
       const body = (await c.req.json()) as Parameters<ModelGateway['upsertModel']>[0];
       const saved = await modelGateway.upsertModel(body, principal);
-      return c.json({ model: saved, models: modelGateway.listModels() });
+      return c.json({ model: saved, models: modelGateway.listModels(principal.workspaceId) });
     } catch (err) {
       return handleError(c, err);
     }
@@ -2529,9 +2725,9 @@ export async function createNebulaLoomServer(
 
   app.post('/api/harness/models/discover', async (c) => {
     try {
-      await requirePrincipal(c);
+      const principal = await requirePrincipal(c);
       const body = (await c.req.json()) as Parameters<ModelGateway['discoverRemoteModels']>[0];
-      const result = await modelGateway.discoverRemoteModels(body);
+      const result = await modelGateway.discoverRemoteModels(body, principal.workspaceId);
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -2541,8 +2737,7 @@ export async function createNebulaLoomServer(
   app.post('/api/harness/models/:id/test', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.models.manage' });
-      const result = await modelGateway.testModel(c.req.param('id'));
+      const result = await modelGateway.testModel(c.req.param('id'), principal);
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -2553,7 +2748,7 @@ export async function createNebulaLoomServer(
     try {
       const principal = await requirePrincipal(c);
       await modelGateway.deleteModel(c.req.param('id'), principal);
-      return c.json({ ok: true, models: modelGateway.listModels() });
+      return c.json({ ok: true, models: modelGateway.listModels(principal.workspaceId) });
     } catch (err) {
       return handleError(c, err);
     }

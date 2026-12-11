@@ -96,6 +96,7 @@ export interface KernelOptions {
   /** When true, dynamic Tier-2 plugins execute inside isolated worker_threads with watchdog kills */
   useWorkerThreadsForUntrusted?: boolean;
   maxBlobBytes?: number;
+  maxWorkspaceStorageBytes?: number;
   pushFetchFn?: typeof fetch;
 }
 
@@ -137,6 +138,7 @@ export interface UiBootstrapPayload {
   allowMemberCreateWorkspace: boolean;
   publicSignupEnabled: boolean;
   guestQuickTryEnabled: boolean;
+  deploymentMode?: 'self-hosted' | 'sandbox' | 'cloud-multi-tenant';
   publicLobby: { id: string; name: string; joined: boolean } | null;
   demoBanner: string | null;
   maxWorkspaceMembers?: number;
@@ -175,6 +177,12 @@ export class NebulaLoomKernel {
   private readonly defaultDirectory = new LocalSingleUserDirectoryProvider();
 
   private readonly plugins = new Map<string, InternalPluginEntry>();
+  /** Workspace-scoped plugin enablement & config overrides: workspaceId -> pluginId -> state */
+  private readonly workspacePluginStates = new Map<
+    string,
+    Map<string, { enabled: boolean; config: Record<string, unknown>; updatedAt: string }>
+  >();
+  private static readonly ESSENTIAL_WORKSPACE_PLUGINS = new Set<string>(['official.auth-org']);
   private readonly capabilities = new Map<
     string,
     Array<{ pluginId: string; providerKey: string; priority: number; seq: number; implementation: unknown }>
@@ -234,6 +242,7 @@ export class NebulaLoomKernel {
       (resolvedBlobDir ? new LocalFsStorageDriver(resolvedBlobDir) : undefined);
     this.storage = new BlobStorageService(this.db, sha256Hex(`storage:${masterKey}`), {
       maxFileBytes: options.maxBlobBytes,
+      maxWorkspaceStorageBytes: options.maxWorkspaceStorageBytes,
       driver: resolvedStorageDriver,
     });
     this.scheduler = new PluginScheduler(
@@ -270,6 +279,19 @@ export class NebulaLoomKernel {
   async init(): Promise<void> {
     await this.db.init();
     await this.ensureInstanceIdentity();
+    const wsStates = await this.db.loadAllWorkspacePluginStates();
+    for (const st of wsStates) {
+      let wsMap = this.workspacePluginStates.get(st.workspaceId);
+      if (!wsMap) {
+        wsMap = new Map();
+        this.workspacePluginStates.set(st.workspaceId, wsMap);
+      }
+      wsMap.set(st.pluginId, {
+        enabled: st.enabled,
+        config: st.config,
+        updatedAt: st.updatedAt,
+      });
+    }
     await this.realtimeJournal.init();
     await this.pushGateway.init();
     await this.eventBus.init();
@@ -297,9 +319,11 @@ export class NebulaLoomKernel {
     // Built-in live cross-plugin search aggregator (strictly ACL-filtered by GlobalSearchService!)
     this.search.registerProvider('core-aggregator', async (q, principal) => {
       const items: SearchResultItem[] = [];
-      // 1. Enabled plugin navigation items
+      // 1. Enabled plugin navigation items (respects workspace-level plugin switches)
       for (const entry of this.plugins.values()) {
-        if (entry.record.status !== 'enabled') continue;
+        if (!this.isPluginEnabledForWorkspace(principal.workspaceId, entry.record.manifest.id)) {
+          continue;
+        }
         for (const nav of entry.record.manifest.ui.navItems) {
           items.push({
             id: `nav:${nav.id}`,
@@ -328,7 +352,7 @@ export class NebulaLoomKernel {
         }
       }
       // 3. IM channels & messages
-      if (this.plugins.get('official.im')?.record.status === 'enabled') {
+      if (this.isPluginEnabledForWorkspace(principal.workspaceId, 'official.im')) {
         try {
           const chRes = await this.invokeAction<{
             channels: Array<{ id: string; name: string; type: string; memberIds: string[] }>;
@@ -1510,6 +1534,10 @@ export class NebulaLoomKernel {
     return this.ensureInstanceIdentity();
   }
 
+  getInstanceIdentitySync(): InstanceIdentityPublic | null {
+    return this.instanceIdentityCache ? { ...this.instanceIdentityCache } : null;
+  }
+
   async getInstancePrivateKeyPem(): Promise<string> {
     await this.getInstanceIdentity();
     const pem = await this.vault.getSecret('core.instance', this.instancePrivateKeyRef);
@@ -1595,7 +1623,158 @@ export class NebulaLoomKernel {
     return this.activeWorkspaceAls.run(workspaceId, fn);
   }
 
+  getActiveWorkspaceId(): string | undefined {
+    return this.activeWorkspaceAls.getStore();
+  }
+
   // ==================== Actions, Hooks, Capabilities, Tools, Export ====================
+
+  /**
+   * Returns true if the actor is an admin/owner of their active workspace
+   * (or an instance-wide super admin / local single user).
+   */
+  isWorkspaceAdmin(principal: Principal | null | undefined): boolean {
+    if (!principal) return false;
+    if (principal.isLocalSingleUser || principal.isServerAdmin || principal.type === 'system') {
+      return true;
+    }
+    return (
+      principal.roles.includes('owner') ||
+      principal.roles.includes('admin') ||
+      principal.permissions.includes('*') ||
+      principal.permissions.includes('core.plugins.manage')
+    );
+  }
+
+  /**
+   * Checks whether a plugin is effectively enabled for a given workspace.
+   * Node-level status must be `enabled`; if no explicit workspace override row exists,
+   * the workspace inherits node-level enablement (100% compatible with single-tenant deploys).
+   */
+  isPluginEnabledForWorkspace(workspaceId: string | undefined | null, pluginId: string): boolean {
+    const entry = this.plugins.get(pluginId);
+    if (!entry || entry.record.status !== 'enabled') return false;
+    if (NebulaLoomKernel.ESSENTIAL_WORKSPACE_PLUGINS.has(pluginId)) return true;
+    const wsId = workspaceId || DEFAULT_WORKSPACE_ID;
+    const override = this.workspacePluginStates.get(wsId)?.get(pluginId);
+    return override ? override.enabled : true;
+  }
+
+  getWorkspacePluginConfig(workspaceId: string | undefined | null, pluginId: string): Record<string, unknown> {
+    const wsId = workspaceId || DEFAULT_WORKSPACE_ID;
+    const override = this.workspacePluginStates.get(wsId)?.get(pluginId);
+    return override ? { ...override.config } : {};
+  }
+
+  async setWorkspacePluginState(
+    workspaceId: string,
+    pluginId: string,
+    patch: { enabled?: boolean; config?: Record<string, unknown> },
+    actor: Principal
+  ): Promise<InstalledPluginRecord> {
+    if (!this.isWorkspaceAdmin(actor)) {
+      const err = new Error('需要组织管理员或拥有者权限才能管理本组织应用开关');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if (!actor.isServerAdmin && actor.type !== 'system' && actor.workspaceId !== workspaceId) {
+      const err = new Error('禁止跨组织修改其他团队的插件开关或配置');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const entry = this.plugins.get(pluginId);
+    if (!entry) {
+      throw new Error(`Plugin "${pluginId}" is not installed on this server`);
+    }
+    if (entry.record.status !== 'enabled') {
+      throw new Error(
+        `Plugin "${pluginId}" is currently "${entry.record.status}" on this server and cannot be toggled per workspace`
+      );
+    }
+    if (
+      patch.enabled === false &&
+      NebulaLoomKernel.ESSENTIAL_WORKSPACE_PLUGINS.has(pluginId)
+    ) {
+      throw new Error(`核心身份与组织插件 "${pluginId}" 不可在组织内关闭`);
+    }
+
+    let wsMap = this.workspacePluginStates.get(workspaceId);
+    if (!wsMap) {
+      wsMap = new Map();
+      this.workspacePluginStates.set(workspaceId, wsMap);
+    }
+    const prev = wsMap.get(pluginId);
+    const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : (prev?.enabled ?? true);
+    const nextConfig = patch.config !== undefined ? { ...patch.config } : (prev?.config ?? {});
+    const updatedAt = new Date().toISOString();
+
+    await this.db.saveWorkspacePluginState({
+      workspaceId,
+      pluginId,
+      enabled: nextEnabled,
+      config: nextConfig,
+    });
+    wsMap.set(pluginId, { enabled: nextEnabled, config: nextConfig, updatedAt });
+
+    await this.audit.record({
+      workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action:
+        patch.enabled === false
+          ? 'workspace.plugin.disable'
+          : patch.enabled === true
+            ? 'workspace.plugin.enable'
+            : 'workspace.plugin.config',
+      resource: `${workspaceId}:${pluginId}`,
+      decision: 'allow',
+      metadata: {
+        enabled: nextEnabled,
+        updatedConfigKeys: patch.config ? Object.keys(patch.config) : undefined,
+      },
+    });
+
+    this.broadcastRealtime({
+      workspaceId,
+      pluginId: 'core',
+      topic: 'workspace.plugin.updated',
+      payload: { workspaceId, pluginId, enabled: nextEnabled },
+      timestamp: updatedAt,
+    });
+
+    return this.serializePluginRecordForPrincipal(entry, { ...actor, workspaceId });
+  }
+
+  private serializePluginRecordForPrincipal(
+    entry: InternalPluginEntry,
+    principal?: Principal | null
+  ): InstalledPluginRecord {
+    const pid = entry.record.manifest.id;
+    const essential = NebulaLoomKernel.ESSENTIAL_WORKSPACE_PLUGINS.has(pid);
+    const wsId = principal?.workspaceId;
+    const override = wsId ? this.workspacePluginStates.get(wsId)?.get(pid) : undefined;
+    const workspaceEnabled =
+      entry.record.status !== 'enabled'
+        ? false
+        : essential
+          ? true
+          : override
+            ? override.enabled
+            : true;
+    const effectiveStatus =
+      entry.record.status === 'enabled' && wsId && !workspaceEnabled
+        ? 'disabled'
+        : entry.record.status;
+    return {
+      ...entry.record,
+      status: effectiveStatus,
+      serverStatus: entry.record.status,
+      workspaceEnabled,
+      workspaceConfig: override?.config ? { ...override.config } : undefined,
+      essential,
+    };
+  }
 
   async invokeAction<TOutput = unknown>(
     targetPluginId: string,
@@ -1611,6 +1790,16 @@ export class NebulaLoomKernel {
       principal?.id !== entry.record.ownerUserId
     ) {
       const err = new Error(`Plugin "${targetPluginId}" is a private personal plugin`);
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const targetWsId = principal?.workspaceId || DEFAULT_WORKSPACE_ID;
+    if (
+      entry &&
+      principal?.type !== 'system' &&
+      !this.isPluginEnabledForWorkspace(targetWsId, targetPluginId)
+    ) {
+      const err = new Error(`插件 "${targetPluginId}" 在当前组织中已停用`);
       err.name = 'PermissionDeniedError';
       throw err;
     }
@@ -1976,8 +2165,11 @@ export class NebulaLoomKernel {
     acceptsType?: string
   ): Array<IntentContribution & { pluginId: string }> {
     const out: Array<IntentContribution & { pluginId: string }> = [];
+    const wsId = principal?.workspaceId;
     for (const entry of this.plugins.values()) {
-      if (entry.record.status !== 'enabled') continue;
+      if (wsId ? !this.isPluginEnabledForWorkspace(wsId, entry.record.manifest.id) : entry.record.status !== 'enabled') {
+        continue;
+      }
       const intents = entry.record.manifest.ui.intents ?? [];
       for (const intent of intents) {
         if (acceptsType && !intent.acceptsTypes.includes(acceptsType) && !intent.acceptsTypes.includes('*')) {
@@ -1995,8 +2187,10 @@ export class NebulaLoomKernel {
     return out;
   }
 
-  listRegisteredTools(): RegisteredAiTool[] {
-    return [...this.tools.values()];
+  listRegisteredTools(workspaceId?: string): RegisteredAiTool[] {
+    const all = [...this.tools.values()];
+    if (!workspaceId) return all;
+    return all.filter((t) => this.isPluginEnabledForWorkspace(workspaceId, t.pluginId));
   }
 
   getRegisteredTool(fullName: string): RegisteredAiTool | undefined {
@@ -2035,7 +2229,7 @@ export class NebulaLoomKernel {
           principal.type === 'system' ||
           principal.id === e.record.ownerUserId
       )
-      .map((e) => ({ ...e.record }));
+      .map((e) => this.serializePluginRecordForPrincipal(e, principal));
   }
 
   getPlugin(pluginId: string): InstalledPluginRecord | undefined {
@@ -2143,9 +2337,16 @@ export class NebulaLoomKernel {
         ? !(await identityProvider.hasUsers())
         : false;
 
+    const activeWsId = principal?.workspaceId;
     const navItems: Array<NavItem & { pluginId: string }> = [];
     for (const entry of this.plugins.values()) {
-      if (entry.record.status !== 'enabled') continue;
+      if (
+        activeWsId
+          ? !this.isPluginEnabledForWorkspace(activeWsId, entry.record.manifest.id)
+          : entry.record.status !== 'enabled'
+      ) {
+        continue;
+      }
       if (
         entry.record.ownerUserId &&
         (!principal || (principal.type !== 'system' && principal.id !== entry.record.ownerUserId))
@@ -2166,6 +2367,9 @@ export class NebulaLoomKernel {
     const slotsRecord: Record<string, Array<SlotContribution & { pluginId: string }>> = {};
     for (const [targetSlot, contributions] of this.slots.entries()) {
       slotsRecord[targetSlot] = contributions.filter((c) => {
+        if (activeWsId && !this.isPluginEnabledForWorkspace(activeWsId, c.pluginId)) {
+          return false;
+        }
         const ownerId = this.plugins.get(c.pluginId)?.record.ownerUserId;
         if (ownerId && (!principal || (principal.type !== 'system' && principal.id !== ownerId))) {
           return false;
@@ -2204,6 +2408,7 @@ export class NebulaLoomKernel {
     );
 
     const emptyDemoConfig = {
+      deploymentMode: undefined as 'self-hosted' | 'sandbox' | 'cloud-multi-tenant' | undefined,
       publicSignupEnabled: false,
       guestQuickTryEnabled: false,
       publicLobbyWorkspaceId: null,
@@ -2236,6 +2441,11 @@ export class NebulaLoomKernel {
       allowMemberCreateWorkspace: creationPolicy.allowMemberCreateWorkspace,
       publicSignupEnabled: demoConfig.publicSignupEnabled,
       guestQuickTryEnabled: demoConfig.guestQuickTryEnabled,
+      deploymentMode:
+        demoConfig.deploymentMode ??
+        (demoConfig.publicSignupEnabled || demoConfig.guestQuickTryEnabled
+          ? 'sandbox'
+          : 'self-hosted'),
       publicLobby,
       demoBanner: demoConfig.demoBanner ?? null,
       maxWorkspaceMembers: demoConfig.maxWorkspaceMembers,

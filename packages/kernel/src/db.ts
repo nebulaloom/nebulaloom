@@ -15,6 +15,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_audit_logs\b/i,
   /\bcore_secrets\b/i,
   /\bcore_plugin_state\b/i,
+  /\bcore_workspace_plugin_states\b/i,
   /\bcore_plugin_bundles\b/i,
   /\bcore_plugin_snapshots\b/i,
   /\bcore_hub_config\b/i,
@@ -131,6 +132,17 @@ export class KernelDatabase {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS core_workspace_plugin_states (
+        workspace_id TEXT NOT NULL,
+        plugin_id TEXT NOT NULL,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, plugin_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_core_workspace_plugin_states_ws
+        ON core_workspace_plugin_states (workspace_id);
+
       CREATE TABLE IF NOT EXISTS core_plugin_bundles (
         plugin_id TEXT PRIMARY KEY,
         origin TEXT NOT NULL,
@@ -179,9 +191,13 @@ export class KernelDatabase {
 
       CREATE TABLE IF NOT EXISTS core_model_configs (
         id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT '__global__',
         config_json TEXT NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE core_model_configs ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT '__global__';
+      CREATE INDEX IF NOT EXISTS idx_core_model_configs_ws
+        ON core_model_configs (workspace_id);
 
       CREATE TABLE IF NOT EXISTS core_storage_blobs (
         id TEXT PRIMARY KEY,
@@ -510,6 +526,65 @@ export class KernelDatabase {
       licenseToken: r.license_token ?? undefined,
       lastError: r.last_error ?? undefined,
     }));
+  }
+
+  async saveWorkspacePluginState(state: {
+    workspaceId: string;
+    pluginId: string;
+    enabled: boolean;
+    config?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.coreQuery(
+      `INSERT INTO core_workspace_plugin_states
+       (workspace_id, plugin_id, enabled, config_json, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (workspace_id, plugin_id) DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         config_json = COALESCE($4, core_workspace_plugin_states.config_json),
+         updated_at = NOW()`,
+      [
+        state.workspaceId,
+        state.pluginId,
+        state.enabled,
+        JSON.stringify(state.config ?? {}),
+      ]
+    );
+  }
+
+  async loadAllWorkspacePluginStates(): Promise<
+    Array<{
+      workspaceId: string;
+      pluginId: string;
+      enabled: boolean;
+      config: Record<string, unknown>;
+      updatedAt: string;
+    }>
+  > {
+    const rows = await this.coreQuery<{
+      workspace_id: string;
+      plugin_id: string;
+      enabled: boolean;
+      config_json: string;
+      updated_at: Date | string;
+    }>('SELECT * FROM core_workspace_plugin_states ORDER BY updated_at ASC');
+    return rows.map((r) => {
+      let config: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(r.config_json || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          config = parsed as Record<string, unknown>;
+        }
+      } catch {
+        config = {};
+      }
+      return {
+        workspaceId: r.workspace_id,
+        pluginId: r.plugin_id,
+        enabled: Boolean(r.enabled),
+        config,
+        updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+      };
+    });
   }
 
   async savePluginBundle(bundle: {

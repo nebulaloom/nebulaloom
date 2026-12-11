@@ -40,7 +40,10 @@ export function isServerAdminOnlyPermission(permission: string): boolean {
   return SERVER_ADMIN_ONLY_SET.has(permission);
 }
 
+export type DeploymentMode = 'self-hosted' | 'sandbox' | 'cloud-multi-tenant';
+
 export interface PublicDemoConfig {
+  deploymentMode?: DeploymentMode;
   publicSignupEnabled: boolean;
   guestQuickTryEnabled: boolean;
   publicLobbyWorkspaceId?: string | null;

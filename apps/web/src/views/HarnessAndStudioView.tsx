@@ -141,6 +141,12 @@ export function HarnessAndStudioView({
 }) {
   const { l, locale } = useI18n();
   const isServerAdmin = bootstrap.principal?.isServerAdmin !== false;
+  const isWorkspaceAdmin = Boolean(
+    isServerAdmin ||
+      bootstrap.principal?.roles?.includes('owner') ||
+      bootstrap.principal?.roles?.includes('admin') ||
+      bootstrap.principal?.permissions?.includes('*')
+  );
   const [tab, setTab] = useState<'agent' | 'studio' | 'models'>('agent');
 
   // Agent state
@@ -2028,10 +2034,15 @@ export function HarnessAndStudioView({
         <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full space-y-5">
           {!isServerAdmin && (
             <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/50 px-4 py-3 text-xs text-indigo-200 leading-relaxed">
-              {l(
-                '当前为公开体验环境，已预配共享模型网关供免费试用（保护全局模型密钥不被篡改）。私有部署后可在此自由接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama，并配置企业涉密数据 DLP 路由。',
-                'Public sandbox preview: shared models are preconfigured for free testing while global API keys remain protected. Self-host NebulaLoom to connect your own DeepSeek / OpenAI / Anthropic / Ollama models.'
-              )}
+              {isWorkspaceAdmin
+                ? l(
+                    '组织专属模型网关（BYOK）：你可以为当前组织独立接入 DeepSeek / OpenAI / Anthropic / 本地 Ollama，API Key 经 AES-256-GCM 按组织隔离加密托管，其他组织不可见、不可调用；全服共享模型保持只读兜底。',
+                    'Workspace BYOK Model Gateway: connect your own DeepSeek / OpenAI / Anthropic / Ollama API keys exclusively for this workspace (AES-256-GCM isolated from all other workspaces). Global fallback models remain read-only.'
+                  )
+                : l(
+                    '已预配共享模型网关供使用；如需接入组织专属 DeepSeek / OpenAI / Anthropic 密钥，请联系组织管理员配置。',
+                    'Shared fallback models are ready to use; ask your workspace admin to connect custom workspace BYOK keys.'
+                  )}
             </div>
           )}
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
@@ -2041,6 +2052,8 @@ export function HarnessAndStudioView({
             <div className="space-y-2">
               {bootstrap.models.map((m) => {
                 const tr = testResults[m.id];
+                const isWorkspaceOwned = m.scope === 'workspace' || (Boolean(m.workspaceId) && m.workspaceId !== '__global__');
+                const canManageThisModel = isServerAdmin || (isWorkspaceAdmin && isWorkspaceOwned);
                 return (
                   <div
                     key={m.id}
@@ -2048,10 +2061,19 @@ export function HarnessAndStudioView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="font-semibold text-white">
-                          {m.name}{' '}
+                        <div className="font-semibold text-white flex flex-wrap items-center gap-1.5">
+                          <span>{m.name}</span>
+                          {isWorkspaceOwned ? (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                              {l('本组织 BYOK', 'Workspace BYOK')}
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">
+                              {l('全服共享', 'Global')}
+                            </span>
+                          )}
                           {m.isDefault && (
-                            <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
                               {l('默认', 'Default')}
                             </span>
                           )}
@@ -2066,7 +2088,7 @@ export function HarnessAndStudioView({
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           {m.hasApiKey ? l('密钥已加密', 'Key Encrypted') : l('无需密钥', 'No Key Needed')}
                         </span>
-                        {isServerAdmin && (
+                        {canManageThisModel && (
                           <button
                             type="button"
                             disabled={testingModelId !== null}
@@ -2076,7 +2098,7 @@ export function HarnessAndStudioView({
                             {testingModelId === m.id ? l('测试中...', 'Testing...') : l('测试连接', 'Test')}
                           </button>
                         )}
-                        {isServerAdmin && m.id !== 'builtin-demo' && (
+                        {canManageThisModel && m.id !== 'builtin-demo' && (
                           <>
                             <button
                               type="button"
@@ -2292,17 +2314,19 @@ export function HarnessAndStudioView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="submit"
-                disabled={!isServerAdmin}
+                disabled={!isWorkspaceAdmin}
                 title={
-                  isServerAdmin
+                  isWorkspaceAdmin
                     ? undefined
-                    : l('公开体验服保护全局模型密钥，私有部署可保存接入', 'Protected in public sandbox; available on self-hosted instances')
+                    : l('仅组织管理员或服务器管理员可接入 AI 模型', 'Workspace or server admin required')
                 }
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {isServerAdmin
                   ? l('保存并加密存储密钥', 'Save & Encrypt Key')
-                  : l('保存配置（私有部署可用）', 'Save Config (Self-Hosted Only)')}
+                  : isWorkspaceAdmin
+                    ? l('保存为本组织专属模型 (BYOK)', 'Save Workspace Model (BYOK)')
+                    : l('保存配置（需管理员权限）', 'Save Config (Admin Only)')}
               </button>
               <button
                 type="button"

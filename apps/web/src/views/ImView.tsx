@@ -5,12 +5,14 @@ import {
   AtSign,
   Bot,
   Calendar,
+  Check,
   CheckCheck,
   ChevronLeft,
   CheckSquare,
   Copy,
   Eye,
   FileText,
+  Globe,
   Hash,
   Image as ImageIcon,
   Loader2,
@@ -23,6 +25,7 @@ import {
   Send,
   Settings2,
   Share2,
+  ShieldAlert,
   Smile,
   Sparkles,
   Square,
@@ -91,6 +94,33 @@ interface CandidateUser {
   canDirectChat?: boolean;
   canAddToGroup?: boolean;
   dmPolicy?: string;
+  isExternal?: boolean;
+  peerHandle?: string;
+  peerDomain?: string;
+}
+
+interface ExternalContactItem {
+  id: string;
+  ownerUserId: string;
+  peerUserId?: string | null;
+  peerHandle: string;
+  peerUsername: string;
+  peerDomain: string;
+  peerDisplayName: string;
+  status: 'pending_outgoing' | 'pending_incoming' | 'accepted' | 'blocked';
+  note?: string;
+  isRemote: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface MyContactCard {
+  userId: string;
+  username: string;
+  displayName: string;
+  domain: string;
+  handle: string;
+  cardCode: string;
 }
 
 interface Channel {
@@ -101,6 +131,10 @@ interface Channel {
   memberIds: string[];
   peerUser?: CandidateUser;
   unreadCount?: number;
+  isExternal?: boolean;
+  scope?: 'workspace' | 'external';
+  hostDomain?: string;
+  externalDomains?: string[];
   lastMessage?: {
     id: string;
     seq: number;
@@ -370,9 +404,24 @@ export function ImView({
   const [startingCall, setStartingCall] = useState(false);
 
   // Sidebar search & tabs
-  const [sidebarTab, setSidebarTab] = useState<'all' | 'direct' | 'group' | 'contacts'>('all');
+  const [sidebarTab, setSidebarTab] = useState<'all' | 'direct' | 'group' | 'external' | 'contacts'>('all');
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
+
+  // Cross-org / federated external contacts state
+  const [myContactCard, setMyContactCard] = useState<MyContactCard | null>(null);
+  const [externalContacts, setExternalContacts] = useState<ExternalContactItem[]>([]);
+  const [pendingIncomingContacts, setPendingIncomingContacts] = useState<ExternalContactItem[]>([]);
+  const [pendingOutgoingContacts, setPendingOutgoingContacts] = useState<ExternalContactItem[]>([]);
+  const [addContactHandle, setAddContactHandle] = useState('');
+  const [addContactNote, setAddContactNote] = useState('');
+  const [addingContact, setAddingContact] = useState(false);
+  const [copiedCard, setCopiedCard] = useState(false);
+  const [showNewExtGroup, setShowNewExtGroup] = useState(false);
+  const [extGroupName, setExtGroupName] = useState('');
+  const [selectedExtHandles, setSelectedExtHandles] = useState<string[]>([]);
+  const [selectedExtColleagues, setSelectedExtColleagues] = useState<string[]>([]);
+  const [creatingExtGroup, setCreatingExtGroup] = useState(false);
 
   // Native Android back gesture: return from chat room to channel list instead of exiting app
   useEffect(() => {
@@ -1244,6 +1293,7 @@ export function ImView({
   useEffect(() => {
     void loadChannels();
     void loadCandidates();
+    void loadExternalContacts();
   }, []);
 
   // Keep-alive tab reactivation & foreground resume: mark unread messages in active channel as read
@@ -1447,6 +1497,19 @@ export function ImView({
     } else if (topic === 'ws.reconnected') {
       if (activeChannelIdRef.current) void loadMessages(activeChannelIdRef.current, false);
       void loadChannels();
+      void loadExternalContacts();
+    } else if (topic === 'contacts.updated' || topic === 'contacts.request.received') {
+      void loadExternalContacts();
+      void loadChannels();
+      if (topic === 'contacts.request.received') {
+        const req = payload as { peerDisplayName?: string; peerHandle?: string } | null;
+        onToast(
+          l(
+            `收到新的外部好友申请：${req?.peerDisplayName || req?.peerHandle || ''}`,
+            `New external contact request from ${req?.peerDisplayName || req?.peerHandle || ''}`
+          )
+        );
+      }
     } else if (topic === 'rtc.tytalk.ended') {
       const ev = payload as {
         channelId?: string | null;
@@ -1751,6 +1814,131 @@ export function ImView({
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const loadExternalContacts = async () => {
+    try {
+      const res = await invokePluginAction<{
+        myCard: MyContactCard;
+        accepted: ExternalContactItem[];
+        pendingIncoming: ExternalContactItem[];
+        pendingOutgoing: ExternalContactItem[];
+      }>('official.auth-org', 'list_contacts', {});
+      setMyContactCard(res.result.myCard ?? null);
+      setExternalContacts(res.result.accepted ?? []);
+      setPendingIncomingContacts(res.result.pendingIncoming ?? []);
+      setPendingOutgoingContacts(res.result.pendingOutgoing ?? []);
+    } catch {
+      // ignore if contacts capability unavailable
+    }
+  };
+
+  const handleRequestExternalContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const handle = addContactHandle.trim();
+    if (!handle || addingContact) return;
+    setAddingContact(true);
+    try {
+      const res = await invokePluginAction<{
+        contact: ExternalContactItem;
+        alreadyConnected?: boolean;
+        autoAccepted?: boolean;
+      }>('official.auth-org', 'request_contact', {
+        handle,
+        note: addContactNote.trim() || undefined,
+      });
+      setAddContactHandle('');
+      setAddContactNote('');
+      await loadExternalContacts();
+      if (res.result.alreadyConnected || res.result.autoAccepted) {
+        onToast(
+          l(
+            `已与 ${res.result.contact.peerDisplayName} 建立跨组织外部好友关系`,
+            `Connected with external contact ${res.result.contact.peerDisplayName}`
+          )
+        );
+      } else {
+        onToast(
+          l(
+            `已向 ${res.result.contact.peerHandle} 发送外部好友申请`,
+            `Contact request sent to ${res.result.contact.peerHandle}`
+          )
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAddingContact(false);
+    }
+  };
+
+  const handleRespondExternalContact = async (
+    contactId: string,
+    decision: 'accept' | 'decline'
+  ) => {
+    try {
+      await invokePluginAction('official.auth-org', 'respond_contact', { contactId, decision });
+      await loadExternalContacts();
+      onToast(
+        decision === 'accept'
+          ? l('已同意外部好友申请，可发起跨组织单聊或协作群', 'Contact request accepted')
+          : l('已拒绝该外部好友申请', 'Contact request declined')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleStartExternalDirect = async (peerHandle: string) => {
+    try {
+      const res = await invokePluginAction<{ channel: Channel }>(
+        'official.im',
+        'create_external_direct',
+        { peerHandle }
+      );
+      setSidebarTab('all');
+      await loadChannels();
+      setActiveChannelId(res.result.channel.id);
+      setMobileView('chat');
+      textareaRef.current?.focus();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleCreateExternalGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extGroupName.trim() || selectedExtHandles.length === 0 || creatingExtGroup) return;
+    setCreatingExtGroup(true);
+    try {
+      const res = await invokePluginAction<{ channel: Channel }>(
+        'official.im',
+        'create_external_group',
+        {
+          name: extGroupName.trim(),
+          memberIds: selectedExtColleagues,
+          peerHandles: selectedExtHandles,
+        }
+      );
+      setExtGroupName('');
+      setSelectedExtHandles([]);
+      setSelectedExtColleagues([]);
+      setShowNewExtGroup(false);
+      setSidebarTab('external');
+      await loadChannels();
+      setActiveChannelId(res.result.channel.id);
+      setMobileView('chat');
+      onToast(
+        l(
+          `外部协作群「${res.result.channel.name}」已创建`,
+          `External group "${res.result.channel.name}" created`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setCreatingExtGroup(false);
     }
   };
 
@@ -2110,11 +2298,13 @@ export function ImView({
     return channels.filter((ch) => {
       if (sidebarTab === 'direct' && ch.type !== 'direct') return false;
       if (sidebarTab === 'group' && ch.type !== 'group') return false;
+      if (sidebarTab === 'external' && !ch.isExternal) return false;
       if (!q) return true;
       return (
         ch.name.toLowerCase().includes(q) ||
         localizeText(ch.name).toLowerCase().includes(q) ||
         (ch.peerUser?.username.toLowerCase().includes(q) ?? false) ||
+        (ch.peerUser?.peerHandle?.toLowerCase().includes(q) ?? false) ||
         (ch.lastMessage?.preview.toLowerCase().includes(q) ?? false) ||
         (ch.lastMessage?.preview
           ? localizeText(ch.lastMessage.preview).toLowerCase().includes(q)
@@ -2133,6 +2323,7 @@ export function ImView({
 
   const dmCount = channels.filter((c) => c.type === 'direct').length;
   const groupCount = channels.filter((c) => c.type === 'group').length;
+  const externalCount = channels.filter((c) => c.isExternal).length;
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -2241,14 +2432,18 @@ export function ImView({
             </div>
           )}
 
-          {/* 4-Tab Switcher: All / DMs / Groups / Contacts */}
-          <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px]">
+          {/* 5-Tab Switcher: All / DMs / Groups / External / People */}
+          <div className="grid grid-cols-5 gap-1 p-0.5 rounded-lg bg-slate-950/90 border border-slate-800 text-[10.5px]">
             {(
               [
                 ['all', l('全部', 'All')],
                 ['direct', `${l('单聊', 'DM')}${dmCount > 0 ? ` ${dmCount}` : ''}`],
                 ['group', `${l('群聊', 'Grp')}${groupCount > 0 ? ` ${groupCount}` : ''}`],
-                ['contacts', l('通讯录', 'People')],
+                [
+                  'external',
+                  `${l('外部', 'Ext')}${pendingIncomingContacts.length > 0 ? ` ·${pendingIncomingContacts.length}` : externalCount > 0 ? ` ${externalCount}` : ''}`,
+                ],
+                ['contacts', l('通讯录', 'Dir')],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -2256,12 +2451,19 @@ export function ImView({
                 type="button"
                 onClick={() => {
                   setSidebarTab(id);
-                  if (id === 'contacts' || id === 'direct') void loadCandidates();
+                  if (id === 'contacts' || id === 'direct' || id === 'external') {
+                    void loadCandidates();
+                  }
+                  if (id === 'external') void loadExternalContacts();
                 }}
-                className={`py-1 rounded-md font-medium transition cursor-pointer truncate px-1 ${
+                className={`py-1 rounded-md font-medium transition cursor-pointer truncate px-0.5 ${
                   sidebarTab === id
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-white'
+                    ? id === 'external'
+                      ? 'bg-amber-600 text-white shadow-sm'
+                      : 'bg-indigo-600 text-white shadow-sm'
+                    : id === 'external' && pendingIncomingContacts.length > 0
+                      ? 'text-amber-300 hover:text-amber-200'
+                      : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {label}
@@ -2408,6 +2610,213 @@ export function ImView({
             </>
           ) : (
             <>
+              {/* External Contacts & Cross-Org Collaboration Hub (shown in External tab) */}
+              {sidebarTab === 'external' && (
+                <div className="mb-2.5 space-y-2 pb-2.5 border-b border-slate-800/80">
+                  {myContactCard && (
+                    <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-amber-300">
+                        <span className="inline-flex items-center gap-1">
+                          <Globe className="w-3 h-3" />
+                          {l('我的跨组织名片', 'My Global Handle')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(myContactCard.handle);
+                            setCopiedCard(true);
+                            window.setTimeout(() => setCopiedCard(false), 1800);
+                            onToast(l(`已复制名片 ${myContactCard.handle}`, `Copied ${myContactCard.handle}`));
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer"
+                        >
+                          {copiedCard ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
+                          {l('复制', 'Copy')}
+                        </button>
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-200 truncate select-all">
+                        {myContactCard.handle}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Add external contact form */}
+                  <form onSubmit={handleRequestExternalContact} className="space-y-1.5">
+                    <div className="flex items-center gap-1">
+                      <input
+                        value={addContactHandle}
+                        onChange={(e) => setAddContactHandle(e.target.value)}
+                        placeholder={l('输入 @账号 或 @账号@域名 加好友', 'Add @user or @user@domain')}
+                        className="flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!addContactHandle.trim() || addingContact}
+                        className="keep-white px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-[11px] font-medium text-white cursor-pointer shrink-0"
+                      >
+                        {addingContact ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {addContactHandle.trim() && (
+                      <input
+                        value={addContactNote}
+                        onChange={(e) => setAddContactNote(e.target.value)}
+                        placeholder={l('附言（选填，如：项目合作对接）', 'Note (optional)')}
+                        className="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1 text-[10.5px] text-slate-200 focus:outline-none focus:border-amber-500"
+                      />
+                    )}
+                  </form>
+
+                  {/* Incoming friend requests */}
+                  {pendingIncomingContacts.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-amber-400">
+                        {l(`待处理好友申请 (${pendingIncomingContacts.length})`, `Pending Requests (${pendingIncomingContacts.length})`)}
+                      </div>
+                      {pendingIncomingContacts.map((c) => (
+                        <div
+                          key={c.id}
+                          className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 space-y-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">{c.peerDisplayName}</div>
+                            <div className="text-[10px] font-mono text-amber-300/90 truncate">{c.peerHandle}</div>
+                            {c.note && <div className="text-[10px] text-slate-300 mt-0.5 truncate">{c.note}</div>}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleRespondExternalContact(c.id, 'accept')}
+                              className="keep-white flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-medium text-white cursor-pointer"
+                            >
+                              {l('同意', 'Accept')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRespondExternalContact(c.id, 'decline')}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                            >
+                              {l('拒绝', 'Decline')}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Accepted external contacts + Create External Group */}
+                  <div className="space-y-1">
+                    <div className="px-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      <span>{l(`外部联系人 (${externalContacts.length})`, `External Contacts (${externalContacts.length})`)}</span>
+                      {externalContacts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowNewExtGroup((v) => !v)}
+                          className="text-amber-400 hover:underline font-normal normal-case cursor-pointer"
+                        >
+                          {showNewExtGroup ? l('收起', 'Close') : l('+ 外部协作群', '+ External Group')}
+                        </button>
+                      )}
+                    </div>
+
+                    {showNewExtGroup && (
+                      <form
+                        onSubmit={handleCreateExternalGroup}
+                        className="rounded-xl border border-amber-500/35 bg-slate-950/90 p-2 space-y-1.5"
+                      >
+                        <input
+                          value={extGroupName}
+                          onChange={(e) => setExtGroupName(e.target.value)}
+                          placeholder={l('外部协作群名称（如：供应商联调群）', 'External group name...')}
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-white"
+                        />
+                        <div className="max-h-24 overflow-y-auto space-y-0.5 text-[11px]">
+                          {externalContacts.map((c) => {
+                            const checked = selectedExtHandles.includes(c.peerHandle);
+                            return (
+                              <label key={c.id} className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-800/70 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedExtHandles((prev) =>
+                                      checked ? prev.filter((x) => x !== c.peerHandle) : [...prev, c.peerHandle]
+                                    )
+                                  }
+                                  className="accent-amber-500"
+                                />
+                                <span className="text-amber-300 text-[9px] px-1 rounded bg-amber-500/15">{l('外部', 'Ext')}</span>
+                                <span className="truncate text-slate-200">{c.peerDisplayName}</span>
+                              </label>
+                            );
+                          })}
+                          {colleagues
+                            .filter((u) => !u.isBot)
+                            .slice(0, 12)
+                            .map((u) => {
+                              const checked = selectedExtColleagues.includes(u.id);
+                              return (
+                                <label key={u.id} className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-800/70 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedExtColleagues((prev) =>
+                                        checked ? prev.filter((x) => x !== u.id) : [...prev, u.id]
+                                      )
+                                    }
+                                    className="accent-indigo-500"
+                                  />
+                                  <span className="text-indigo-300 text-[9px] px-1 rounded bg-indigo-500/15">{l('内部', 'Int')}</span>
+                                  <span className="truncate text-slate-300">{u.displayName}</span>
+                                </label>
+                              );
+                            })}
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={!extGroupName.trim() || selectedExtHandles.length === 0 || creatingExtGroup}
+                          className="keep-white w-full py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-[11px] font-medium text-white cursor-pointer"
+                        >
+                          {creatingExtGroup ? l('创建中...', 'Creating...') : l('创建外部协作群', 'Create External Group')}
+                        </button>
+                      </form>
+                    )}
+
+                    {externalContacts.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800/70 transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs font-medium text-slate-100 truncate">{c.peerDisplayName}</span>
+                            <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                              {c.isRemote ? `@${c.peerDomain}` : l('跨组织', 'Cross-Org')}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500 truncate">{c.peerHandle}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleStartExternalDirect(c.peerHandle)}
+                          className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] shrink-0 cursor-pointer"
+                        >
+                          {l('私聊', 'DM')}
+                        </button>
+                      </div>
+                    ))}
+
+                    {pendingOutgoingContacts.length > 0 && (
+                      <div className="text-[10px] text-slate-500 px-1 pt-1">
+                        {l(`已发送待通过 (${pendingOutgoingContacts.length})：`, `Sent (${pendingOutgoingContacts.length}): `)}
+                        {pendingOutgoingContacts.map((c) => c.peerHandle).join(', ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {filteredChannels.map((ch) => {
                 const active = ch.id === activeChannelId;
                 const unread = unreadByChannel[ch.id] ?? 0;
@@ -2464,6 +2873,11 @@ export function ImView({
                         </span>
                       </div>
                       <div className="flex items-center gap-1 mt-0.5">
+                        {ch.isExternal && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 font-semibold shrink-0">
+                            {l('外部', 'Ext')}
+                          </span>
+                        )}
                         <span
                           className={`text-[9px] px-1 py-0.2 rounded shrink-0 ${
                             ch.peerUser?.isBot
@@ -2608,17 +3022,25 @@ export function ImView({
                 <h2 className="font-semibold text-white text-sm truncate">
                   {activeChannel?.name ? localizeText(activeChannel.name) : l('全员协同大厅', 'Team Lobby')}
                 </h2>
+                {activeChannel?.isExternal && (
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shrink-0">
+                    <Globe className="w-2.5 h-2.5" />
+                    {l('外部 / 跨组织', 'External')}
+                  </span>
+                )}
                 <span
-                  className={`hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded-full shrink-0 max-w-[130px] truncate ${
+                  className={`hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded-full shrink-0 max-w-[160px] truncate ${
                     activeChannel?.type === 'direct'
                       ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                       : 'bg-slate-800 text-slate-400'
                   }`}
                 >
                   {activeChannel?.type === 'direct'
-                    ? activeChannel.peerUser
-                      ? `${l('1对1 单聊', 'Direct')} · @${activeChannel.peerUser.username}`
-                      : l('1对1 单聊', 'Direct')
+                    ? activeChannel.peerUser?.peerHandle
+                      ? activeChannel.peerUser.peerHandle
+                      : activeChannel.peerUser
+                        ? `${l('1对1 单聊', 'Direct')} · @${activeChannel.peerUser.username}`
+                        : l('1对1 单聊', 'Direct')
                     : activeChannel?.memberIds.includes('*')
                       ? l('全员群', 'All Hands')
                       : `${activeChannel?.memberIds.length ?? 0} ${l('人', 'members')}`}
@@ -3085,6 +3507,18 @@ export function ImView({
 
         {/* Rich Composer Dock */}
         <div className="px-4 pt-2.5 pb-3.5 border-t border-slate-800 bg-slate-900/40 space-y-2 shrink-0 relative">
+          {/* Permanent External-Chat Boundary Warning Banner */}
+          {activeChannel?.isExternal && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="leading-snug">
+                {l(
+                  '本会话含外部组织成员（跨组织 / 跨站点协作），请注意信息边界，勿发送内部机密内容。',
+                  'This chat includes external participants (cross-org / federated). Avoid sharing internal confidential data.'
+                )}
+              </span>
+            </div>
+          )}
           {/* @Mention Autocomplete Popover (with ↑/↓/Tab/Enter keyboard navigation) */}
           {mentionCandidates.length > 0 && (
             <div className="absolute bottom-full left-4 mb-1 w-72 max-h-52 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl p-1 z-30">

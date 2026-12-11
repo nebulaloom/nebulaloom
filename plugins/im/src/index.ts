@@ -1,9 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  formatUserHandle,
   GLOBAL_WORKSPACE_ID,
   InteractiveCardSchema,
+  parseUserHandle,
   type ChatBotDescriptor,
   type ChatBotDirectoryCapabilityV1,
+  type ContactsCapabilityV1,
+  type FederationCapabilityV1,
   type InteractiveCard,
   type MessagingCapabilityV1,
 } from '@nebulaloom/protocol';
@@ -24,6 +28,11 @@ interface ChannelRow extends Record<string, unknown> {
   type: 'direct' | 'group';
   name: string;
   members_json: string;
+  scope?: string | null;
+  is_external?: boolean | null;
+  host_domain?: string | null;
+  external_domains_json?: string | null;
+  remote_channel_id?: string | null;
   created_by: string;
   created_at: Date | string;
 }
@@ -251,6 +260,10 @@ export const imPlugin = definePlugin({
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
       CREATE INDEX IF NOT EXISTS idx_messages_ch_updated ON messages (channel_id, updated_at DESC);
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'workspace';
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS is_external BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS host_domain TEXT NOT NULL DEFAULT '';
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS external_domains_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS remote_channel_id TEXT;
 
       CREATE TABLE IF NOT EXISTS im_settings (
         workspace_id TEXT PRIMARY KEY,
@@ -741,6 +754,128 @@ export const imPlugin = definePlugin({
 
         return { channelId, markedCount: messageIds.length, messageIds };
       },
+
+      ensureExternalChannel: async ({
+        channelId,
+        type,
+        name,
+        memberIds,
+        createdBy,
+        hostDomain,
+        externalDomains = [],
+        remoteChannelId,
+      }) => {
+        const cleanMembers = Array.from(new Set(memberIds.filter(Boolean)));
+        const id = channelId || `chn_ext_${type === 'direct' ? 'dm' : 'grp'}_${randomUUID().slice(0, 10)}`;
+        const existing = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [id]);
+        if (existing[0]) {
+          const prevMembers = JSON.parse(existing[0].members_json) as string[];
+          const merged = Array.from(new Set([...prevMembers, ...cleanMembers]));
+          await ctx.db.query(
+            `UPDATE channels
+             SET members_json = $1,
+                 name = COALESCE(NULLIF($2, ''), name),
+                 host_domain = COALESCE(NULLIF($3, ''), host_domain),
+                 external_domains_json = $4,
+                 remote_channel_id = COALESCE($5, remote_channel_id)
+             WHERE id = $6`,
+            [
+              JSON.stringify(merged),
+              name,
+              hostDomain,
+              JSON.stringify(Array.from(new Set(externalDomains.filter(Boolean)))),
+              remoteChannelId ?? null,
+              id,
+            ]
+          );
+          return { id, type: existing[0].type, name: name || existing[0].name, memberIds: merged };
+        }
+        await ctx.db.query(
+          `INSERT INTO channels
+           (id, workspace_id, type, name, members_json, created_by, scope, is_external, host_domain, external_domains_json, remote_channel_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 'external', TRUE, $7, $8, $9)`,
+          [
+            id,
+            GLOBAL_WORKSPACE_ID,
+            type,
+            name,
+            JSON.stringify(cleanMembers),
+            createdBy,
+            hostDomain,
+            JSON.stringify(Array.from(new Set(externalDomains.filter(Boolean)))),
+            remoteChannelId ?? null,
+          ]
+        );
+        const channel = {
+          id,
+          type,
+          name,
+          memberIds: cleanMembers,
+          isExternal: true,
+          scope: 'external' as const,
+          hostDomain,
+          externalDomains,
+        };
+        const localTargets = cleanMembers.filter((m) => !m.startsWith('@'));
+        if (localTargets.length > 0) {
+          ctx.events.publish('im.channel.created', channel, localTargets, GLOBAL_WORKSPACE_ID);
+        }
+        return channel;
+      },
+
+      ingestFederatedMessage: async ({
+        channelId,
+        senderId,
+        senderName,
+        text,
+        card,
+        attachments,
+      }) => {
+        const msgId = `msg_${randomUUID().slice(0, 12)}`;
+        const validCard = card ? InteractiveCardSchema.parse(card) : null;
+        const msgType = validCard ? 'card' : 'text';
+        const rows = await ctx.db.query<MessageRow>(
+          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, card_id, card_json, attachments_json)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING *`,
+          [
+            msgId,
+            channelId,
+            senderId,
+            senderName,
+            msgType,
+            text ?? null,
+            validCard?.cardId ?? null,
+            validCard ? JSON.stringify(validCard) : null,
+            attachments && attachments.length > 0 ? JSON.stringify(attachments) : null,
+          ]
+        );
+        const saved = serializeMessage(rows[0]!);
+        const routing = await getChannelRouting(channelId);
+        const localTargets = routing.targetUsers?.filter((m) => !m.startsWith('@'));
+        ctx.events.publish('im.message.created', saved, localTargets, routing.workspaceId);
+        return { messageId: saved.id, seq: saved.seq, createdAt: saved.createdAt };
+      },
+
+      getExternalChannel: async (channelId) => {
+        const rows = await ctx.db.query<ChannelRow>(
+          'SELECT * FROM channels WHERE id = $1 LIMIT 1',
+          [channelId]
+        );
+        const ch = rows[0];
+        if (!ch || !(ch.is_external || ch.workspace_id === GLOBAL_WORKSPACE_ID)) return null;
+        return {
+          id: ch.id,
+          type: ch.type,
+          name: ch.name,
+          memberIds: JSON.parse(ch.members_json) as string[],
+          hostDomain: ch.host_domain || '',
+          externalDomains: ch.external_domains_json
+            ? (JSON.parse(ch.external_domains_json) as string[])
+            : [],
+          remoteChannelId: ch.remote_channel_id ?? null,
+        };
+      },
     };
 
     ctx.capabilities.register('cap:messaging/v1', messagingCapability, {
@@ -850,10 +985,16 @@ export const imPlugin = definePlugin({
         principal.workspaceId
       );
       const directory = ctx.identity.getDirectoryProvider();
-      const [allUsers, allBots, recentMsgs, unreadRows, imSettings] = await Promise.all([
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      const [allUsers, allBots, acceptedContacts, channelMetaRows, recentMsgs, unreadRows, imSettings] = await Promise.all([
         directory.listUsers(principal.workspaceId).catch(() => []),
         getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
           Promise.resolve([] as ChatBotDescriptor[]),
+        contactsCap?.listAcceptedContacts(principal.id).catch(() => []) ?? Promise.resolve([]),
+        ctx.db.query<ChannelRow>(
+          'SELECT id, workspace_id, scope, is_external, host_domain, external_domains_json, remote_channel_id FROM channels WHERE workspace_id = $1 OR workspace_id = $2',
+          [principal.workspaceId, GLOBAL_WORKSPACE_ID]
+        ),
         ctx.db.query<MessageRow>(
           `SELECT DISTINCT ON (channel_id)
              id, seq, channel_id, sender_id, sender_name, msg_type,
@@ -878,6 +1019,12 @@ export const imPlugin = definePlugin({
       ]);
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
       const botMap = new Map(allBots.map((b) => [b.id, b]));
+      const contactByIdOrHandle = new Map<string, (typeof acceptedContacts)[number]>();
+      for (const c of acceptedContacts) {
+        if (c.peerUserId) contactByIdOrHandle.set(c.peerUserId, c);
+        contactByIdOrHandle.set(c.peerHandle.toLowerCase(), c);
+      }
+      const metaByChannelId = new Map(channelMetaRows.map((r) => [r.id, r]));
       const unreadMap = new Map(unreadRows.map((r) => [r.channel_id, Number(r.cnt) || 0]));
 
       const lastByChannel = new Map<string, MessageRow>();
@@ -889,6 +1036,17 @@ export const imPlugin = definePlugin({
 
       const enriched = baseChannels.map((ch) => {
         const last = lastByChannel.get(ch.id);
+        const meta = metaByChannelId.get(ch.id);
+        const isExternal = Boolean(
+          meta?.is_external || meta?.workspace_id === GLOBAL_WORKSPACE_ID || meta?.scope === 'external'
+        );
+        let externalDomains: string[] = [];
+        try {
+          const parsed = JSON.parse(meta?.external_domains_json || '[]');
+          if (Array.isArray(parsed)) externalDomains = parsed.map(String).filter(Boolean);
+        } catch {
+          externalDomains = [];
+        }
         let peerUser:
           | {
               id: string;
@@ -898,6 +1056,9 @@ export const imPlugin = definePlugin({
               isBot?: boolean;
               botProvider?: string;
               online?: boolean;
+              isExternal?: boolean;
+              peerHandle?: string;
+              peerDomain?: string;
             }
           | undefined;
         let displayName = ch.name;
@@ -906,7 +1067,9 @@ export const imPlugin = definePlugin({
           const peerId = ch.memberIds.find((id) => id !== principal.id) ?? principal.id;
           const peer = userMap.get(peerId);
           const peerBot = botMap.get(peerId);
-          if (peer) {
+          const extContact =
+            contactByIdOrHandle.get(peerId) ?? contactByIdOrHandle.get(peerId.toLowerCase());
+          if (peer && !isExternal) {
             peerUser = {
               id: peer.id,
               username: peer.username,
@@ -914,6 +1077,17 @@ export const imPlugin = definePlugin({
               roles: peer.roles,
             };
             displayName = peer.displayName;
+          } else if (extContact) {
+            peerUser = {
+              id: extContact.peerUserId ?? extContact.peerHandle,
+              username: extContact.peerUsername,
+              displayName: extContact.peerDisplayName,
+              roles: ['external'],
+              isExternal: true,
+              peerHandle: extContact.peerHandle,
+              peerDomain: extContact.peerDomain,
+            };
+            displayName = extContact.peerDisplayName;
           } else if (peerBot) {
             peerUser = {
               id: peerBot.id,
@@ -925,6 +1099,15 @@ export const imPlugin = definePlugin({
               online: peerBot.online,
             };
             displayName = peerBot.name;
+          } else if (peer) {
+            peerUser = {
+              id: peer.id,
+              username: peer.username,
+              displayName: peer.displayName,
+              roles: peer.roles,
+              isExternal,
+            };
+            displayName = peer.displayName;
           }
         }
 
@@ -933,6 +1116,10 @@ export const imPlugin = definePlugin({
           name: displayName,
           rawName: ch.name,
           peerUser,
+          isExternal,
+          scope: isExternal ? ('external' as const) : ('workspace' as const),
+          hostDomain: meta?.host_domain || '',
+          externalDomains,
           unreadCount: unreadMap.get(ch.id) ?? 0,
           lastMessage: last
             ? {
@@ -1193,6 +1380,190 @@ export const imPlugin = definePlugin({
       const channel = { id, type: 'group' as const, name, memberIds: members };
       ctx.events.publish('im.channel.created', channel, members, principal.workspaceId);
       return { channel };
+    });
+
+    /** Cross-organization / federated direct message (requires accepted contact in cap:contacts/v1) */
+    ctx.actions.register('create_external_direct', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      if (!contactsCap) {
+        throw new Error('联系人能力 cap:contacts/v1 未启用');
+      }
+      const peerRef = String(payload.peerHandle ?? payload.peerUserId ?? '').trim();
+      if (!peerRef) throw new Error('请选择外部联系人');
+      const contact = await contactsCap.getContactByPeer(principal.id, peerRef);
+      if (!contact || contact.status !== 'accepted') {
+        const err = new Error('对方尚未成为你的已通过外部好友，请先发送好友申请并等待对方同意');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const localDomain = contactsCap.getLocalDomain();
+      const myHandle = formatUserHandle(principal.username, localDomain);
+      const peerMemberKey = contact.isRemote ? contact.peerHandle : (contact.peerUserId || contact.peerHandle);
+      const pairKey = [myHandle.toLowerCase(), contact.peerHandle.toLowerCase()].sort().join('|');
+      const hash = createHash('sha256').update(pairKey).digest('hex').slice(0, 16);
+      const channelId = `chn_ext_dm_${hash}`;
+      const members = Array.from(new Set([principal.id, peerMemberKey]));
+      const externalDomains = Array.from(
+        new Set([localDomain, contact.peerDomain].filter((d) => Boolean(d)))
+      );
+
+      const channel = await messagingCapability.ensureExternalChannel!({
+        channelId,
+        type: 'direct',
+        name: `外部单聊：${principal.displayName} & ${contact.peerDisplayName}`,
+        memberIds: members,
+        createdBy: principal.id,
+        hostDomain: localDomain,
+        externalDomains,
+        remoteChannelId: contact.isRemote ? channelId : undefined,
+      });
+
+      return {
+        channel: {
+          ...channel,
+          name: contact.peerDisplayName,
+          isExternal: true,
+          scope: 'external' as const,
+          hostDomain: localDomain,
+          externalDomains,
+          peerUser: {
+            id: peerMemberKey,
+            username: contact.peerUsername,
+            displayName: contact.peerDisplayName,
+            roles: ['external'],
+            isExternal: true,
+            peerHandle: contact.peerHandle,
+            peerDomain: contact.peerDomain,
+          },
+        },
+      };
+    });
+
+    /** Cross-organization / federated external collaborative group (Host-Authoritative on creator's node) */
+    ctx.actions.register('create_external_group', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.group.create');
+      const name = String(payload.name ?? '').trim();
+      if (!name) throw new Error('外部协作群名称不能为空');
+      const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      if (!contactsCap) throw new Error('联系人能力 cap:contacts/v1 未启用');
+
+      const localDomain = contactsCap.getLocalDomain();
+      const myHandle = formatUserHandle(principal.username, localDomain);
+      const wsUsers = await ctx.identity
+        .getDirectoryProvider()
+        .listUsers(principal.workspaceId)
+        .catch(() => []);
+      const wsUserIds = new Set(wsUsers.map((u) => u.id));
+
+      const rawMemberIds = Array.isArray(payload.memberIds) ? payload.memberIds.map(String) : [];
+      const rawPeerHandles = Array.isArray(payload.peerHandles) ? payload.peerHandles.map(String) : [];
+
+      const memberIds = new Set<string>([principal.id]);
+      const domains = new Set<string>([localDomain]);
+      const remoteInvites: Array<{ handle: string; username: string; domain: string }> = [];
+
+      for (const mid of rawMemberIds) {
+        if (!mid) continue;
+        if (wsUserIds.has(mid)) {
+          memberIds.add(mid);
+          continue;
+        }
+        const contact = await contactsCap.getContactByPeer(principal.id, mid);
+        if (!contact || contact.status !== 'accepted') {
+          const err = new Error(`成员 "${mid}" 不是本组织同事或已通过的外部好友，无法拉入外部协作群`);
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        if (contact.isRemote) {
+          memberIds.add(contact.peerHandle);
+          domains.add(contact.peerDomain);
+          remoteInvites.push({
+            handle: contact.peerHandle,
+            username: contact.peerUsername,
+            domain: contact.peerDomain,
+          });
+        } else if (contact.peerUserId) {
+          memberIds.add(contact.peerUserId);
+          domains.add(contact.peerDomain);
+        }
+      }
+
+      for (const h of rawPeerHandles) {
+        const parsed = parseUserHandle(h, localDomain);
+        if (!parsed) continue;
+        const contact = await contactsCap.getContactByPeer(principal.id, parsed.handle);
+        if (!contact || contact.status !== 'accepted') {
+          const err = new Error(`外部联系人 "${parsed.handle}" 尚未建立好友关系，请先添加好友`);
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        domains.add(contact.peerDomain);
+        if (contact.isRemote) {
+          memberIds.add(contact.peerHandle);
+          remoteInvites.push({
+            handle: contact.peerHandle,
+            username: contact.peerUsername,
+            domain: contact.peerDomain,
+          });
+        } else if (contact.peerUserId) {
+          memberIds.add(contact.peerUserId);
+        }
+      }
+
+      const channelId = `chn_ext_grp_${randomUUID().slice(0, 10)}`;
+      const externalDomains = Array.from(domains).filter(Boolean);
+      const channel = await messagingCapability.ensureExternalChannel!({
+        channelId,
+        type: 'group',
+        name,
+        memberIds: Array.from(memberIds),
+        createdBy: principal.id,
+        hostDomain: localDomain,
+        externalDomains,
+      });
+
+      const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+      if (fedCap && fedCap.isEnabled() && remoteInvites.length > 0) {
+        const byDomain = new Map<string, string[]>();
+        for (const r of remoteInvites) {
+          const list = byDomain.get(r.domain) ?? [];
+          list.push(r.username);
+          byDomain.set(r.domain, list);
+        }
+        for (const [remoteDomain, usernames] of byDomain.entries()) {
+          await fedCap
+            .deliverSignedEvent(remoteDomain, 'group.invite', {
+              channelId,
+              name,
+              hostDomain: localDomain,
+              creatorHandle: myHandle,
+              creatorDisplayName: principal.displayName,
+              targetUsernames: usernames,
+              externalDomains,
+            })
+            .catch(() => {});
+        }
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'im.external_group.create',
+        resource: channelId,
+        decision: 'allow',
+        metadata: { name, memberCount: channel.memberIds.length, externalDomains },
+      });
+
+      return {
+        channel: {
+          ...channel,
+          isExternal: true,
+          scope: 'external' as const,
+          hostDomain: localDomain,
+          externalDomains,
+        },
+      };
     });
 
     ctx.actions.register('create_direct', async (payload, { principal }) => {
@@ -1825,7 +2196,75 @@ export const imPlugin = definePlugin({
         }
 
         const targetUsers = await getChannelTargetUsers(hooked.channelId);
-        ctx.events.publish('im.message.created', saved, targetUsers);
+        const publishWsId = ch?.workspace_id || principal.workspaceId;
+        const localTargets = targetUsers?.filter((id) => !id.startsWith('@'));
+        ctx.events.publish('im.message.created', saved, localTargets, publishWsId);
+
+        // Phase C: Relay message over signed federation (cap:federation/v1) for remote peers in external channels
+        if (ch && (ch.is_external || ch.workspace_id === GLOBAL_WORKSPACE_ID) && principal.id !== 'system') {
+          const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
+          const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+          if (fedCap && fedCap.isEnabled()) {
+            const localDomain = fedCap.getLocalDomain() || contactsCap?.getLocalDomain() || 'local';
+            const fromHandle = formatUserHandle(principal.username, localDomain);
+            const members = JSON.parse(ch.members_json) as string[];
+            const remoteTargets = members
+              .map((m) => (m.startsWith('@') ? parseUserHandle(m, localDomain) : null))
+              .filter((p): p is NonNullable<typeof p> => Boolean(p && p.isRemote));
+
+            if (ch.type === 'direct' && remoteTargets.length > 0) {
+              for (const target of remoteTargets) {
+                await fedCap
+                  .deliverSignedEvent(target.domain, 'dm.message', {
+                    channelId: ch.remote_channel_id || ch.id,
+                    targetUsername: target.username,
+                    fromHandle,
+                    fromUsername: principal.username,
+                    fromDomain: localDomain,
+                    fromDisplayName: saved.senderName,
+                    text: saved.text ?? '',
+                    attachments: saved.attachments,
+                    seq: saved.seq,
+                  })
+                  .catch(() => {});
+              }
+            } else if (ch.type === 'group') {
+              const hostDomain = (ch.host_domain || '').trim().toLowerCase();
+              if (hostDomain && hostDomain !== localDomain && hostDomain !== 'local') {
+                await fedCap
+                  .deliverSignedEvent(hostDomain, 'group.message.submit', {
+                    channelId: ch.remote_channel_id || ch.id,
+                    fromHandle,
+                    fromUsername: principal.username,
+                    fromDomain: localDomain,
+                    fromDisplayName: saved.senderName,
+                    text: saved.text ?? '',
+                    attachments: saved.attachments,
+                  })
+                  .catch(() => {});
+              } else if (remoteTargets.length > 0) {
+                const domains = Array.from(new Set(remoteTargets.map((r) => r.domain)));
+                for (const d of domains) {
+                  await fedCap
+                    .deliverSignedEvent(d, 'group.message.deliver', {
+                      channelId: ch.id,
+                      groupName: ch.name,
+                      hostDomain: localDomain,
+                      fromHandle,
+                      fromDisplayName: saved.senderName,
+                      text: saved.text ?? '',
+                      attachments: saved.attachments,
+                      seq: saved.seq,
+                      targetUsernames: remoteTargets
+                        .filter((r) => r.domain === d)
+                        .map((r) => r.username),
+                    })
+                    .catch(() => {});
+                }
+              }
+            }
+          }
+        }
 
         // Forward human messages asynchronously to any subscribed chat-bot channel bridges (e.g. OpenClaw)
         const chatBots = getChatBotCap();

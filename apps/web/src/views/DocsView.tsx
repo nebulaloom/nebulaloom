@@ -81,6 +81,8 @@ interface DocRecord {
   publicShareToken?: string | null;
   canEdit?: boolean;
   canManageShare?: boolean;
+  isExternalShare?: boolean;
+  originWorkspaceId?: string;
   updatedByName: string;
   createdAt: string;
   updatedAt: string;
@@ -173,6 +175,17 @@ export function DocsView({
       readHotCache<{ spaces: DocSpace[]; docs: DocRecord[] }>('docs:workspace', currentUserId)
         ?.docs ?? []
   );
+  const [externalSharedDocs, setExternalSharedDocs] = useState<
+    Array<{
+      id: string;
+      title: string;
+      docType: DocType;
+      originWorkspaceId: string;
+      accessLevel: 'view' | 'edit';
+      grantedByName: string;
+      updatedAt: string;
+    }>
+  >([]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [activeDoc, setActiveDoc] = useState<DocRecord | null>(null);
@@ -335,15 +348,29 @@ export function DocsView({
     const sp = spaceOverride !== undefined ? spaceOverride : activeSpaceId;
     const q = queryOverride !== undefined ? queryOverride : searchQuery;
     try {
-      const [spRes, docRes] = await Promise.all([
+      const [spRes, docRes, extRes] = await Promise.all([
         invokePluginAction<{ spaces: DocSpace[] }>('official.docs', 'list_spaces'),
         invokePluginAction<{ docs: DocRecord[] }>('official.docs', 'list_docs', {
           spaceId: sp || undefined,
           query: q || undefined,
         }),
+        invokePluginAction<{
+          docs: Array<{
+            id: string;
+            title: string;
+            docType: DocType;
+            originWorkspaceId: string;
+            accessLevel: 'view' | 'edit';
+            grantedByName: string;
+            updatedAt: string;
+          }>;
+        }>('official.docs', 'list_shared_with_me_external').catch(() => null),
       ]);
       setSpaces(spRes.result.spaces);
       setDocs(docRes.result.docs);
+      if (extRes?.result?.docs) {
+        setExternalSharedDocs(extRes.result.docs);
+      }
       if (!sp && !q) {
         writeHotCache(
           'docs:workspace',
@@ -1291,6 +1318,44 @@ export function DocsView({
               </div>
             );
           })}
+
+          {externalSharedDocs.length > 0 && (
+            <div className="pt-3 mt-2 border-t border-slate-800 space-y-1">
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1">
+                <Globe className="w-3 h-3" />
+                {l(`外部共享给我 (${externalSharedDocs.length})`, `Shared Externally (${externalSharedDocs.length})`)}
+              </div>
+              {externalSharedDocs.map((ed) => {
+                const isSelected = activeDoc?.id === ed.id;
+                return (
+                  <button
+                    key={ed.id}
+                    type="button"
+                    onClick={() => void loadDocDetail(ed.id)}
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-amber-500/15 border border-amber-500/35 text-white'
+                        : 'hover:bg-slate-800/70 text-slate-300'
+                    }`}
+                  >
+                    <DocTypeIcon type={ed.docType} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1 text-xs font-medium">
+                        <span className="truncate">{localizeText(ed.title)}</span>
+                        <span className="px-1 py-0.2 rounded bg-amber-500/20 text-[9px] text-amber-300 shrink-0">
+                          {ed.accessLevel === 'edit' ? l('可编辑', 'Edit') : l('只读', 'View')}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 truncate">
+                        {l('外部共享 · ', 'External · ')}
+                        {ed.grantedByName}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="p-2.5 border-t border-slate-800 text-[10px] text-slate-500 text-center">
@@ -1317,6 +1382,19 @@ export function DocsView({
           </div>
         ) : (
           <>
+            {/* External Share Context Banner */}
+            {activeDoc.isExternalShare && (
+              <div className="px-3 md:px-4 py-1.5 border-b border-amber-500/30 bg-amber-500/10 flex items-center gap-2 text-[11px] text-amber-200 shrink-0">
+                <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  {l(
+                    `跨组织外部共享文档（${activeDoc.canEdit ? '受控可编辑' : '受控只读'} · 文档数据归属原组织，授权方随时可撤销访问）`,
+                    `Cross-org external document (${activeDoc.canEdit ? 'Controlled Edit' : 'Controlled Read-Only'} · Data remains in origin workspace)`
+                  )}
+                </span>
+              </div>
+            )}
+
             {/* Breadcrumb Path Bar (Space / Parent / Current Doc + Quick Create Sub-Doc) */}
             <div className="px-3 md:px-4 py-1.5 border-b border-slate-800/80 bg-slate-950/40 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0 overflow-hidden">
               <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
