@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Bot,
@@ -164,6 +165,7 @@ export function HomeDashboardView({
     isCustomized,
     isPinned,
     togglePin,
+    reorderPinned,
     resetPins,
   } = useCategorizedNavigation(bootstrap);
 
@@ -289,13 +291,22 @@ export function HomeDashboardView({
     return localizeNavLabel(item.id, item.label);
   };
 
+  const pinnedTiles = pinnedItems.filter((item) => item.route !== '/home');
+  const moreWorkspaceTiles = moreWorkspaceItems.filter((item) => item.route !== '/home');
+
   const renderAppTile = (
     item: { id: string; label: string; route: string; icon: string },
-    opts?: { pinnable?: boolean; muted?: boolean }
+    opts?: {
+      pinnable?: boolean;
+      muted?: boolean;
+      prevRoute?: string;
+      nextRoute?: string;
+    }
   ) => {
     const { Icon, tint, ring } = appTileVisual(item.icon, item.route);
     const badge = badgeForRoute(item.route);
     const pinned = isPinned(item.route);
+    const canReorder = Boolean(opts?.pinnable && editingPins && pinned);
     return (
       <div
         key={item.id}
@@ -305,13 +316,19 @@ export function HomeDashboardView({
       >
         <button
           type="button"
-          onClick={() => onNavigate(item.route)}
+          onClick={() => (editingPins && opts?.pinnable ? togglePin(item.route) : onNavigate(item.route))}
           className="w-full px-3 py-2.5 flex items-center gap-2.5 text-left cursor-pointer"
         >
           <div className={`w-8 h-8 rounded-lg ${tint} flex items-center justify-center shrink-0`}>
             <Icon className="w-4 h-4" />
           </div>
-          <span className="text-xs font-medium text-slate-200 truncate flex-1">{item.label}</span>
+          <span
+            className={`text-xs font-medium text-slate-200 truncate flex-1 ${
+              editingPins && opts?.pinnable ? (canReorder ? 'pr-14' : 'pr-6') : ''
+            }`}
+          >
+            {item.label}
+          </span>
           {badge > 0 && !editingPins && (
             <span className="keep-white min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-[10px] font-bold text-white flex items-center justify-center shrink-0">
               {badge > 99 ? '99+' : badge}
@@ -319,27 +336,57 @@ export function HomeDashboardView({
           )}
         </button>
         {opts?.pinnable && editingPins && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              togglePin(item.route);
-            }}
-            title={pinned ? l('取消固定', 'Unpin') : l('固定到常用', 'Pin')}
-            className={`absolute top-1.5 right-1.5 p-1 rounded-md border text-[10px] transition cursor-pointer ${
-              pinned
-                ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300 hover:bg-rose-500/20 hover:text-rose-300'
-                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-indigo-300'
-            }`}
-          >
-            {pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-          </button>
+          <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5">
+            {canReorder && (
+              <>
+                <button
+                  type="button"
+                  disabled={!opts?.prevRoute}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (opts?.prevRoute) reorderPinned(item.route, opts.prevRoute, 'before');
+                  }}
+                  title={l('前移一位', 'Move left')}
+                  className="p-1 rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white disabled:opacity-30 transition cursor-pointer"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!opts?.nextRoute}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (opts?.nextRoute) reorderPinned(item.route, opts.nextRoute, 'after');
+                  }}
+                  title={l('后移一位', 'Move right')}
+                  className="p-1 rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white disabled:opacity-30 transition cursor-pointer"
+                >
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePin(item.route);
+              }}
+              title={pinned ? l('从左侧导航移出', 'Unpin from sidebar') : l('固定到左侧导航', 'Pin to sidebar')}
+              className={`p-1 rounded-md border text-[10px] transition cursor-pointer ${
+                pinned
+                  ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300 hover:bg-rose-500/20 hover:text-rose-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-indigo-300'
+              }`}
+            >
+              {pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+            </button>
+          </div>
         )}
       </div>
     );
   };
 
-  const totalExtraCount = moreWorkspaceItems.length + adminPluginItems.length + 3;
+  const totalExtraCount = moreWorkspaceTiles.length + adminPluginItems.length;
 
   return (
     <div className="h-full overflow-y-auto">
@@ -720,24 +767,34 @@ export function HomeDashboardView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-            {pinnedItems.map((item) =>
-              renderAppTile(
-                { id: item.id, label: labelForItem(item), route: item.route, icon: item.icon },
-                { pinnable: true }
-              )
-            )}
-          </div>
+          {pinnedTiles.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 px-4 py-5 text-center text-xs text-slate-400">
+              {l('暂无固定常用应用，点击上方「自定义常用」即可自由勾选并排序', 'No pinned apps yet. Click Customize above to add and sort any app.')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+              {pinnedTiles.map((item, idx) =>
+                renderAppTile(
+                  { id: item.id, label: labelForItem(item), route: item.route, icon: item.icon },
+                  {
+                    pinnable: true,
+                    prevRoute: idx > 0 ? pinnedTiles[idx - 1]?.route : undefined,
+                    nextRoute: idx < pinnedTiles.length - 1 ? pinnedTiles[idx + 1]?.route : undefined,
+                  }
+                )
+              )}
+            </div>
+          )}
 
           {showAllApps && (
             <div className="pt-2 space-y-4">
-              {moreWorkspaceItems.length > 0 && (
+              {moreWorkspaceTiles.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-[11px] font-medium text-slate-500">
                     {l('更多办公应用', 'More Workspace Apps')}
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                    {moreWorkspaceItems.map((item) =>
+                    {moreWorkspaceTiles.map((item) =>
                       renderAppTile(
                         {
                           id: item.id,
@@ -752,45 +809,35 @@ export function HomeDashboardView({
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-slate-500">
-                    {l('管理与开发者工具', 'Admin & Developer Tools')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('/plugins')}
-                    className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
-                  >
-                    {l('管理插件', 'Manage Plugins')} →
-                  </button>
+              {adminPluginItems.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {l('管理与开发者工具', 'Admin & Developer Tools')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/plugins')}
+                      className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      {l('管理插件', 'Manage Plugins')} →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                    {adminPluginItems.map((item) =>
+                      renderAppTile(
+                        {
+                          id: item.id,
+                          label: localizeNavLabel(item.id, item.label),
+                          route: item.route,
+                          icon: item.icon,
+                        },
+                        { pinnable: true, muted: true }
+                      )
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                  {adminPluginItems.map((item) =>
-                    renderAppTile(
-                      {
-                        id: item.id,
-                        label: localizeNavLabel(item.id, item.label),
-                        route: item.route,
-                        icon: item.icon,
-                      },
-                      { pinnable: true, muted: true }
-                    )
-                  )}
-                  {renderAppTile(
-                    { id: '__harness', label: 'AI Studio', route: '/harness', icon: 'bot' },
-                    { muted: true }
-                  )}
-                  {renderAppTile(
-                    { id: '__plugins', label: l('插件中心', 'Plugins'), route: '/plugins', icon: 'shield' },
-                    { muted: true }
-                  )}
-                  {renderAppTile(
-                    { id: '__settings', label: l('外观与设置', 'Settings'), route: '/settings', icon: 'palette' },
-                    { muted: true }
-                  )}
-                </div>
-              </div>
+              )}
             </div>
           )}
         </section>

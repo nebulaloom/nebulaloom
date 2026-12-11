@@ -1,6 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpToLine,
   Bell,
   BookOpen,
   Bot,
@@ -11,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   Globe,
+  GripVertical,
   Home,
   LayoutGrid,
   LogOut,
@@ -27,10 +31,12 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Settings,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Stamp,
   Sun,
@@ -102,7 +108,7 @@ import { ClientUpdateStrip } from './components/ClientUpdateStrip';
 import { ConnectionDiagnosticsModal } from './components/ConnectionDiagnosticsModal';
 import { useI18n } from './i18n';
 import { useTheme } from './theme';
-import { ADMIN_DEV_ROUTES, useCategorizedNavigation } from './lib/nav-preferences';
+import { useCategorizedNavigation } from './lib/nav-preferences';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
@@ -156,6 +162,9 @@ function ViewLoadingFallback() {
 }
 
 function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; className?: string }) {
+  if (name === 'home') return <Home className={className} />;
+  if (name === 'shield') return <Shield className={className} />;
+  if (name === 'settings') return <Settings className={className} />;
   if (name === 'message-square') return <MessageSquare className={className} />;
   if (name === 'stamp') return <Stamp className={className} />;
   if (name === 'users') return <Users className={className} />;
@@ -318,9 +327,27 @@ function AuthenticatedWorkspaceApp() {
     isCustomized: navPinsCustomized,
     isPinned: isNavPinned,
     togglePin: toggleNavPin,
+    unpinRoute: unpinNavRoute,
+    reorderPinned: reorderNavPinned,
+    movePin: moveNavPin,
+    movePinToTop: moveNavPinToTop,
     resetPins: resetNavPins,
     activeRtcRoute,
   } = useCategorizedNavigation(bootstrap);
+  const [navEditMode, setNavEditMode] = useState(false);
+  const [draggingNavRoute, setDraggingNavRoute] = useState<string | null>(null);
+  const [dragOverNav, setDragOverNav] = useState<{
+    route: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [dragOverMoreZone, setDragOverMoreZone] = useState(false);
+  const [navContextMenu, setNavContextMenu] = useState<{
+    route: string;
+    label: string;
+    pinned: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
   const [serverGateOpen, setServerGateOpen] = useState<boolean>(() => requiresServerOnboarding());
   const [connectionError, setConnectionError] = useState<string>('');
   const [serverGeneration, setServerGeneration] = useState<number>(0);
@@ -486,6 +513,8 @@ function AuthenticatedWorkspaceApp() {
         setWorkspaceModalOpen(false);
         setMobileDrawerOpen(false);
         setAppsLauncherOpen(false);
+        setNavEditMode(false);
+        setNavContextMenu(null);
         setProfileMenuOpen(false);
         setQuickCreateOpen(false);
         setConnDiagOpen(false);
@@ -958,12 +987,13 @@ function AuthenticatedWorkspaceApp() {
   androidBackHandlerRef.current = () => {
     if (quickCreateOpen) { setQuickCreateOpen(false); return; }
     if (connDiagOpen) { setConnDiagOpen(false); return; }
+    if (navContextMenu) { setNavContextMenu(null); return; }
     if (searchOpen) { setSearchOpen(false); return; }
     if (copilotOpen) { setCopilotOpen(false); return; }
     if (notifOpen) { setNotifOpen(false); return; }
     if (workspaceModalOpen) { setWorkspaceModalOpen(false); return; }
-    if (mobileDrawerOpen) { setMobileDrawerOpen(false); return; }
-    if (appsLauncherOpen) { setAppsLauncherOpen(false); return; }
+    if (mobileDrawerOpen) { setMobileDrawerOpen(false); setNavEditMode(false); return; }
+    if (appsLauncherOpen) { setAppsLauncherOpen(false); setNavEditMode(false); return; }
     if (profileMenuOpen) { setProfileMenuOpen(false); return; }
 
     const backEv = new CustomEvent('nebulaloom:android-back', { cancelable: true });
@@ -1159,23 +1189,28 @@ function AuthenticatedWorkspaceApp() {
   })();
 
   const isMoreWorkspaceActive = moreWorkspaceItems.some((item) => item.route === routePath);
-  const isAdminRouteActive =
-    ADMIN_DEV_ROUTES.has(routePath ?? '') ||
-    adminPluginItems.some((item) => item.route === routePath);
-  const isOverflowRouteActive = isMoreWorkspaceActive || isAdminRouteActive;
+  const isAdminRouteActive = adminPluginItems.some((item) => item.route === routePath);
+  const isOverflowRouteActive = !pinnedNavItems.some((item) => item.route === routePath);
 
   const shortRailLabel = (itemId: string, routeVal: string, fallback: string) => {
+    if (routeVal === '/home') return l('工作台', 'Home');
     if (routeVal === '/im') return l('消息', 'Chat');
     if (routeVal === '/docs') return l('文档', 'Docs');
     if (routeVal === '/tasks') return l('待办', 'Tasks');
     if (routeVal === '/calendar') return l('日历', 'Cal');
     if (routeVal === '/tytalk') return 'TyTalk';
-    if (routeVal === '/rtc-p2p') return 'P2P';
+    if (routeVal === '/rtc-p2p') return l('音视频', 'P2P');
     if (routeVal === '/base') return l('表格', 'Base');
     if (routeVal === '/minutes') return l('纪要', 'Notes');
     if (routeVal === '/oa') return l('审批', 'OA');
     if (routeVal === '/mail') return l('邮箱', 'Mail');
-    if (routeVal === '/automation') return l('自动', 'Flow');
+    if (routeVal === '/automation') return l('自动化', 'Flow');
+    if (routeVal === '/openclaw') return 'Claw';
+    if (routeVal === '/integrations') return l('机器人', 'Bots');
+    if (routeVal === '/org') return l('组织', 'Org');
+    if (routeVal === '/harness') return 'AI';
+    if (routeVal === '/plugins') return l('插件', 'Apps');
+    if (routeVal === '/settings') return l('设置', 'Prefs');
     return localizeNavLabel(itemId, fallback).slice(0, 4);
   };
 
@@ -1189,23 +1224,123 @@ function AuthenticatedWorkspaceApp() {
     return localizeNavLabel(item.id, item.label);
   };
 
-  const hasImNav = bootstrap.navItems.some((n) => n.route === '/im');
-  const hasDocsNav = bootstrap.navItems.some((n) => n.route === '/docs');
-  const hasTasksNav = bootstrap.navItems.some((n) => n.route === '/tasks');
+  const badgeForNavRoute = (
+    routeVal: string
+  ): { count: number; tone: 'rose' | 'amber' } | null => {
+    if (routeVal === '/im' && imUnreadTotal > 0) {
+      return { count: imUnreadTotal, tone: 'rose' };
+    }
+    if (routeVal === '/harness' && bootstrap.pendingApprovals.length > 0) {
+      return { count: bootstrap.pendingApprovals.length, tone: 'amber' };
+    }
+    return null;
+  };
+
+  const overflowBadge = !isNavPinned('/im') && imUnreadTotal > 0
+    ? { count: imUnreadTotal, tone: 'rose' as const }
+    : !isNavPinned('/harness') && bootstrap.pendingApprovals.length > 0
+      ? { count: bootstrap.pendingApprovals.length, tone: 'amber' as const }
+      : null;
+
+  const handleNavDragStart = (e: React.DragEvent, routeVal: string) => {
+    setDraggingNavRoute(routeVal);
+    setDragOverNav(null);
+    setDragOverMoreZone(false);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('text/plain', routeVal);
+    } catch {
+      // ignore restricted webview dataTransfer
+    }
+  };
+
+  const handleNavDragOver = (e: React.DragEvent, targetRoute: string) => {
+    if (!draggingNavRoute || draggingNavRoute === targetRoute) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' =
+      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    if (dragOverNav?.route !== targetRoute || dragOverNav?.position !== position) {
+      setDragOverNav({ route: targetRoute, position });
+    }
+  };
+
+  const handleNavDrop = (e: React.DragEvent, targetRoute: string) => {
+    e.preventDefault();
+    const fromRoute = draggingNavRoute || e.dataTransfer.getData('text/plain');
+    const pos = dragOverNav?.route === targetRoute ? dragOverNav.position : 'before';
+    if (fromRoute && fromRoute !== targetRoute) {
+      reorderNavPinned(fromRoute, targetRoute, pos);
+    }
+    setDraggingNavRoute(null);
+    setDragOverNav(null);
+    setDragOverMoreZone(false);
+  };
+
+  const handleNavDragEnd = () => {
+    setDraggingNavRoute(null);
+    setDragOverNav(null);
+    setDragOverMoreZone(false);
+  };
+
+  const openNavContextMenu = (
+    e: React.MouseEvent,
+    item: { id: string; route: string; label: string },
+    pinned: boolean
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 208;
+    const menuHeight = pinned ? 260 : 140;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+    setNavContextMenu({
+      route: item.route,
+      label: displaySidebarLabel(item),
+      pinned,
+      x,
+      y,
+    });
+  };
+
+  const mobilePinnedSlice = pinnedNavItems.slice(0, 4);
   const mobileQuickTabs: Array<{
     route: string;
     label: string;
-    icon: 'home' | 'im' | 'docs' | 'tasks' | 'more';
+    icon: string;
     badge?: number;
+    badgeTone?: 'rose' | 'amber';
   }> = [
-    { route: '/home', label: l('工作台', 'Home'), icon: 'home' },
-    ...(hasImNav
-      ? [{ route: '/im', label: l('消息', 'Chat'), icon: 'im' as const, badge: imUnreadTotal }]
-      : []),
-    ...(hasDocsNav ? [{ route: '/docs', label: l('文档', 'Docs'), icon: 'docs' as const }] : []),
-    ...(hasTasksNav ? [{ route: '/tasks', label: l('待办', 'Tasks'), icon: 'tasks' as const }] : []),
-    { route: '__more__', label: l('更多', 'More'), icon: 'more' },
+    ...mobilePinnedSlice.map((item) => {
+      const b = badgeForNavRoute(item.route);
+      return {
+        route: item.route,
+        label: shortRailLabel(item.id, item.route, item.label),
+        icon: item.icon,
+        badge: b?.count,
+        badgeTone: b?.tone,
+      };
+    }),
+    {
+      route: '__more__',
+      label: l('更多', 'More'),
+      icon: '__more__',
+      badge:
+        !mobilePinnedSlice.some((i) => i.route === '/im') && imUnreadTotal > 0
+          ? imUnreadTotal
+          : !mobilePinnedSlice.some((i) => i.route === '/harness') &&
+              bootstrap.pendingApprovals.length > 0
+            ? bootstrap.pendingApprovals.length
+            : undefined,
+      badgeTone:
+        !mobilePinnedSlice.some((i) => i.route === '/im') && imUnreadTotal > 0
+          ? 'rose'
+          : 'amber',
+    },
   ];
+  const isMobileMoreActive =
+    mobileDrawerOpen || !mobilePinnedSlice.some((item) => item.route === routePath);
 
   const userInitials = (bootstrap.principal?.displayName || 'U').trim().slice(-2).toUpperCase();
 
@@ -1414,44 +1549,106 @@ function AuthenticatedWorkspaceApp() {
             </div>
 
             <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-              <button
-                type="button"
-                onClick={() => navigateTo('/home')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
-                  routePath === '/home' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <Home className="w-4 h-4 shrink-0" />
-                <span>{l('工作台', 'Workbench')}</span>
-              </button>
-              <div className="px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {l('常用工作', 'Essentials')}
-              </div>
-              {pinnedNavItems.map((item) => {
-                const label = displaySidebarLabel(item);
-                return (
+              <div className="px-2 pt-1 pb-1.5 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <span>
+                  {l(`常用导航 (${pinnedNavItems.length})`, `Pinned (${pinnedNavItems.length})`)}
+                </span>
+                <div className="flex items-center gap-2 normal-case font-medium">
+                  {navPinsCustomized && (
+                    <button
+                      type="button"
+                      onClick={resetNavPins}
+                      className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {l('恢复默认', 'Reset')}
+                    </button>
+                  )}
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => navigateTo(item.route)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
-                      routePath === item.route
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-800'
+                    onClick={() => setNavEditMode((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] cursor-pointer ${
+                      navEditMode
+                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                        : 'border-slate-700 text-slate-300 hover:text-white'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-2.5 min-w-0">
-                      <NavIcon name={item.icon} />
-                      <span className="truncate">{label}</span>
-                    </span>
-                    {item.route === '/im' && imUnreadTotal > 0 && (
-                      <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
-                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
-                      </span>
-                    )}
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>{navEditMode ? l('完成', 'Done') : l('编辑排序', 'Edit')}</span>
                   </button>
-                );
-              })}
+                </div>
+              </div>
+
+              {pinnedNavItems.length === 0 ? (
+                <div className="px-3 py-3 rounded-xl border border-dashed border-slate-800 text-[11px] text-slate-500 text-center">
+                  {l('左侧常用已清空，点下方「+」可添加任意应用', 'No pinned apps. Tap + below to add any app.')}
+                </div>
+              ) : (
+                pinnedNavItems.map((item, idx) => {
+                  const label = displaySidebarLabel(item);
+                  const badge = badgeForNavRoute(item.route);
+                  return (
+                    <div key={item.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!navEditMode) navigateTo(item.route);
+                        }}
+                        className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer ${
+                          routePath === item.route
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          <NavIcon name={item.icon} />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {!navEditMode && badge && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                              badge.tone === 'rose'
+                                ? 'keep-white bg-rose-500 text-white'
+                                : 'bg-amber-500 text-slate-950'
+                            }`}
+                          >
+                            {badge.count > 99 ? '99+' : badge.count}
+                          </span>
+                        )}
+                      </button>
+                      {navEditMode && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveNavPin(item.route, -1)}
+                            title={l('上移', 'Move up')}
+                            className="p-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === pinnedNavItems.length - 1}
+                            onClick={() => moveNavPin(item.route, 1)}
+                            title={l('下移', 'Move down')}
+                            className="p-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => unpinNavRoute(item.route)}
+                            title={l('移出常用导航', 'Remove from pinned')}
+                            className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
 
               {moreWorkspaceItems.length > 0 && (
                 <>
@@ -1461,107 +1658,109 @@ function AuthenticatedWorkspaceApp() {
                     className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
                     <span>
-                      {l(`更多应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
+                      {l(`更多办公应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
                     </span>
-                    {sidebarMoreOpen || isMoreWorkspaceActive ? (
+                    {navEditMode || sidebarMoreOpen || isMoreWorkspaceActive ? (
                       <ChevronDown className="w-3.5 h-3.5" />
                     ) : (
                       <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  {(sidebarMoreOpen || isMoreWorkspaceActive) &&
+                  {(navEditMode || sidebarMoreOpen || isMoreWorkspaceActive) &&
                     moreWorkspaceItems.map((item) => {
                       const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
                       return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => navigateTo(item.route)}
-                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
-                            routePath === item.route
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2.5 min-w-0">
-                            <NavIcon name={item.icon} />
-                            <span className="truncate">{label}</span>
-                          </span>
-                        </button>
+                        <div key={item.id} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => (navEditMode ? toggleNavPin(item.route) : navigateTo(item.route))}
+                            className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                              routePath === item.route
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2.5 min-w-0">
+                              <NavIcon name={item.icon} />
+                              <span className="truncate">{label}</span>
+                            </span>
+                            {!navEditMode && badge && (
+                              <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
+                                {badge.count > 99 ? '99+' : badge.count}
+                              </span>
+                            )}
+                          </button>
+                          {navEditMode && (
+                            <button
+                              type="button"
+                              onClick={() => toggleNavPin(item.route)}
+                              title={l('添加到常用导航', 'Pin to navigation')}
+                              className="p-1.5 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600/30 cursor-pointer shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => setSidebarAdminOpen((v) => !v)}
-                className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
-              >
-                <span>{l('管理与开发者', 'Admin & Dev')}</span>
-                {sidebarAdminOpen || isAdminRouteActive ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-              </button>
-              {(sidebarAdminOpen || isAdminRouteActive) && (
+              {adminPluginItems.length > 0 && (
                 <>
-                  {adminPluginItems.map((item) => {
-                    const label = localizeNavLabel(item.id, item.label);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => navigateTo(item.route)}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
-                          routePath === item.route
-                            ? 'bg-indigo-600 text-white'
-                            : 'text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        <NavIcon name={item.icon} />
-                        <span className="truncate">{label}</span>
-                      </button>
-                    );
-                  })}
                   <button
                     type="button"
-                    onClick={() => navigateTo('/harness')}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
-                      routePath === '/harness' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
+                    onClick={() => setSidebarAdminOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Bot className="w-4 h-4 shrink-0" />
-                      <span>AI Studio</span>
+                    <span>
+                      {l(`管理与开发者 (${adminPluginItems.length})`, `Admin & Dev (${adminPluginItems.length})`)}
                     </span>
-                    {bootstrap.pendingApprovals.length > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
-                        {bootstrap.pendingApprovals.length}
-                      </span>
+                    {navEditMode || sidebarAdminOpen || isAdminRouteActive ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/plugins')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
-                      routePath === '/plugins' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <Shield className="w-4 h-4 shrink-0" />
-                    <span>{l('插件与安全', 'Plugins')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/settings')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
-                      routePath === '/settings' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <Settings className="w-4 h-4 shrink-0" />
-                    <span>{l('外观与设置', 'Settings')}</span>
-                  </button>
+                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive) &&
+                    adminPluginItems.map((item) => {
+                      const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
+                      return (
+                        <div key={item.id} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => (navEditMode ? toggleNavPin(item.route) : navigateTo(item.route))}
+                            className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                              routePath === item.route
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2.5 min-w-0">
+                              <NavIcon name={item.icon} />
+                              <span className="truncate">{label}</span>
+                            </span>
+                            {!navEditMode && badge && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold shrink-0">
+                                {badge.count}
+                              </span>
+                            )}
+                          </button>
+                          {navEditMode && (
+                            <button
+                              type="button"
+                              onClick={() => toggleNavPin(item.route)}
+                              title={l('添加到常用导航', 'Pin to navigation')}
+                              className="p-1.5 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600/30 cursor-pointer shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                 </>
               )}
             </nav>
@@ -1639,91 +1838,173 @@ function AuthenticatedWorkspaceApp() {
           </button>
         </div>
 
-        {/* Navigation Destinations */}
+        {/* Navigation Destinations (Fully Removable, Pinnable & Drag-Sortable) */}
         <nav
           className={`flex-1 py-2.5 overflow-y-auto ${
             sidebarExpanded ? 'px-2.5 space-y-1' : 'px-1.5 space-y-1.5 flex flex-col items-center'
           }`}
         >
-          {/* 1. Workbench Home */}
-          <button
-            type="button"
-            onClick={() => navigateTo('/home')}
-            title={l('工作台首页', 'Workbench Home')}
-            className={
-              sidebarExpanded
-                ? `w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                    routePath === '/home'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-300 hover:bg-slate-800/80'
-                  }`
-                : `relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                    routePath === '/home'
-                      ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
-                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-                  }`
-            }
-          >
-            <Home className={sidebarExpanded ? 'w-4 h-4 shrink-0' : 'w-[18px] h-[18px]'} />
-            <span className={sidebarExpanded ? 'truncate' : 'text-[10px] font-medium leading-none'}>
-              {l('工作台', 'Home')}
-            </span>
-          </button>
-
           {sidebarExpanded ? (
             <>
-              <div className="px-2 pt-3 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                <span>{l('常用工作', 'Essentials')}</span>
-                {navPinsCustomized && (
-                  <button
-                    type="button"
-                    onClick={resetNavPins}
-                    className="text-[10px] font-normal normal-case text-indigo-400 hover:underline cursor-pointer"
-                  >
-                    {l('恢复默认', 'Reset')}
-                  </button>
-                )}
-              </div>
-              {pinnedNavItems.map((item) => {
-                const label = displaySidebarLabel(item);
-                return (
-                  <div key={item.id} className="group relative flex items-center">
+              <div className="px-2 pt-0.5 pb-1 flex items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <span>
+                  {l(`常用导航 (${pinnedNavItems.length})`, `Pinned (${pinnedNavItems.length})`)}
+                </span>
+                <div className="flex items-center gap-1.5 normal-case font-medium">
+                  {navPinsCustomized && (
                     <button
                       type="button"
-                      onClick={() => navigateTo(item.route)}
-                      title={localizeNavLabel(item.id, item.label)}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
-                        routePath === item.route
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-slate-300 hover:bg-slate-800/80'
-                      }`}
+                      onClick={resetNavPins}
+                      title={l('恢复默认菜单顺序', 'Reset default sidebar')}
+                      className="text-[10px] text-slate-400 hover:text-indigo-400 cursor-pointer"
                     >
-                      <span className="inline-flex items-center gap-2.5 min-w-0">
-                        <NavIcon name={item.icon} />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      {item.route === '/im' && imUnreadTotal > 0 && (
-                        <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
-                          {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
-                        </span>
-                      )}
+                      {l('重置', 'Reset')}
                     </button>
-                    {pinnedNavItems.length > 2 && (
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setNavEditMode((v) => !v)}
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] transition cursor-pointer ${
+                      navEditMode
+                        ? 'bg-indigo-600/20 text-indigo-300'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-2.5 h-2.5" />
+                    <span>{navEditMode ? l('完成', 'Done') : l('排序', 'Edit')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {pinnedNavItems.length === 0 ? (
+                <div className="px-2.5 py-3 rounded-xl border border-dashed border-slate-800 text-[11px] text-slate-500 text-center">
+                  {l('已清空，点击下方任意应用固定回来', 'Empty — pin any app below')}
+                </div>
+              ) : (
+                pinnedNavItems.map((item, idx) => {
+                  const label = displaySidebarLabel(item);
+                  const badge = badgeForNavRoute(item.route);
+                  const isDragging = draggingNavRoute === item.route;
+                  const dropBefore =
+                    dragOverNav?.route === item.route && dragOverNav.position === 'before';
+                  const dropAfter =
+                    dragOverNav?.route === item.route && dragOverNav.position === 'after';
+                  return (
+                    <div
+                      key={item.id}
+                      draggable
+                      onDragStart={(e) => handleNavDragStart(e, item.route)}
+                      onDragOver={(e) => handleNavDragOver(e, item.route)}
+                      onDrop={(e) => handleNavDrop(e, item.route)}
+                      onDragEnd={handleNavDragEnd}
+                      onContextMenu={(e) => openNavContextMenu(e, item, true)}
+                      className={`group relative flex items-center ${isDragging ? 'opacity-40' : ''}`}
+                    >
+                      {dropBefore && (
+                        <div className="pointer-events-none absolute -top-0.5 left-2 right-2 h-0.5 rounded-full bg-indigo-500 z-20" />
+                      )}
+                      {dropAfter && (
+                        <div className="pointer-events-none absolute -bottom-0.5 left-2 right-2 h-0.5 rounded-full bg-indigo-500 z-20" />
+                      )}
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleNavPin(item.route);
+                        onClick={() => {
+                          if (!navEditMode) navigateTo(item.route);
                         }}
-                        title={l('从常用区移入「更多应用」', 'Unpin to More Apps')}
-                        className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/80 transition cursor-pointer"
+                        title={
+                          navEditMode
+                            ? l('拖拽可调顺序', 'Drag to reorder')
+                            : `${localizeNavLabel(item.id, item.label)} · ${l('拖拽排序 / 右键更多操作', 'Drag to sort / Right-click')}`
+                        }
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                          routePath === item.route
+                            ? 'bg-indigo-600 text-white shadow-sm'
+                            : 'text-slate-300 hover:bg-slate-800/80'
+                        }`}
                       >
-                        <PinOff className="w-3 h-3" />
+                        <span
+                          className={`inline-flex items-center gap-2 min-w-0 ${
+                            navEditMode ? 'pr-16' : 'pr-5'
+                          }`}
+                        >
+                          <GripVertical
+                            className={`w-3 h-3 shrink-0 cursor-grab transition ${
+                              navEditMode
+                                ? 'text-slate-400'
+                                : 'opacity-0 group-hover:opacity-60 text-slate-400'
+                            }`}
+                          />
+                          <NavIcon name={item.icon} />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {!navEditMode && badge && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 group-hover:opacity-0 transition ${
+                              badge.tone === 'rose'
+                                ? 'keep-white bg-rose-500 text-white'
+                                : 'bg-amber-500 text-slate-950'
+                            }`}
+                          >
+                            {badge.count > 99 ? '99+' : badge.count}
+                          </span>
+                        )}
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+
+                      {navEditMode ? (
+                        <div className="absolute right-1 flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveNavPin(item.route, -1);
+                            }}
+                            title={l('上移', 'Move up')}
+                            className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/80 disabled:opacity-25 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === pinnedNavItems.length - 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveNavPin(item.route, 1);
+                            }}
+                            title={l('下移', 'Move down')}
+                            className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-700/80 disabled:opacity-25 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              unpinNavRoute(item.route);
+                            }}
+                            title={l('移出左侧栏', 'Remove from sidebar')}
+                            className="p-1 rounded-md text-rose-400 hover:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            unpinNavRoute(item.route);
+                          }}
+                          title={l('从左侧栏移出', 'Remove from sidebar')}
+                          className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-700/80 transition cursor-pointer"
+                        >
+                          <PinOff className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
 
               {moreWorkspaceItems.length > 0 && (
                 <>
@@ -1733,22 +2014,29 @@ function AuthenticatedWorkspaceApp() {
                     className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
                     <span>
-                      {l(`更多应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
+                      {l(`更多办公应用 (${moreWorkspaceItems.length})`, `More Apps (${moreWorkspaceItems.length})`)}
                     </span>
-                    {sidebarMoreOpen || isMoreWorkspaceActive ? (
+                    {navEditMode || sidebarMoreOpen || isMoreWorkspaceActive ? (
                       <ChevronDown className="w-3.5 h-3.5" />
                     ) : (
                       <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  {(sidebarMoreOpen || isMoreWorkspaceActive) &&
+                  {(navEditMode || sidebarMoreOpen || isMoreWorkspaceActive) &&
                     moreWorkspaceItems.map((item) => {
                       const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
                       return (
-                        <div key={item.id} className="group relative flex items-center">
+                        <div
+                          key={item.id}
+                          onContextMenu={(e) => openNavContextMenu(e, item, false)}
+                          className="group relative flex items-center"
+                        >
                           <button
                             type="button"
-                            onClick={() => navigateTo(item.route)}
+                            onClick={() =>
+                              navEditMode ? toggleNavPin(item.route) : navigateTo(item.route)
+                            }
                             title={label}
                             className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
                               routePath === item.route
@@ -1760,6 +2048,11 @@ function AuthenticatedWorkspaceApp() {
                               <NavIcon name={item.icon} />
                               <span className="truncate">{label}</span>
                             </span>
+                            {!navEditMode && badge && (
+                              <span className="keep-white px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0 group-hover:opacity-0">
+                                {badge.count > 99 ? '99+' : badge.count}
+                              </span>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -1767,10 +2060,14 @@ function AuthenticatedWorkspaceApp() {
                               e.stopPropagation();
                               toggleNavPin(item.route);
                             }}
-                            title={l('固定到常用工作', 'Pin to Essentials')}
-                            className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80 transition cursor-pointer"
+                            title={l('固定到左侧常用', 'Pin to sidebar')}
+                            className={`${
+                              navEditMode
+                                ? 'opacity-100 text-indigo-400 bg-indigo-500/15'
+                                : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80'
+                            } absolute right-1.5 p-1 rounded-md transition cursor-pointer`}
                           >
-                            <Pin className="w-3 h-3" />
+                            {navEditMode ? <Plus className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
                           </button>
                         </div>
                       );
@@ -1778,147 +2075,200 @@ function AuthenticatedWorkspaceApp() {
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => setSidebarAdminOpen((v) => !v)}
-                className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
-              >
-                <span>{l('管理与开发者', 'Admin & Dev')}</span>
-                {sidebarAdminOpen || isAdminRouteActive ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-              </button>
-              {(sidebarAdminOpen || isAdminRouteActive) && (
+              {adminPluginItems.length > 0 && (
                 <>
-                  {adminPluginItems.map((item) => {
-                    const label = localizeNavLabel(item.id, item.label);
-                    return (
-                      <div key={item.id} className="group relative flex items-center">
-                        <button
-                          type="button"
-                          onClick={() => navigateTo(item.route)}
-                          title={label}
-                          className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-                            routePath === item.route
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
-                          }`}
-                        >
-                          <NavIcon name={item.icon} />
-                          <span className="truncate pr-5">{label}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleNavPin(item.route);
-                          }}
-                          title={l('固定到常用工作', 'Pin to Essentials')}
-                          className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80 transition cursor-pointer"
-                        >
-                          <Pin className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
                   <button
                     type="button"
-                    onClick={() => navigateTo('/harness')}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-                      routePath === '/harness'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
-                    }`}
+                    onClick={() => setSidebarAdminOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Bot className="w-4 h-4 shrink-0" />
-                      <span>AI Studio</span>
+                    <span>
+                      {l(`管理与开发者 (${adminPluginItems.length})`, `Admin & Dev (${adminPluginItems.length})`)}
                     </span>
-                    {bootstrap.pendingApprovals.length > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
-                        {bootstrap.pendingApprovals.length}
-                      </span>
+                    {navEditMode || sidebarAdminOpen || isAdminRouteActive ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/plugins')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-                      routePath === '/plugins'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <Shield className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{l('插件与安全', 'Plugins')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/settings')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-                      routePath === '/settings'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <Settings className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{l('外观与设置', 'Settings')}</span>
-                  </button>
+                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive) &&
+                    adminPluginItems.map((item) => {
+                      const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
+                      return (
+                        <div
+                          key={item.id}
+                          onContextMenu={(e) => openNavContextMenu(e, item, false)}
+                          className="group relative flex items-center"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navEditMode ? toggleNavPin(item.route) : navigateTo(item.route)
+                            }
+                            title={label}
+                            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                              routePath === item.route
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2.5 min-w-0 pr-5">
+                              <NavIcon name={item.icon} />
+                              <span className="truncate">{label}</span>
+                            </span>
+                            {!navEditMode && badge && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold shrink-0 group-hover:opacity-0">
+                                {badge.count}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleNavPin(item.route);
+                            }}
+                            title={l('固定到左侧常用', 'Pin to sidebar')}
+                            className={`${
+                              navEditMode
+                                ? 'opacity-100 text-indigo-400 bg-indigo-500/15'
+                                : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-indigo-400 hover:bg-slate-700/80'
+                            } absolute right-1.5 p-1 rounded-md transition cursor-pointer`}
+                          >
+                            {navEditMode ? <Plus className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      );
+                    })}
                 </>
               )}
             </>
           ) : (
             <>
-              {/* Calm Slim Rail: Only Pinned Essentials (default 5: Chat, Docs, Tasks, Calendar, Meet) */}
+              {/* Calm Slim Rail: All Pinned Items (default 6 including Workbench; every item drag-sortable & removable!) */}
               {pinnedNavItems.map((item) => {
                 const active = routePath === item.route;
                 const fullLabel = displaySidebarLabel(item);
+                const badge = badgeForNavRoute(item.route);
+                const isDragging = draggingNavRoute === item.route;
+                const dropBefore =
+                  dragOverNav?.route === item.route && dragOverNav.position === 'before';
+                const dropAfter =
+                  dragOverNav?.route === item.route && dragOverNav.position === 'after';
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => navigateTo(item.route)}
-                    title={fullLabel}
-                    className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                      active
-                        ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
-                        : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-                    }`}
+                    draggable
+                    onDragStart={(e) => handleNavDragStart(e, item.route)}
+                    onDragOver={(e) => handleNavDragOver(e, item.route)}
+                    onDrop={(e) => handleNavDrop(e, item.route)}
+                    onDragEnd={handleNavDragEnd}
+                    onContextMenu={(e) => openNavContextMenu(e, item, true)}
+                    className={`relative ${isDragging ? 'opacity-35 scale-95' : ''} transition-transform`}
                   >
-                    <NavIcon name={item.icon} className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] font-medium leading-none truncate max-w-[52px]">
-                      {shortRailLabel(item.id, item.route, item.label)}
-                    </span>
-                    {item.route === '/im' && imUnreadTotal > 0 && (
-                      <span className="keep-white absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center shadow">
-                        {imUnreadTotal > 99 ? '99+' : imUnreadTotal}
-                      </span>
+                    {dropBefore && (
+                      <div className="pointer-events-none absolute -top-1 left-1 right-1 h-0.5 rounded-full bg-indigo-500 shadow-[0_0_6px_rgba(99,102,241,0.8)] z-20" />
                     )}
-                  </button>
+                    {dropAfter && (
+                      <div className="pointer-events-none absolute -bottom-1 left-1 right-1 h-0.5 rounded-full bg-indigo-500 shadow-[0_0_6px_rgba(99,102,241,0.8)] z-20" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigateTo(item.route)}
+                      title={`${fullLabel} · ${l('拖拽排序 / 右键移出', 'Drag to sort / Right-click')}`}
+                      className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                          : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                      }`}
+                    >
+                      <NavIcon name={item.icon} className="w-[18px] h-[18px]" />
+                      <span className="text-[10px] font-medium leading-none truncate max-w-[52px]">
+                        {shortRailLabel(item.id, item.route, item.label)}
+                      </span>
+                      {badge && (
+                        <span
+                          className={`absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center shadow ${
+                            badge.tone === 'rose'
+                              ? 'keep-white bg-rose-500 text-white'
+                              : 'bg-amber-500 text-slate-950'
+                          }`}
+                        >
+                          {badge.count > 99 ? '99+' : badge.count}
+                        </span>
+                      )}
+                    </button>
+                  </div>
                 );
               })}
 
-              {/* Single Grouped "More" Popover (Secondary Workspace Apps + Admin & Dev tools) */}
+              {/* Permanent "More" Trigger + Drop-to-Remove Target */}
               <button
                 type="button"
                 onClick={() => {
-                  setAppsLauncherOpen((v) => !v);
+                  setAppsLauncherOpen((v) => {
+                    const next = !v;
+                    if (!next) setNavEditMode(false);
+                    return next;
+                  });
                   setProfileMenuOpen(false);
                 }}
-                title={l('更多应用与管理', 'More Apps & Admin')}
+                onDragOver={(e) => {
+                  if (!draggingNavRoute) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOverNav(null);
+                  if (!dragOverMoreZone) setDragOverMoreZone(true);
+                }}
+                onDragLeave={() => setDragOverMoreZone(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const fromRoute = draggingNavRoute || e.dataTransfer.getData('text/plain');
+                  if (fromRoute) {
+                    const removed = pinnedNavItems.find((i) => i.route === fromRoute);
+                    unpinNavRoute(fromRoute);
+                    if (removed) {
+                      showToast(
+                        l(
+                          `已将「${displaySidebarLabel(removed)}」移入「更多」`,
+                          `Moved "${displaySidebarLabel(removed)}" to More`
+                        )
+                      );
+                    }
+                  }
+                  handleNavDragEnd();
+                }}
+                title={
+                  dragOverMoreZone
+                    ? l('松开以移出左侧栏', 'Drop to remove from sidebar')
+                    : l('更多应用与导航排序', 'More Apps & Customize Sidebar')
+                }
                 className={`relative w-14 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                  appsLauncherOpen || isOverflowRouteActive
-                    ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
-                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                  dragOverMoreZone
+                    ? 'bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/60 scale-105'
+                    : appsLauncherOpen || isOverflowRouteActive
+                      ? 'bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/40'
+                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
                 }`}
               >
-                <LayoutGrid className="w-[18px] h-[18px]" />
-                <span className="text-[10px] font-medium leading-none">{l('更多', 'More')}</span>
-                {bootstrap.pendingApprovals.length > 0 && (
-                  <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold text-slate-950 flex items-center justify-center">
-                    {bootstrap.pendingApprovals.length}
+                {dragOverMoreZone ? (
+                  <PinOff className="w-[18px] h-[18px]" />
+                ) : (
+                  <LayoutGrid className="w-[18px] h-[18px]" />
+                )}
+                <span className="text-[10px] font-medium leading-none">
+                  {dragOverMoreZone ? l('移出', 'Remove') : l('更多', 'More')}
+                </span>
+                {!dragOverMoreZone && overflowBadge && (
+                  <span
+                    className={`absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center shadow ${
+                      overflowBadge.tone === 'rose'
+                        ? 'keep-white bg-rose-500 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    {overflowBadge.count > 99 ? '99+' : overflowBadge.count}
                   </span>
                 )}
               </button>
@@ -1967,47 +2317,182 @@ function AuthenticatedWorkspaceApp() {
           </button>
         </div>
 
-        {/* Floating Grouped More Apps & Admin Popover (when in Slim Rail mode) */}
+        {/* Floating Grouped More Apps & Navigation Organizer Popover (when in Slim Rail mode) */}
         {appsLauncherOpen && !sidebarExpanded && (
           <>
             <div
               className="fixed inset-0 z-30"
-              onClick={() => setAppsLauncherOpen(false)}
+              onClick={() => {
+                setAppsLauncherOpen(false);
+                setNavEditMode(false);
+              }}
             />
-            <div className="absolute left-[76px] top-16 z-40 w-80 max-h-[calc(100vh-6rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-4 space-y-4">
-              {moreWorkspaceItems.length > 0 && (
+            <div className="absolute left-[76px] top-14 z-40 w-[348px] max-w-[calc(100vw-92px)] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-4 space-y-3.5">
+              {/* Popover Header: Title + Edit/Sort Toggle + Reset */}
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">
+                    {navEditMode
+                      ? l('自定义左侧导航', 'Customize Sidebar')
+                      : l('更多应用与导航', 'Apps & Navigation')}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {navEditMode
+                      ? l('拖拽或点箭头排序，点 × 可移出任意项', 'Drag or use arrows to sort, × removes any item')
+                      : l('点任意应用直达，或编辑左侧固定菜单', 'Click to open, or customize sidebar order')}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {navPinsCustomized && (
+                    <button
+                      type="button"
+                      onClick={resetNavPins}
+                      title={l('恢复默认左侧菜单', 'Reset default sidebar')}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700/80 text-[11px] text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{l('重置', 'Reset')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setNavEditMode((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                      navEditMode
+                        ? 'keep-white bg-indigo-600 text-white hover:bg-indigo-500'
+                        : 'bg-indigo-600/15 border border-indigo-500/35 text-indigo-300 hover:bg-indigo-600/25'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>{navEditMode ? l('完成', 'Done') : l('编辑排序', 'Edit')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Edit Mode: Explicit Ordered Pinned List (Drag, Up/Down, Remove ANY item) */}
+              {navEditMode && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-slate-400">
-                      {l('更多办公应用（悬停可固定到左侧）', 'More Apps (hover to pin)')}
+                      {l(`已固定在左侧 (${pinnedNavItems.length})`, `Pinned to Sidebar (${pinnedNavItems.length})`)}
                     </span>
-                    {navPinsCustomized && (
-                      <button
-                        type="button"
-                        onClick={resetNavPins}
-                        className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
-                      >
-                        {l('恢复默认', 'Reset')}
-                      </button>
-                    )}
+                  </div>
+                  {pinnedNavItems.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-700/80 bg-slate-950/40 px-3 py-4 text-center text-[11px] text-slate-400">
+                      {l(
+                        '左侧导航栏已清空，点击下方任意应用的「+」即可添加回去',
+                        'Sidebar is empty. Click + on any app below to pin it back.'
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {pinnedNavItems.map((item, idx) => {
+                        const label = displaySidebarLabel(item);
+                        const isDragging = draggingNavRoute === item.route;
+                        const dropBefore =
+                          dragOverNav?.route === item.route && dragOverNav.position === 'before';
+                        const dropAfter =
+                          dragOverNav?.route === item.route && dragOverNav.position === 'after';
+                        return (
+                          <div
+                            key={item.id}
+                            draggable
+                            onDragStart={(e) => handleNavDragStart(e, item.route)}
+                            onDragOver={(e) => handleNavDragOver(e, item.route)}
+                            onDrop={(e) => handleNavDrop(e, item.route)}
+                            onDragEnd={handleNavDragEnd}
+                            className={`relative flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-slate-800 bg-slate-950/65 text-xs transition ${
+                              isDragging ? 'opacity-40' : 'hover:border-slate-700'
+                            }`}
+                          >
+                            {dropBefore && (
+                              <div className="pointer-events-none absolute -top-0.5 left-2 right-2 h-0.5 rounded-full bg-indigo-500 z-20" />
+                            )}
+                            {dropAfter && (
+                              <div className="pointer-events-none absolute -bottom-0.5 left-2 right-2 h-0.5 rounded-full bg-indigo-500 z-20" />
+                            )}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0 cursor-grab" />
+                              <NavIcon name={item.icon} className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                              <span className="truncate font-medium text-slate-200">{label}</span>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveNavPin(item.route, -1)}
+                                title={l('上移一位', 'Move up')}
+                                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-25 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === pinnedNavItems.length - 1}
+                                onClick={() => moveNavPin(item.route, 1)}
+                                title={l('下移一位', 'Move down')}
+                                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-25 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => unpinNavRoute(item.route)}
+                                title={l('从左侧移出', 'Remove from sidebar')}
+                                className="p-1 rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Unpinned Workspace Apps */}
+              {moreWorkspaceItems.length > 0 && (
+                <div className={`space-y-2 ${navEditMode ? 'pt-2 border-t border-slate-800/80' : ''}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      {navEditMode
+                        ? l('可添加的办公应用（点击固定到左侧）', 'Workspace Apps (click to pin)')
+                        : l('更多办公应用', 'More Workspace Apps')}
+                    </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {moreWorkspaceItems.map((item) => {
                       const active = routePath === item.route;
                       const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
                       return (
-                        <div key={item.id} className="group relative flex items-center">
+                        <div
+                          key={item.id}
+                          onContextMenu={(e) => openNavContextMenu(e, item, false)}
+                          className="group relative flex items-center"
+                        >
                           <button
                             type="button"
-                            onClick={() => navigateTo(item.route)}
+                            onClick={() =>
+                              navEditMode ? toggleNavPin(item.route) : navigateTo(item.route)
+                            }
                             className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                              active
-                                ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200'
+                              navEditMode
+                                ? 'bg-slate-950/60 border-slate-800 hover:border-indigo-500/50 hover:bg-indigo-500/10 text-slate-200'
+                                : active
+                                  ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                                  : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200'
                             }`}
                           >
                             <NavIcon name={item.icon} className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
-                            <span className="truncate pr-4">{label}</span>
+                            <span className="truncate pr-5">{label}</span>
+                            {!navEditMode && badge && (
+                              <span className="keep-white ml-auto px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold shrink-0 group-hover:opacity-0">
+                                {badge.count > 99 ? '99+' : badge.count}
+                              </span>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -2016,9 +2501,13 @@ function AuthenticatedWorkspaceApp() {
                               toggleNavPin(item.route);
                             }}
                             title={l('固定到左侧导航', 'Pin to sidebar')}
-                            className="opacity-0 group-hover:opacity-100 absolute right-1.5 p-1 rounded-md text-slate-400 hover:text-indigo-400 hover:bg-slate-800 transition cursor-pointer"
+                            className={`${
+                              navEditMode
+                                ? 'opacity-100 text-indigo-400 bg-indigo-500/15'
+                                : 'opacity-35 group-hover:opacity-100 text-slate-400 hover:text-indigo-400 hover:bg-slate-800'
+                            } absolute right-1.5 p-1 rounded-md transition cursor-pointer`}
                           >
-                            <Pin className="w-3 h-3" />
+                            {navEditMode ? <Plus className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
                           </button>
                         </div>
                       );
@@ -2027,70 +2516,86 @@ function AuthenticatedWorkspaceApp() {
                 </div>
               )}
 
-              <div className="pt-2 border-t border-slate-800/90 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-slate-400">
-                    {l('管理与开发者', 'Admin & Developer')}
-                  </span>
+              {/* Unpinned Admin & Developer Tools (All Pinnable Too!) */}
+              {adminPluginItems.length > 0 && (
+                <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      {navEditMode
+                        ? l('管理与开发者（同样可固定到左侧）', 'Admin & Dev (also pinnable)')
+                        : l('管理与开发者', 'Admin & Developer')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {adminPluginItems.map((item) => {
+                      const active = routePath === item.route;
+                      const label = localizeNavLabel(item.id, item.label);
+                      const badge = badgeForNavRoute(item.route);
+                      return (
+                        <div
+                          key={item.id}
+                          onContextMenu={(e) => openNavContextMenu(e, item, false)}
+                          className="group relative flex items-center"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navEditMode ? toggleNavPin(item.route) : navigateTo(item.route)
+                            }
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
+                              navEditMode
+                                ? 'bg-slate-950/50 border-slate-800/80 hover:border-indigo-500/50 hover:bg-indigo-500/10 text-slate-200'
+                                : active
+                                  ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                                  : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            <NavIcon
+                              name={item.icon}
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                item.route === '/harness' ? 'text-violet-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="truncate pr-5">{label}</span>
+                            {!navEditMode && badge && (
+                              <span className="ml-auto px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold shrink-0 group-hover:opacity-0">
+                                {badge.count}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleNavPin(item.route);
+                            }}
+                            title={l('固定到左侧导航', 'Pin to sidebar')}
+                            className={`${
+                              navEditMode
+                                ? 'opacity-100 text-indigo-400 bg-indigo-500/15'
+                                : 'opacity-35 group-hover:opacity-100 text-slate-400 hover:text-indigo-400 hover:bg-slate-800'
+                            } absolute right-1.5 p-1 rounded-md transition cursor-pointer`}
+                          >
+                            {navEditMode ? <Plus className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {adminPluginItems.map((item) => {
-                    const active = routePath === item.route;
-                    const label = localizeNavLabel(item.id, item.label);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => navigateTo(item.route)}
-                        className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                          active
-                            ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                            : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        <NavIcon name={item.icon} className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                        <span className="truncate">{label}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/harness')}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                      routePath === '/harness'
-                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    <Bot className="w-3.5 h-3.5 shrink-0 text-violet-400" />
-                    <span className="truncate">AI Studio</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/plugins')}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                      routePath === '/plugins'
-                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    <Shield className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                    <span className="truncate">{l('插件与安全', 'Plugins')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/settings')}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-medium transition cursor-pointer ${
-                      routePath === '/settings'
-                        ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
-                        : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    <Settings className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                    <span className="truncate">{l('外观与设置', 'Settings')}</span>
-                  </button>
+              )}
+
+              {moreWorkspaceItems.length === 0 && adminPluginItems.length === 0 && (
+                <div className="py-3 text-center text-[11px] text-slate-400">
+                  {l('全部应用均已固定在左侧导航栏', 'All apps are currently pinned to the sidebar')}
                 </div>
-              </div>
+              )}
+
+              {!navEditMode && (
+                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                  <span>{l('左侧图标支持直接拖拽排序、右键移出', 'Drag rail icons to sort · Right-click to remove')}</span>
+                </div>
+              )}
             </div>
           </>
         )}
@@ -2918,6 +3423,134 @@ function AuthenticatedWorkspaceApp() {
         onClose={() => setConnDiagOpen(false)}
       />
 
+      {/* ==================== Desktop Sidebar Right-Click Context Menu ==================== */}
+      {navContextMenu && (
+        <div
+          className="fixed inset-0 z-[75]"
+          onClick={() => setNavContextMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setNavContextMenu(null);
+          }}
+        >
+          <div
+            style={{ left: navContextMenu.x, top: navContextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed w-52 rounded-xl border border-slate-700/90 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-1.5 text-xs text-slate-200 space-y-0.5"
+          >
+            <div className="px-2.5 py-1 text-[10px] font-semibold text-slate-400 truncate border-b border-slate-800/80 mb-1">
+              {navContextMenu.label}
+            </div>
+            {navContextMenu.pinned ? (
+              (() => {
+                const idx = pinnedNavItems.findIndex((i) => i.route === navContextMenu.route);
+                return (
+                  <>
+                    <button
+                      type="button"
+                      disabled={idx <= 0}
+                      onClick={() => {
+                        moveNavPinToTop(navContextMenu.route);
+                        setNavContextMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 disabled:opacity-35 text-left cursor-pointer"
+                    >
+                      <ArrowUpToLine className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{l('移到最前', 'Move to Top')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx <= 0}
+                      onClick={() => {
+                        moveNavPin(navContextMenu.route, -1);
+                        setNavContextMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 disabled:opacity-35 text-left cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{l('上移一位', 'Move Up')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === -1 || idx >= pinnedNavItems.length - 1}
+                      onClick={() => {
+                        moveNavPin(navContextMenu.route, 1);
+                        setNavContextMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 disabled:opacity-35 text-left cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{l('下移一位', 'Move Down')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        unpinNavRoute(navContextMenu.route);
+                        showToast(
+                          l(
+                            `已将「${navContextMenu.label}」移入「更多」`,
+                            `Moved "${navContextMenu.label}" to More`
+                          )
+                        );
+                        setNavContextMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-400 text-left cursor-pointer"
+                    >
+                      <PinOff className="w-3.5 h-3.5" />
+                      <span>{l('从左侧栏移出', 'Remove from Sidebar')}</span>
+                    </button>
+                  </>
+                );
+              })()
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  toggleNavPin(navContextMenu.route);
+                  showToast(
+                    l(
+                      `已将「${navContextMenu.label}」固定到左侧栏`,
+                      `Pinned "${navContextMenu.label}" to sidebar`
+                    )
+                  );
+                  setNavContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-indigo-500/15 text-indigo-300 text-left cursor-pointer"
+              >
+                <Pin className="w-3.5 h-3.5" />
+                <span>{l('固定到左侧导航', 'Pin to Sidebar')}</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-slate-800/80" />
+            <button
+              type="button"
+              onClick={() => {
+                setNavContextMenu(null);
+                setNavEditMode(true);
+                if (!sidebarExpanded) setAppsLauncherOpen(true);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-left cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{l('自定义左侧导航...', 'Customize Navigation...')}</span>
+            </button>
+            {navPinsCustomized && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetNavPins();
+                  setNavContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white text-left cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{l('恢复默认菜单', 'Reset to Default')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ==================== Mobile Bottom Navigation Bar (< 768px) ==================== */}
       <nav className="md:hidden safe-pb shrink-0 border-t border-slate-800 bg-slate-900/95">
         <div
@@ -2925,8 +3558,7 @@ function AuthenticatedWorkspaceApp() {
           style={{ gridTemplateColumns: `repeat(${mobileQuickTabs.length}, minmax(0, 1fr))` }}
         >
           {mobileQuickTabs.map((tab) => {
-            const active =
-              tab.route === '__more__' ? mobileDrawerOpen || isOverflowRouteActive : routePath === tab.route;
+            const active = tab.route === '__more__' ? isMobileMoreActive : routePath === tab.route;
             return (
               <button
                 key={tab.route}
@@ -2940,13 +3572,19 @@ function AuthenticatedWorkspaceApp() {
                 }`}
               >
                 <span className="relative">
-                  {tab.icon === 'home' && <Home className="w-4 h-4" />}
-                  {tab.icon === 'im' && <MessageSquare className="w-4 h-4" />}
-                  {tab.icon === 'docs' && <BookOpen className="w-4 h-4" />}
-                  {tab.icon === 'tasks' && <CheckSquare className="w-4 h-4" />}
-                  {tab.icon === 'more' && <LayoutGrid className="w-4 h-4" />}
+                  {tab.icon === '__more__' ? (
+                    <LayoutGrid className="w-4 h-4" />
+                  ) : (
+                    <NavIcon name={tab.icon} className="w-4 h-4" />
+                  )}
                   {tab.badge && tab.badge > 0 ? (
-                    <span className="keep-white absolute -top-1.5 -right-2.5 min-w-[14px] h-3.5 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center">
+                    <span
+                      className={`absolute -top-1.5 -right-2.5 min-w-[14px] h-3.5 px-1 rounded-full text-[9px] font-bold flex items-center justify-center ${
+                        tab.badgeTone === 'amber'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'keep-white bg-rose-500 text-white'
+                      }`}
+                    >
                       {tab.badge > 99 ? '99+' : tab.badge}
                     </span>
                   ) : null}

@@ -4,10 +4,49 @@ import { usePreferredRtcPlugin } from './rtc-preference';
 
 export type NavTier = 'core' | 'workspace' | 'admin';
 
-const PINNED_STORAGE_KEY = 'nebulaloom_pinned_nav_routes_v2';
+const PINNED_STORAGE_KEY_V3 = 'nebulaloom_pinned_nav_routes_v3';
+const LEGACY_PINNED_STORAGE_KEY_V2 = 'nebulaloom_pinned_nav_routes_v2';
 const CHANGE_EVENT = 'nebulaloom:nav-pins-changed';
 
-/** Routes considered technical/admin tools — tucked cleanly into Admin & Developer by default. */
+/** Built-in Workbench Home destination — now fully pinnable, reorderable & removable like every other item. */
+export const CORE_HOME_NAV_ITEM: NavItem = {
+  id: 'core-home',
+  pluginId: 'core',
+  label: '工作台',
+  route: '/home',
+  icon: 'home',
+  order: -100,
+};
+
+/** Built-in platform/admin destinations — also fully pinnable & reorderable. */
+export const BUILTIN_ADMIN_NAV_ITEMS: NavItem[] = [
+  {
+    id: 'core-harness',
+    pluginId: 'core',
+    label: 'AI Studio',
+    route: '/harness',
+    icon: 'bot',
+    order: 900,
+  },
+  {
+    id: 'core-plugins',
+    pluginId: 'core',
+    label: '插件与安全',
+    route: '/plugins',
+    icon: 'shield',
+    order: 910,
+  },
+  {
+    id: 'core-settings',
+    pluginId: 'core',
+    label: '外观与设置',
+    route: '/settings',
+    icon: 'settings',
+    order: 920,
+  },
+];
+
+/** Routes considered technical/admin tools — grouped under Admin & Developer when unpinned. */
 export const ADMIN_DEV_ROUTES = new Set<string>([
   '/org',
   '/openclaw',
@@ -17,14 +56,15 @@ export const ADMIN_DEV_ROUTES = new Set<string>([
   '/settings',
 ]);
 
-/** Default calm daily-driver routes (kept to 5 focused essentials + Home = 6 total). */
+/** Default calm daily-driver routes (6 balanced essentials; EVERY item including /home can be moved or removed). */
 export function getDefaultPinnedRoutes(activeRtcRoute: '/rtc-p2p' | '/tytalk'): string[] {
-  return ['/im', '/docs', '/tasks', '/calendar', activeRtcRoute];
+  return ['/home', '/im', '/docs', '/tasks', '/calendar', activeRtcRoute];
 }
 
 export function classifyNavTier(route: string): NavTier {
   if (ADMIN_DEV_ROUTES.has(route)) return 'admin';
   if (
+    route === '/home' ||
     route === '/im' ||
     route === '/docs' ||
     route === '/tasks' ||
@@ -37,13 +77,141 @@ export function classifyNavTier(route: string): NavTier {
   return 'workspace';
 }
 
-export function readCustomPinnedRoutes(): string[] | null {
+/** Merge plugin navItems with built-in core destinations (deduplicated by route). */
+export function buildUnifiedNavCatalog(pluginNavItems: NavItem[]): NavItem[] {
+  const seen = new Set<string>();
+  const catalog: NavItem[] = [];
+
+  const push = (item: NavItem) => {
+    if (!item?.route || seen.has(item.route)) return;
+    seen.add(item.route);
+    catalog.push(item);
+  };
+
+  push(CORE_HOME_NAV_ITEM);
+  for (const item of pluginNavItems) {
+    push(item);
+  }
+  for (const item of BUILTIN_ADMIN_NAV_ITEMS) {
+    push(item);
+  }
+  return catalog;
+}
+
+/** Pure helper: toggle pin state with NO forced minimum (allows removing every item including /home). */
+export function computeNextPinnedToggle(current: string[], route: string): string[] {
+  const unique = Array.from(new Set(current));
+  if (unique.includes(route)) {
+    return unique.filter((r) => r !== route);
+  }
+  return [...unique, route];
+}
+
+/** Pure helper: reorder a pinned route before/after another pinned route. */
+export function computeReorderedRoutes(
+  current: string[],
+  fromRoute: string,
+  toRoute: string,
+  position: 'before' | 'after' = 'before'
+): string[] {
+  if (!fromRoute || !toRoute || fromRoute === toRoute) return Array.from(new Set(current));
+  const list = Array.from(new Set(current));
+  const fromIdx = list.indexOf(fromRoute);
+  const targetIdx = list.indexOf(toRoute);
+  if (fromIdx === -1 || targetIdx === -1) return list;
+
+  const without = list.filter((r) => r !== fromRoute);
+  const nextTargetIdx = without.indexOf(toRoute);
+  const insertIdx = position === 'after' ? nextTargetIdx + 1 : nextTargetIdx;
+  without.splice(insertIdx, 0, fromRoute);
+  return without;
+}
+
+/** Pure helper: move a pinned route by relative delta (-1 up, +1 down, -Infinity top). */
+export function computeMovedRoute(current: string[], route: string, delta: number): string[] {
+  const list = Array.from(new Set(current));
+  const idx = list.indexOf(route);
+  if (idx === -1) return list;
+  const target =
+    delta === -Infinity
+      ? 0
+      : delta === Infinity
+        ? list.length - 1
+        : Math.max(0, Math.min(list.length - 1, idx + delta));
+  if (target === idx) return list;
+  const next = list.slice();
+  const [item] = next.splice(idx, 1);
+  next.splice(target, 0, item);
+  return next;
+}
+
+/** Pure helper: partition unified catalog into ordered pinned items, unpinned workspace items & unpinned admin items. */
+export function partitionNavItems(
+  pluginNavItems: NavItem[],
+  effectivePinnedRoutes: string[]
+): {
+  allNavItems: NavItem[];
+  pinnedItems: NavItem[];
+  moreWorkspaceItems: NavItem[];
+  adminPluginItems: NavItem[];
+} {
+  const allNavItems = buildUnifiedNavCatalog(pluginNavItems);
+  const byRoute = new Map(allNavItems.map((n) => [n.route, n]));
+
+  const pinned: NavItem[] = [];
+  const seenPinned = new Set<string>();
+  for (const r of effectivePinnedRoutes) {
+    const item = byRoute.get(r);
+    if (item && !seenPinned.has(item.route)) {
+      pinned.push(item);
+      seenPinned.add(item.route);
+    }
+  }
+
+  const moreWorkspace: NavItem[] = [];
+  const adminPlugins: NavItem[] = [];
+  for (const item of allNavItems) {
+    if (seenPinned.has(item.route)) continue;
+    if (ADMIN_DEV_ROUTES.has(item.route)) {
+      adminPlugins.push(item);
+    } else {
+      moreWorkspace.push(item);
+    }
+  }
+
+  return {
+    allNavItems,
+    pinnedItems: pinned,
+    moreWorkspaceItems: moreWorkspace,
+    adminPluginItems: adminPlugins,
+  };
+}
+
+export function readCustomPinnedRoutes(storage?: Pick<Storage, 'getItem'>): string[] | null {
   try {
-    const raw = window.localStorage.getItem(PINNED_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed.filter((x): x is string => typeof x === 'string' && x.startsWith('/'));
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return null;
+
+    const rawV3 = store.getItem(PINNED_STORAGE_KEY_V3);
+    if (rawV3 !== null) {
+      const parsed = JSON.parse(rawV3);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(parsed.filter((x): x is string => typeof x === 'string' && x.startsWith('/')))
+        );
+      }
+    }
+
+    // Transparent upgrade from v2 (where /home was implicitly fixed above custom pins)
+    const rawV2 = store.getItem(LEGACY_PINNED_STORAGE_KEY_V2);
+    if (rawV2 !== null) {
+      const parsed = JSON.parse(rawV2);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.filter(
+          (x): x is string => typeof x === 'string' && x.startsWith('/')
+        );
+        return Array.from(new Set(cleaned.includes('/home') ? cleaned : ['/home', ...cleaned]));
+      }
     }
   } catch {
     // ignore storage errors
@@ -54,9 +222,13 @@ export function readCustomPinnedRoutes(): string[] | null {
 export function writeCustomPinnedRoutes(routes: string[] | null): void {
   try {
     if (routes === null) {
-      window.localStorage.removeItem(PINNED_STORAGE_KEY);
+      window.localStorage.removeItem(PINNED_STORAGE_KEY_V3);
+      window.localStorage.removeItem(LEGACY_PINNED_STORAGE_KEY_V2);
     } else {
-      window.localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(Array.from(new Set(routes))));
+      window.localStorage.setItem(
+        PINNED_STORAGE_KEY_V3,
+        JSON.stringify(Array.from(new Set(routes)))
+      );
     }
   } catch {
     // ignore storage errors
@@ -71,16 +243,24 @@ export function writeCustomPinnedRoutes(routes: string[] | null): void {
 export interface CategorizedNavigation {
   /** Active meeting route based on user's chosen RTC engine preference */
   activeRtcRoute: '/rtc-p2p' | '/tytalk';
-  /** Pinned primary items shown directly in the slim rail, expanded sidebar top, and Workbench quick bar */
+  /** Complete unified navigation catalog (Home + enabled plugins + AI Studio/Plugins/Settings) */
+  allNavItems: NavItem[];
+  /** Pinned primary items shown directly in the slim rail, expanded sidebar, mobile quick tabs & Workbench */
   pinnedItems: NavItem[];
-  /** Secondary workspace apps (Base, Minutes, Approvals, Mail, Automation, alternate RTC, custom plugins) */
+  /** Unpinned workspace apps (includes Home if unpinned, plus Base, Minutes, Approvals, Mail, Automation, custom plugins) */
   moreWorkspaceItems: NavItem[];
-  /** Admin & developer plugins (Org & RBAC, OpenClaw, Bots & Webhooks) — paired with AI Studio, Plugins, Settings */
+  /** Unpinned Admin & Developer destinations (Org, OpenClaw, Bots, AI Studio, Plugins, Settings) */
   adminPluginItems: NavItem[];
-  /** Whether the user has customized their pinned set */
+  /** Whether the user has customized their pinned list or order */
   isCustomized: boolean;
   isPinned: (route: string) => boolean;
   togglePin: (route: string) => void;
+  pinRoute: (route: string) => void;
+  unpinRoute: (route: string) => void;
+  reorderPinned: (fromRoute: string, toRoute: string, position?: 'before' | 'after') => void;
+  movePin: (route: string, delta: number) => void;
+  movePinToTop: (route: string) => void;
+  setPinnedRoutes: (routes: string[]) => void;
   resetPins: () => void;
 }
 
@@ -91,7 +271,7 @@ export function useCategorizedNavigation(bootstrap: BootstrapData | null): Categ
   const activeRtcRoute: '/rtc-p2p' | '/tytalk' =
     activeRtcPlugin === 'official.rtc-p2p' ? '/rtc-p2p' : '/tytalk';
 
-  const [customPins, setCustomPins] = useState<string[] | null>(readCustomPinnedRoutes);
+  const [customPins, setCustomPins] = useState<string[] | null>(() => readCustomPinnedRoutes());
 
   useEffect(() => {
     const sync = () => setCustomPins(readCustomPinnedRoutes());
@@ -108,53 +288,83 @@ export function useCategorizedNavigation(bootstrap: BootstrapData | null): Categ
     [customPins, activeRtcRoute]
   );
 
-  const pinnedSet = useMemo(() => new Set(effectivePinnedRoutes), [effectivePinnedRoutes]);
+  const { allNavItems, pinnedItems, moreWorkspaceItems, adminPluginItems } = useMemo(
+    () => partitionNavItems(bootstrap?.navItems ?? [], effectivePinnedRoutes),
+    [bootstrap?.navItems, effectivePinnedRoutes]
+  );
 
-  const { pinnedItems, moreWorkspaceItems, adminPluginItems } = useMemo(() => {
-    const navItems = bootstrap?.navItems ?? [];
-    const byRoute = new Map(navItems.map((n) => [n.route, n]));
+  const pinnedSet = useMemo(
+    () => new Set(pinnedItems.map((i) => i.route)),
+    [pinnedItems]
+  );
 
-    // Preserve logical order of pinned routes first, then any extra pinned items
-    const pinned: NavItem[] = [];
-    const seenPinned = new Set<string>();
-    for (const r of effectivePinnedRoutes) {
-      const item = byRoute.get(r);
-      if (item && !seenPinned.has(item.route)) {
-        pinned.push(item);
-        seenPinned.add(item.route);
-      }
-    }
+  // Use the currently rendered visible pinned order as the mutation baseline
+  // so up/down and drag-drop indexes always match what the user sees on screen.
+  const visiblePinnedRoutes = useMemo(
+    () => pinnedItems.map((i) => i.route),
+    [pinnedItems]
+  );
 
-    const moreWorkspace: NavItem[] = [];
-    const adminPlugins: NavItem[] = [];
-    for (const item of navItems) {
-      if (seenPinned.has(item.route)) continue;
-      if (ADMIN_DEV_ROUTES.has(item.route)) {
-        adminPlugins.push(item);
-      } else {
-        moreWorkspace.push(item);
-      }
-    }
-
-    return {
-      pinnedItems: pinned,
-      moreWorkspaceItems: moreWorkspace,
-      adminPluginItems: adminPlugins,
-    };
-  }, [bootstrap?.navItems, effectivePinnedRoutes]);
+  const commitPins = useCallback((next: string[]) => {
+    const unique = Array.from(new Set(next));
+    setCustomPins(unique);
+    writeCustomPinnedRoutes(unique);
+  }, []);
 
   const isPinned = useCallback((route: string) => pinnedSet.has(route), [pinnedSet]);
 
   const togglePin = useCallback(
     (route: string) => {
-      const base = customPins ?? getDefaultPinnedRoutes(activeRtcRoute);
-      const next = base.includes(route)
-        ? base.filter((r) => r !== route)
-        : [...base, route];
-      setCustomPins(next);
-      writeCustomPinnedRoutes(next);
+      commitPins(computeNextPinnedToggle(visiblePinnedRoutes, route));
     },
-    [customPins, activeRtcRoute]
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const pinRoute = useCallback(
+    (route: string) => {
+      if (visiblePinnedRoutes.includes(route)) return;
+      commitPins([...visiblePinnedRoutes, route]);
+    },
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const unpinRoute = useCallback(
+    (route: string) => {
+      if (!visiblePinnedRoutes.includes(route)) return;
+      commitPins(visiblePinnedRoutes.filter((r) => r !== route));
+    },
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const reorderPinned = useCallback(
+    (fromRoute: string, toRoute: string, position: 'before' | 'after' = 'before') => {
+      const next = computeReorderedRoutes(visiblePinnedRoutes, fromRoute, toRoute, position);
+      commitPins(next);
+    },
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const movePin = useCallback(
+    (route: string, delta: number) => {
+      const next = computeMovedRoute(visiblePinnedRoutes, route, delta);
+      commitPins(next);
+    },
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const movePinToTop = useCallback(
+    (route: string) => {
+      const next = computeMovedRoute(visiblePinnedRoutes, route, -Infinity);
+      commitPins(next);
+    },
+    [visiblePinnedRoutes, commitPins]
+  );
+
+  const setPinnedRoutes = useCallback(
+    (routes: string[]) => {
+      commitPins(routes);
+    },
+    [commitPins]
   );
 
   const resetPins = useCallback(() => {
@@ -164,12 +374,19 @@ export function useCategorizedNavigation(bootstrap: BootstrapData | null): Categ
 
   return {
     activeRtcRoute,
+    allNavItems,
     pinnedItems,
     moreWorkspaceItems,
     adminPluginItems,
     isCustomized: customPins !== null,
     isPinned,
     togglePin,
+    pinRoute,
+    unpinRoute,
+    reorderPinned,
+    movePin,
+    movePinToTop,
+    setPinnedRoutes,
     resetPins,
   };
 }
