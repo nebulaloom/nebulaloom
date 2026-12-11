@@ -401,12 +401,12 @@ export function HomeDashboardView({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left 7 Cols: Actionable Unified Inbox */}
           <div className="lg:col-span-7 rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap rounded-xl bg-slate-950/90 border border-slate-800 p-1 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-xl bg-slate-950/90 border border-slate-800 p-1 text-xs overflow-x-auto no-scrollbar max-w-full">
                 <button
                   type="button"
                   onClick={() => setInboxTab('unread')}
-                  className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     inboxTab === 'unread' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -416,7 +416,7 @@ export function HomeDashboardView({
                 <button
                   type="button"
                   onClick={() => setInboxTab('tasks')}
-                  className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     inboxTab === 'tasks' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -425,7 +425,7 @@ export function HomeDashboardView({
                 <button
                   type="button"
                   onClick={() => setInboxTab('approvals')}
-                  className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     inboxTab === 'approvals' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -440,9 +440,9 @@ export function HomeDashboardView({
                     inboxTab === 'unread' ? '/im' : inboxTab === 'tasks' ? '/tasks' : '/oa'
                   )
                 }
-                className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
               >
-                {l('查看全部', 'View all')} <ArrowRight className="w-3 h-3" />
+                {l('全部', 'All')} <ArrowRight className="w-3 h-3 shrink-0" />
               </button>
             </div>
 

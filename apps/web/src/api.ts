@@ -377,7 +377,9 @@ import {
   subscribeRealtimeStatus,
   type RealtimeClientEvent,
   type RealtimeConnectionState,
+  type RealtimeErrorCode,
   type RealtimeEventListener,
+  type RealtimeReconnectResult,
   type RealtimeStatusListener,
   type RealtimeStatusSnapshot,
 } from './lib/realtime-sync';
@@ -389,7 +391,9 @@ export {
   subscribeRealtimeStatus,
   type RealtimeClientEvent,
   type RealtimeConnectionState,
+  type RealtimeErrorCode,
   type RealtimeEventListener,
+  type RealtimeReconnectResult,
   type RealtimeStatusListener,
   type RealtimeStatusSnapshot,
 };

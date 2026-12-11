@@ -368,7 +368,14 @@ export function AutomationTaskHub({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l, isEn, localizeText } = useI18n();
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 768
+  );
+  const closeSidebarOnMobile = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  };
   const [section, setSection] = useState<HubSection>('scheduled');
   const [viewingFlowId, setViewingFlowId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -615,9 +622,16 @@ export function AutomationTaskHub({
 
   return (
     <div className="h-full flex overflow-hidden bg-slate-950/30 relative">
-      {/* Left Navigation Sidebar */}
+      {/* Mobile Slide-Over Backdrop */}
       {sidebarOpen && (
-        <aside className="w-64 xl:w-72 border-r border-slate-800/80 bg-slate-950/70 flex flex-col shrink-0">
+        <div
+          className="md:hidden fixed inset-0 z-30 bg-black/60 backdrop-blur-xs"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      {/* Left Navigation Sidebar (drawer on < md, docked rail on md+) */}
+      {sidebarOpen && (
+        <aside className="absolute md:static inset-y-0 left-0 z-40 w-64 max-w-[82vw] xl:w-72 border-r border-slate-800/80 bg-slate-950/98 md:bg-slate-950/70 shadow-2xl md:shadow-none flex flex-col shrink-0">
           {/* Sidebar Header */}
           <div className="px-4 pt-4 pb-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -664,6 +678,7 @@ export function AutomationTaskHub({
               onClick={() => {
                 setSection('new');
                 setViewingFlowId(null);
+                closeSidebarOnMobile();
                 setTimeout(() => textareaRef.current?.focus(), 40);
               }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
@@ -681,6 +696,7 @@ export function AutomationTaskHub({
               onClick={() => {
                 setSection('scheduled');
                 setViewingFlowId(null);
+                closeSidebarOnMobile();
               }}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
                 section === 'scheduled' && !viewingFlowId
@@ -704,6 +720,7 @@ export function AutomationTaskHub({
               onClick={() => {
                 setSection('library');
                 setViewingFlowId(null);
+                closeSidebarOnMobile();
               }}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
                 section === 'library'
@@ -725,6 +742,7 @@ export function AutomationTaskHub({
               onClick={() => {
                 setSection('connectors');
                 setViewingFlowId(null);
+                closeSidebarOnMobile();
               }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
                 section === 'connectors'
@@ -1488,7 +1506,7 @@ export function AutomationTaskHub({
             )}
 
             {openPopover === 'skills' && (
-              <div className="absolute bottom-full left-24 mb-2 w-72 rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl p-3 space-y-3 z-30">
+              <div className="absolute bottom-full left-2 right-2 sm:left-24 sm:right-auto mb-2 sm:w-72 rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl p-3 space-y-3 z-30">
                 <div className="text-[11px] font-semibold text-slate-400">
                   {l('勾选任务可调用的插件技能', 'Enable Skills for This Task')}
                 </div>
@@ -1538,7 +1556,7 @@ export function AutomationTaskHub({
             )}
 
             {openPopover === 'connectors' && (
-              <div className="absolute bottom-full left-48 mb-2 w-64 rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl p-3 space-y-2 z-30">
+              <div className="absolute bottom-full left-2 right-2 sm:left-48 sm:right-auto mb-2 sm:w-64 rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl p-3 space-y-2 z-30">
                 <div className="text-[11px] font-semibold text-slate-400">
                   {l('触发方式覆盖', 'Trigger Mode')}
                 </div>
@@ -1628,74 +1646,74 @@ export function AutomationTaskHub({
               />
 
               {/* Bottom Controls Row inside Composer */}
-              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   <button
                     type="button"
                     onClick={() => setOpenPopover((p) => (p === 'plus' ? null : 'plus'))}
-                    className="w-7 h-7 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer transition"
+                    className="w-7 h-7 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer transition shrink-0"
                     title={l('快捷插入定时频次', 'Quick schedule')}
                   >
                     <Plus className="w-4 h-4" />
                   </button>
 
-                  <span className="h-4 w-px bg-slate-800 mx-0.5" />
+                  <span className="h-4 w-px bg-slate-800 mx-0.5 shrink-0" />
 
                   <button
                     type="button"
                     onClick={() => setUseSandbox((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                       useSandbox
                         ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'
                     }`}
                   >
-                    <Cpu className="w-3.5 h-3.5" />
+                    <Cpu className="w-3.5 h-3.5 shrink-0" />
                     {l('JS 沙箱', 'JS Sandbox')}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setUseKnowledgeBase((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                       useKnowledgeBase
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'
                     }`}
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
                     {l('企业知识', 'Org Docs')}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setOpenPopover((p) => (p === 'skills' ? null : 'skills'))}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                       openPopover === 'skills'
                         ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-500/40'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5" />
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
                     {l('更多技能', 'Skills')}
                     {selectedSkills.length > 0 && (
                       <span className="text-[10px] px-1 rounded bg-slate-800 text-indigo-300">
                         {selectedSkills.length}
                       </span>
                     )}
-                    <ChevronDown className="w-3 h-3 opacity-60" />
+                    <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setOpenPopover((p) => (p === 'connectors' ? null : 'connectors'))}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                       triggerOverride !== 'auto' || openPopover === 'connectors'
                         ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent'
                     }`}
                   >
-                    <Cable className="w-3.5 h-3.5" />
+                    <Cable className="w-3.5 h-3.5 shrink-0" />
                     {triggerOverride === 'auto'
                       ? l('连接器', 'Connectors')
                       : triggerOverride === 'schedule'
@@ -1703,17 +1721,17 @@ export function AutomationTaskHub({
                         : triggerOverride === 'webhook'
                           ? 'Webhook'
                           : l('事件触发', 'Event')}
-                    <ChevronDown className="w-3 h-3 opacity-60" />
+                    <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
                   </button>
                 </div>
 
                 {/* Right Side: Model Picker + Circular Submit Button */}
-                <div className="flex items-center gap-2 ml-auto">
+                <div className="flex items-center justify-end gap-2 shrink-0 min-w-0">
                   {currentModel && (
                     <button
                       type="button"
                       onClick={() => setOpenPopover((p) => (p === 'model' ? null : 'model'))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer max-w-[180px]"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer max-w-[160px] sm:max-w-[180px] min-w-0"
                       title={l('切换模型', 'Switch AI model')}
                     >
                       <span className="truncate">{currentModel.name}</span>

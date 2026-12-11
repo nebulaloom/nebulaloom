@@ -647,7 +647,7 @@ export function MailView({
           </button>
         </div>
 
-        <nav className="p-2 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto">
+        <nav className="p-2 flex lg:flex-col gap-1 overflow-x-auto no-scrollbar lg:overflow-y-auto">
           {folderItems.map((it) => {
             const Icon = it.icon;
             const active = folder === it.id;
@@ -817,7 +817,7 @@ export function MailView({
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-slate-500">
             <Mail className="w-10 h-10 text-indigo-500/40" />
             <div className="text-sm font-medium text-slate-300">
-              {l('选择一封邮件开始阅读，或点击左侧「写新邮件」', 'Select an email to read or compose a new one')}
+              {l('选择一封邮件开始阅读，或点击「写新邮件」开始撰写', 'Select an email to read or compose a new one')}
             </div>
             <p className="text-xs max-w-md text-slate-500">
               {l(

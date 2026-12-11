@@ -201,10 +201,10 @@ export function AuthGate({
                   ) : (
                     <Sparkles className="w-4 h-4" />
                   )}
-                  <span>
+                  <span className="truncate">
                     {guestBusy
-                      ? l('正在为您分配独立沙箱空间...', 'Provisioning your sandbox workspace...')
-                      : l('一键免注册秒体验（自动分配独立空间）', 'Instant Guest Try (Private Sandbox)')}
+                      ? l('正在为您分配独立沙箱空间...', 'Provisioning sandbox workspace...')
+                      : l('一键免注册体验（独立空间）', 'Instant Guest Try (Private Sandbox)')}
                   </span>
                 </button>
                 <p className="text-[11px] text-slate-300/90 leading-relaxed text-center">

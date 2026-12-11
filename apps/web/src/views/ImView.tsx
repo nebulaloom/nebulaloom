@@ -2563,7 +2563,7 @@ export function ImView({
                   {activeChannel?.name ? localizeText(activeChannel.name) : l('全员协同大厅', 'Team Lobby')}
                 </h2>
                 <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 max-w-[130px] truncate ${
+                  className={`hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded-full shrink-0 max-w-[130px] truncate ${
                     activeChannel?.type === 'direct'
                       ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                       : 'bg-slate-800 text-slate-400'
@@ -3325,7 +3325,7 @@ export function ImView({
             <button
               type="submit"
               disabled={sending || uploading || (!text.trim() && pendingAttachments.length === 0)}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 h-[56px]"
+              className="keep-white self-end px-3.5 sm:px-4 h-10 sm:h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}{' '}
               {l('发送', 'Send')}

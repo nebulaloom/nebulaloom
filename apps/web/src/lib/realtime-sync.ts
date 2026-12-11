@@ -4,6 +4,7 @@ import {
   resolveApiUrl,
   resolveWsUrl,
 } from './server-connection';
+import { tl } from '../i18n';
 
 export type RealtimeConnectionState =
   | 'connecting'
@@ -11,6 +12,17 @@ export type RealtimeConnectionState =
   | 'reconnecting'
   | 'degraded_http'
   | 'offline';
+
+export type RealtimeErrorCode =
+  | 'browser_offline'
+  | 'health_unreachable'
+  | 'health_http_error'
+  | 'auth_expired'
+  | 'ws_closed'
+  | 'ws_handshake_timeout'
+  | 'pong_timeout'
+  | 'http_poll_failed'
+  | null;
 
 export interface RealtimeClientEvent {
   topic: string;
@@ -27,6 +39,21 @@ export interface RealtimeStatusSnapshot {
   disconnectedSince: number | null;
   reconnectAttempt: number;
   latencyMs: number | null;
+  checking: boolean;
+  lastCheckAt: number | null;
+  lastError: string | null;
+  lastErrorCode: RealtimeErrorCode;
+  lastWsCloseCode: number | null;
+  browserOnline: boolean;
+  serverUrl: string;
+}
+
+export interface RealtimeReconnectResult {
+  ok: boolean;
+  state: RealtimeConnectionState;
+  latencyMs: number | null;
+  message: string;
+  errorCode: RealtimeErrorCode;
 }
 
 export type RealtimeEventListener = (event: RealtimeClientEvent) => void;
@@ -96,12 +123,24 @@ const PONG_TIMEOUT_MS = 5_000;
 const WAKE_PROBE_TIMEOUT_MS = 2_500;
 const HTTP_POLL_INTERVAL_MS = 3_500;
 const HTTP_WS_RECOVERY_INTERVAL_MS = 15_000;
+const OFFLINE_RECOVERY_INTERVAL_MS = 10_000;
 const DEGRADED_AFTER_WS_FAILURES = 3;
 const CURSOR_COLD_BOOT_MAX_AGE_MS = 30 * 60 * 1000;
 const MAX_PENDING_LIVE_BUFFER = 500;
 
 const realtimeListeners = new Set<RealtimeEventListener>();
 const statusListeners = new Set<RealtimeStatusListener>();
+
+function resolveDisplayServerUrl(): string {
+  const active = getActiveServerUrl();
+  if (active) return active;
+  if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
+  return '';
+}
+
+function readBrowserOnline(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+}
 
 let currentStatus: RealtimeStatusSnapshot = {
   state: 'connecting',
@@ -110,9 +149,16 @@ let currentStatus: RealtimeStatusSnapshot = {
   disconnectedSince: null,
   reconnectAttempt: 0,
   latencyMs: null,
+  checking: false,
+  lastCheckAt: null,
+  lastError: null,
+  lastErrorCode: null,
+  lastWsCloseCode: null,
+  browserOnline: readBrowserOnline(),
+  serverUrl: resolveDisplayServerUrl(),
 };
 
-let activeForceReconnect: (() => void) | null = null;
+let activeForceReconnect: (() => Promise<RealtimeReconnectResult>) | null = null;
 
 /**
  * Lossless in-memory pub/sub bus for Realtime events.
@@ -141,19 +187,40 @@ export function getRealtimeStatus(): RealtimeStatusSnapshot {
   return { ...currentStatus };
 }
 
-export function forceReconnectRealtime(): void {
-  activeForceReconnect?.();
+export function forceReconnectRealtime(): Promise<RealtimeReconnectResult> {
+  if (activeForceReconnect) {
+    return activeForceReconnect();
+  }
+  return Promise.resolve({
+    ok: false,
+    state: currentStatus.state,
+    latencyMs: currentStatus.latencyMs,
+    message: tl('实时同步引擎尚未初始化', 'Realtime sync engine is not initialized yet'),
+    errorCode: currentStatus.lastErrorCode,
+  });
 }
 
 function updateStatus(patch: Partial<RealtimeStatusSnapshot>): void {
-  const next: RealtimeStatusSnapshot = { ...currentStatus, ...patch };
+  const next: RealtimeStatusSnapshot = {
+    ...currentStatus,
+    browserOnline: readBrowserOnline(),
+    serverUrl: resolveDisplayServerUrl(),
+    ...patch,
+  };
   if (
     next.state === currentStatus.state &&
     next.lastEventSeq === currentStatus.lastEventSeq &&
     next.reconnectAttempt === currentStatus.reconnectAttempt &&
     next.latencyMs === currentStatus.latencyMs &&
     next.lastConnectedAt === currentStatus.lastConnectedAt &&
-    next.disconnectedSince === currentStatus.disconnectedSince
+    next.disconnectedSince === currentStatus.disconnectedSince &&
+    next.checking === currentStatus.checking &&
+    next.lastCheckAt === currentStatus.lastCheckAt &&
+    next.lastError === currentStatus.lastError &&
+    next.lastErrorCode === currentStatus.lastErrorCode &&
+    next.lastWsCloseCode === currentStatus.lastWsCloseCode &&
+    next.browserOnline === currentStatus.browserOnline &&
+    next.serverUrl === currentStatus.serverUrl
   ) {
     return;
   }
@@ -287,6 +354,14 @@ export function startRealtimeSyncEngine(
   let httpPollTimer: number | null = null;
   let httpPollInFlight = false;
   let httpRecoveryWsTimer: number | null = null;
+  let offlineRecoveryTimer: number | null = null;
+  let probeInFlight = false;
+  /**
+   * Android WebView / iOS WKWebView frequently leaves `navigator.onLine === false` stuck
+   * after background Doze or WiFi↔5G switches even after real connectivity returns.
+   * Whenever a real `/api/health` fetch succeeds, we bypass stale `navigator.onLine === false`.
+   */
+  let bypassNavigatorOfflineUntil = 0;
 
   let pingSeq = 0;
   let pendingPingId: number | null = null;
@@ -294,6 +369,119 @@ export function startRealtimeSyncEngine(
   let pendingProbeNeedsResumeCheck = false;
   let hiddenSinceAt: number | null = null;
   let lastWakeProbeAt = 0;
+
+  const isEffectivelyOffline = (ignoreNavigatorOffline = false): boolean => {
+    if (ignoreNavigatorOffline) return false;
+    if (Date.now() < bypassNavigatorOfflineUntil) return false;
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  };
+
+  const stopOfflineRecoveryTimer = () => {
+    if (offlineRecoveryTimer !== null) {
+      window.clearInterval(offlineRecoveryTimer);
+      offlineRecoveryTimer = null;
+    }
+  };
+
+  const probeServerHealth = async (
+    timeoutMs = 5_000
+  ): Promise<{
+    reachable: boolean;
+    httpStatus: number | null;
+    latencyMs: number | null;
+    error: string | null;
+    code: RealtimeErrorCode;
+  }> => {
+    const start = Date.now();
+    const targetUrl = resolveApiUrl('/api/health');
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(targetUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'include',
+        signal: controller?.signal,
+      });
+      const latencyMs = Math.max(1, Date.now() - start);
+      if (res.ok) {
+        // Real HTTP response proves network is alive even if WebView reports navigator.onLine === false!
+        bypassNavigatorOfflineUntil = Date.now() + 90_000;
+        return { reachable: true, httpStatus: res.status, latencyMs, error: null, code: null };
+      }
+      return {
+        reachable: false,
+        httpStatus: res.status,
+        latencyMs,
+        error: tl(
+          `服务器健康检查返回 HTTP ${res.status}（服务可能正在重启或网关异常）`,
+          `Server health check returned HTTP ${res.status} (restarting or gateway error)`
+        ),
+        code: 'health_http_error',
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - start);
+      const e = err as { name?: string; message?: string };
+      const isTimeout = e?.name === 'AbortError' || /timeout|aborted/i.test(String(e?.message ?? ''));
+      const rawMsg = String(e?.message ?? err ?? '').trim();
+      return {
+        reachable: false,
+        httpStatus: null,
+        latencyMs,
+        error: isTimeout
+          ? tl(
+              `连接服务器超时（${Math.round(timeoutMs / 1000)}s），请检查网络或服务器地址`,
+              `Server connection timed out (${Math.round(timeoutMs / 1000)}s) — check network or server URL`
+            )
+          : tl(
+              `无法连接服务器（${rawMsg || '网络不可达 / DNS 或证书异常'}）`,
+              `Unable to reach server (${rawMsg || 'network unreachable / DNS or TLS error'})`
+            ),
+        code: 'health_unreachable',
+      };
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  };
+
+  const ensureOfflineRecoveryTimer = () => {
+    if (closedByCaller || offlineRecoveryTimer !== null) return;
+    offlineRecoveryTimer = window.setInterval(() => {
+      if (closedByCaller || probeInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        stopOfflineRecoveryTimer();
+        return;
+      }
+      probeInFlight = true;
+      void probeServerHealth(4_000)
+        .then((probe) => {
+          updateStatus({ lastCheckAt: Date.now() });
+          if (probe.reachable && !closedByCaller) {
+            stopOfflineRecoveryTimer();
+            consecutiveWsFailures = 0;
+            retryDelayMs = 800;
+            updateStatus({
+              state: 'reconnecting',
+              latencyMs: probe.latencyMs,
+              lastError: null,
+              lastErrorCode: null,
+            });
+            openSocket({ ignoreNavigatorOffline: true });
+          } else if (!closedByCaller && probe.error) {
+            updateStatus({
+              state: 'offline',
+              lastError: probe.error,
+              lastErrorCode: probe.code,
+              disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+            });
+          }
+        })
+        .finally(() => {
+          probeInFlight = false;
+        });
+    }, OFFLINE_RECOVERY_INTERVAL_MS);
+  };
 
   const persistCursor = () => {
     if (lastEventSeq > 0) {
@@ -482,8 +670,16 @@ export function startRealtimeSyncEngine(
 
   const runHttpPollTick = async () => {
     if (closedByCaller || httpPollInFlight) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      updateStatus({ state: 'offline', disconnectedSince: currentStatus.disconnectedSince ?? Date.now() });
+    if (isEffectivelyOffline()) {
+      updateStatus({
+        state: 'offline',
+        disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+        lastError:
+          currentStatus.lastError ??
+          tl('设备报告网络已断开，正在自动检测恢复', 'Device reports offline — checking for recovery'),
+        lastErrorCode: currentStatus.lastErrorCode ?? 'browser_offline',
+      });
+      ensureOfflineRecoveryTimer();
       return;
     }
     httpPollInFlight = true;
@@ -497,14 +693,51 @@ export function startRealtimeSyncEngine(
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
+      const start = Date.now();
       const res = await fetch(resolveApiUrl(`/api/events/since?${params.toString()}`), {
         method: 'GET',
         credentials: 'include',
         headers,
       });
-      if (!res.ok) return;
+      const latencyMs = Math.max(1, Date.now() - start);
+      if (res.status === 401 || res.status === 403) {
+        updateStatus({
+          state: 'offline',
+          lastCheckAt: Date.now(),
+          latencyMs,
+          lastErrorCode: 'auth_expired',
+          lastError: tl(
+            `登录凭证已过期或被撤销 (HTTP ${res.status})，请重新登录或切换账号`,
+            `Session expired or revoked (HTTP ${res.status}) — please sign in again`
+          ),
+        });
+        return;
+      }
+      if (!res.ok) {
+        updateStatus({
+          lastCheckAt: Date.now(),
+          latencyMs,
+          lastErrorCode: 'http_poll_failed',
+          lastError: tl(
+            `HTTP 备用同步返回异常状态 (HTTP ${res.status})`,
+            `HTTP fallback sync returned HTTP ${res.status}`
+          ),
+        });
+        return;
+      }
+      bypassNavigatorOfflineUntil = Date.now() + 90_000;
       const data = (await res.json()) as HttpSinceResponse;
       if (!data.ok) return;
+      updateStatus({
+        state: 'degraded_http',
+        lastCheckAt: Date.now(),
+        latencyMs,
+        lastError: tl(
+          'WebSocket 实时长连接暂不可用，已自动降级为 HTTP 轮询同步（功能正常）',
+          'WebSocket unavailable — automatically synced over HTTP polling'
+        ),
+        lastErrorCode: 'ws_closed',
+      });
 
       if (data.instanceId) {
         serverInstanceId = data.instanceId;
@@ -537,8 +770,19 @@ export function startRealtimeSyncEngine(
         void runHttpPollTick();
         return;
       }
-    } catch {
-      // Transient HTTP error — keep polling on next tick
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      updateStatus({
+        state: 'offline',
+        lastCheckAt: Date.now(),
+        disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+        lastErrorCode: 'health_unreachable',
+        lastError: tl(
+          `无法连接服务器（${msg || '网络不可达'}）`,
+          `Unable to reach server (${msg || 'network unreachable'})`
+        ),
+      });
+      ensureOfflineRecoveryTimer();
     } finally {
       httpPollInFlight = false;
     }
@@ -559,7 +803,7 @@ export function startRealtimeSyncEngine(
     if (httpRecoveryWsTimer === null) {
       httpRecoveryWsTimer = window.setTimeout(() => {
         httpRecoveryWsTimer = null;
-        if (!closedByCaller && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        if (!closedByCaller && !isEffectivelyOffline()) {
           openSocket();
         }
       }, HTTP_WS_RECOVERY_INTERVAL_MS);
@@ -570,12 +814,17 @@ export function startRealtimeSyncEngine(
     if (closedByCaller) return;
     clearReconnectTimer();
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (isEffectivelyOffline()) {
       stopHttpFallback();
       updateStatus({
         state: 'offline',
         disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+        lastError:
+          currentStatus.lastError ??
+          tl('设备报告网络断开，将在后台自动检测恢复，也可点击立即重测', 'Device reports offline — auto-checking in background or tap to test now'),
+        lastErrorCode: currentStatus.lastErrorCode ?? 'browser_offline',
       });
+      ensureOfflineRecoveryTimer();
       return;
     }
 
@@ -602,7 +851,7 @@ export function startRealtimeSyncEngine(
     }, delay);
   };
 
-  const handleZombieOrClosed = (_reason: string) => {
+  const handleZombieOrClosed = (reason: string, closeCode?: number) => {
     const oldSocket = ws;
     clearSocketTimers();
     detachAndKillSocket(oldSocket);
@@ -610,16 +859,66 @@ export function startRealtimeSyncEngine(
     if (closedByCaller) return;
     wasDisconnected = true;
     consecutiveWsFailures += 1;
-    scheduleReconnect(_reason === 'pong_timeout' || _reason === 'wake_probe_timeout');
+
+    if (closeCode === 1008 || closeCode === 4401) {
+      updateStatus({
+        lastWsCloseCode: closeCode,
+        lastCheckAt: Date.now(),
+        lastErrorCode: 'auth_expired',
+        lastError: tl(
+          `实时通道鉴权失败 (WS ${closeCode})，登录会话可能已失效，请重新登录`,
+          `Realtime auth rejected (WS ${closeCode}) — session may have expired`
+        ),
+      });
+    } else if (reason === 'handshake_timeout') {
+      updateStatus({
+        lastWsCloseCode: closeCode ?? null,
+        lastCheckAt: Date.now(),
+        lastErrorCode: 'ws_handshake_timeout',
+        lastError: tl(
+          'WebSocket 握手超时（8s），正在重试或切至 HTTP 兼容同步',
+          'WebSocket handshake timed out (8s) — retrying or switching to HTTP sync'
+        ),
+      });
+    } else if (reason === 'pong_timeout' || reason === 'wake_probe_timeout') {
+      updateStatus({
+        lastWsCloseCode: closeCode ?? null,
+        lastCheckAt: Date.now(),
+        lastErrorCode: 'pong_timeout',
+        lastError: tl(
+          '连接心跳超时（网络切换或设备休眠后连接已失效），正在自动重连',
+          'Heartbeat timed out after sleep or network switch — reconnecting'
+        ),
+      });
+    } else {
+      updateStatus({
+        lastWsCloseCode: closeCode ?? null,
+        lastCheckAt: Date.now(),
+        lastErrorCode: 'ws_closed',
+        lastError: closeCode
+          ? tl(
+              `实时连接中断 (WS ${closeCode})，正在尝试重连`,
+              `Realtime socket closed (WS ${closeCode}) — reconnecting`
+            )
+          : tl('实时连接已断开，正在尝试重连', 'Realtime connection dropped — reconnecting'),
+      });
+    }
+
+    scheduleReconnect(reason === 'pong_timeout' || reason === 'wake_probe_timeout');
   };
 
-  const openSocket = () => {
+  const openSocket = (opts?: { ignoreNavigatorOffline?: boolean }) => {
     if (closedByCaller) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (isEffectivelyOffline(opts?.ignoreNavigatorOffline)) {
       updateStatus({
         state: 'offline',
         disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+        lastError:
+          currentStatus.lastError ??
+          tl('设备报告处于离线状态，正在定期实测服务器连通性', 'Device reports offline — periodically probing server'),
+        lastErrorCode: currentStatus.lastErrorCode ?? 'browser_offline',
       });
+      ensureOfflineRecoveryTimer();
       return;
     }
 
@@ -710,7 +1009,9 @@ export function startRealtimeSyncEngine(
         consecutiveWsFailures = 0;
         reconnectAttempt = 0;
         retryDelayMs = 800;
+        bypassNavigatorOfflineUntil = Date.now() + 90_000;
         stopHttpFallback();
+        stopOfflineRecoveryTimer();
 
         const frame = parsed as unknown as WsConnectedFrame;
         const remoteLatestSeq =
@@ -721,9 +1022,14 @@ export function startRealtimeSyncEngine(
 
         updateStatus({
           state: 'connected',
+          checking: false,
           lastConnectedAt: Date.now(),
+          lastCheckAt: Date.now(),
           disconnectedSince: null,
           reconnectAttempt: 0,
+          lastError: null,
+          lastErrorCode: null,
+          lastWsCloseCode: null,
         });
 
         // Legacy v1 server fallback
@@ -839,10 +1145,10 @@ export function startRealtimeSyncEngine(
       emit(liveEv);
     };
 
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       window.clearTimeout(handshakeTimeout);
       if (ws !== socket) return;
-      handleZombieOrClosed('socket_closed');
+      handleZombieOrClosed('socket_closed', ev?.code);
     };
 
     socket.onerror = () => {
@@ -850,7 +1156,7 @@ export function startRealtimeSyncEngine(
     };
   };
 
-  const probeOrReconnectOnWake = (source: 'visibility' | 'focus' | 'online') => {
+  const probeOrReconnectOnWake = (source: 'visibility' | 'focus' | 'online' | 'pageshow') => {
     if (closedByCaller) return;
     const now = Date.now();
     if (source !== 'online' && now - lastWakeProbeAt < 1_500) {
@@ -858,11 +1164,40 @@ export function startRealtimeSyncEngine(
     }
     lastWakeProbeAt = now;
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      updateStatus({
-        state: 'offline',
-        disconnectedSince: currentStatus.disconnectedSince ?? now,
-      });
+    // NEVER deadlock on stale Android/iOS WebView `navigator.onLine === false` on wake!
+    // Actively test `/api/health` first so returning from sleep/background always self-heals.
+    if (isEffectivelyOffline()) {
+      if (probeInFlight) return;
+      probeInFlight = true;
+      updateStatus({ checking: true });
+      void probeServerHealth(3_500)
+        .then((probe) => {
+          updateStatus({ checking: false, lastCheckAt: Date.now() });
+          if (closedByCaller) return;
+          if (probe.reachable) {
+            stopOfflineRecoveryTimer();
+            consecutiveWsFailures = 0;
+            retryDelayMs = 800;
+            updateStatus({
+              state: 'reconnecting',
+              latencyMs: probe.latencyMs,
+              lastError: null,
+              lastErrorCode: null,
+            });
+            openSocket({ ignoreNavigatorOffline: true });
+          } else {
+            updateStatus({
+              state: 'offline',
+              disconnectedSince: currentStatus.disconnectedSince ?? now,
+              lastError: probe.error,
+              lastErrorCode: probe.code,
+            });
+            ensureOfflineRecoveryTimer();
+          }
+        })
+        .finally(() => {
+          probeInFlight = false;
+        });
       return;
     }
 
@@ -873,6 +1208,7 @@ export function startRealtimeSyncEngine(
       consecutiveWsFailures = 0;
       retryDelayMs = 800;
       stopHttpFallback();
+      stopOfflineRecoveryTimer();
     }
 
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -898,6 +1234,10 @@ export function startRealtimeSyncEngine(
     probeOrReconnectOnWake('focus');
   };
 
+  const onWindowPageShow = () => {
+    probeOrReconnectOnWake('pageshow');
+  };
+
   const onWindowOnline = () => {
     probeOrReconnectOnWake('online');
   };
@@ -912,39 +1252,214 @@ export function startRealtimeSyncEngine(
     updateStatus({
       state: 'offline',
       disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+      lastCheckAt: Date.now(),
+      lastErrorCode: 'browser_offline',
+      lastError: tl(
+        '系统报告网络已断开，正在自动检测恢复（可点击随时手动重测）',
+        'System reported network offline — auto-checking for recovery (tap to test anytime)'
+      ),
     });
+    ensureOfflineRecoveryTimer();
   };
 
-  activeForceReconnect = () => {
-    if (closedByCaller) return;
+  activeForceReconnect = async (): Promise<RealtimeReconnectResult> => {
+    if (closedByCaller) {
+      return {
+        ok: false,
+        state: 'offline',
+        latencyMs: null,
+        message: tl('实时同步已关闭', 'Realtime sync closed'),
+        errorCode: null,
+      };
+    }
+
     consecutiveWsFailures = 0;
     reconnectAttempt = 0;
     retryDelayMs = 800;
     stopHttpFallback();
+    stopOfflineRecoveryTimer();
     clearReconnectTimer();
     clearSocketTimers();
     detachAndKillSocket(ws);
     wasDisconnected = true;
+
     updateStatus({
       state: 'reconnecting',
+      checking: true,
       reconnectAttempt: 1,
+      lastError: null,
+      lastErrorCode: null,
       disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
     });
-    openSocket();
+
+    // Step 1: ALWAYS run a real HTTP `/api/health` test — NEVER let stale WebView `navigator.onLine === false` block recovery!
+    const probe = await probeServerHealth(5_000);
+    if (closedByCaller) {
+      return {
+        ok: false,
+        state: 'offline',
+        latencyMs: probe.latencyMs,
+        message: tl('重连已取消', 'Reconnect cancelled'),
+        errorCode: null,
+      };
+    }
+
+    if (!probe.reachable) {
+      updateStatus({
+        state: 'offline',
+        checking: false,
+        lastCheckAt: Date.now(),
+        latencyMs: probe.latencyMs,
+        lastError: probe.error,
+        lastErrorCode: probe.code,
+        disconnectedSince: currentStatus.disconnectedSince ?? Date.now(),
+      });
+      ensureOfflineRecoveryTimer();
+      return {
+        ok: false,
+        state: 'offline',
+        latencyMs: probe.latencyMs,
+        message:
+          probe.error ||
+          tl('无法连接服务器，请检查网络连接', 'Unable to reach server — check your network'),
+        errorCode: probe.code,
+      };
+    }
+
+    // Step 2: Server IS reachable! Force-open WebSocket ignoring stale navigator.onLine
+    updateStatus({
+      state: 'reconnecting',
+      checking: true,
+      latencyMs: probe.latencyMs,
+      lastCheckAt: Date.now(),
+      lastError: null,
+      lastErrorCode: null,
+    });
+    openSocket({ ignoreNavigatorOffline: true });
+
+    // Wait briefly (up to 3.5s) to observe WS handshake outcome so the user gets immediate definitive feedback
+    const waitStart = Date.now();
+    while (!closedByCaller && Date.now() - waitStart < 3_500) {
+      if (currentStatus.state === 'connected') {
+        updateStatus({ checking: false });
+        return {
+          ok: true,
+          state: 'connected',
+          latencyMs: probe.latencyMs,
+          message: tl(
+            `已重新连接服务器（延迟 ${probe.latencyMs ?? 0}ms）`,
+            `Reconnected to server (${probe.latencyMs ?? 0}ms)`
+          ),
+          errorCode: null,
+        };
+      }
+      if (currentStatus.lastErrorCode === 'auth_expired') {
+        updateStatus({ checking: false });
+        return {
+          ok: false,
+          state: currentStatus.state,
+          latencyMs: probe.latencyMs,
+          message:
+            currentStatus.lastError ||
+            tl('登录会话已过期，请重新登录', 'Session expired — please sign in again'),
+          errorCode: 'auth_expired',
+        };
+      }
+      await new Promise((r) => window.setTimeout(r, 150));
+    }
+
+    updateStatus({ checking: false, lastCheckAt: Date.now() });
+    if (currentStatus.state === 'connected') {
+      return {
+        ok: true,
+        state: 'connected',
+        latencyMs: probe.latencyMs,
+        message: tl(
+          `已重新连接服务器（延迟 ${probe.latencyMs ?? 0}ms）`,
+          `Reconnected to server (${probe.latencyMs ?? 0}ms)`
+        ),
+        errorCode: null,
+      };
+    }
+
+    // Server /api/health succeeded, so trigger HTTP fallback immediately if WS still hasn't completed
+    enterHttpFallback();
+    return {
+      ok: true,
+      state: currentStatus.state,
+      latencyMs: probe.latencyMs,
+      message: tl(
+        `服务器可达（${probe.latencyMs ?? 0}ms），已启用 HTTP 备用同步并继续尝试恢复 WebSocket`,
+        `Server reachable (${probe.latencyMs ?? 0}ms) — synced over HTTP while restoring WebSocket`
+      ),
+      errorCode: currentStatus.lastErrorCode,
+    };
   };
 
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('focus', onWindowFocus);
+  window.addEventListener('pageshow', onWindowPageShow);
   window.addEventListener('online', onWindowOnline);
   window.addEventListener('offline', onWindowOffline);
 
+  // Also hook native Capacitor App foreground resume safely (handles both sync & Promise addListener return!)
+  let removeCapacitorAppListener: (() => void) | null = null;
+  try {
+    const w = window as Window & {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: {
+          App?: {
+            addListener?: (
+              eventName: 'appStateChange',
+              cb: (state: { isActive?: boolean }) => void
+            ) => Promise<{ remove: () => void }> | { remove: () => void };
+          };
+        };
+      };
+    };
+    const appPlugin = w.Capacitor?.isNativePlatform?.() ? w.Capacitor.Plugins?.App : undefined;
+    if (appPlugin?.addListener) {
+      const handle = appPlugin.addListener('appStateChange', (st) => {
+        if (st?.isActive) {
+          probeOrReconnectOnWake('visibility');
+        } else {
+          hiddenSinceAt = Date.now();
+        }
+      });
+      if (handle && typeof (handle as { remove?: unknown }).remove === 'function') {
+        removeCapacitorAppListener = () => (handle as { remove: () => void }).remove();
+      } else if (handle && typeof (handle as Promise<{ remove: () => void }>).then === 'function') {
+        void (handle as Promise<{ remove: () => void }>)
+          .then((resolved) => {
+            if (closedByCaller) {
+              resolved?.remove?.();
+            } else {
+              removeCapacitorAppListener = () => resolved?.remove?.();
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // ignore non-Capacitor environments
+  }
+
   updateStatus({
-    state: typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connecting',
+    state: isEffectivelyOffline() ? 'offline' : 'connecting',
     lastEventSeq,
     reconnectAttempt: 0,
+    checking: false,
+    lastError: null,
+    lastErrorCode: null,
   });
 
-  openSocket();
+  if (isEffectivelyOffline()) {
+    // Even if WebView boots with stale navigator.onLine === false, actively verify /api/health once!
+    probeOrReconnectOnWake('visibility');
+  } else {
+    openSocket();
+  }
 
   return () => {
     closedByCaller = true;
@@ -952,8 +1467,11 @@ export function startRealtimeSyncEngine(
     clearSocketTimers();
     clearReconnectTimer();
     stopHttpFallback();
+    stopOfflineRecoveryTimer();
+    removeCapacitorAppListener?.();
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('focus', onWindowFocus);
+    window.removeEventListener('pageshow', onWindowPageShow);
     window.removeEventListener('online', onWindowOnline);
     window.removeEventListener('offline', onWindowOffline);
     detachAndKillSocket(ws);

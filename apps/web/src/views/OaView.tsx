@@ -99,7 +99,7 @@ export function OaView({
   };
 
   return (
-    <div className="p-6 max-w-5xl mx-auto space-y-6 overflow-y-auto h-full">
+    <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-5 overflow-y-auto h-full">
       <div>
         <h2 className="text-xl font-bold text-white">{l('OA 行政审批流', 'OA Approval Workflows')}</h2>
         <p className="text-xs text-slate-400 mt-1">

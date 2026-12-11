@@ -607,21 +607,37 @@ export function PluginsAndSecurityView({
   };
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-6 overflow-y-auto h-full">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-white">
+    <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5 overflow-y-auto h-full">
+      <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-lg sm:text-xl font-bold text-white">
             {l('插件生态与七层安全中心', 'Plugin Ecosystem & 7-Layer Security Center')}
           </h2>
-          <p className="text-xs text-slate-400 mt-1 break-words">
-            {l('实例指纹：', 'Instance Fingerprint: ')}
-            <span className="font-mono text-slate-300">{bootstrap.instanceFingerprint}</span> ·{' '}
-            {l('认证模式：', 'Auth: ')}
-            <span className="text-indigo-300 font-medium">{bootstrap.authMode}</span> ·{' '}
-            {l('活跃能力：', 'Capabilities: ')}
-            <span className="font-mono text-emerald-300 break-all">{bootstrap.capabilities.join(', ')}</span>
-          </p>
-          <p className="text-[11px] text-amber-300/90 mt-1">
+          <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              {l('实例指纹：', 'Instance: ')}
+              <span className="font-mono text-slate-300">{bootstrap.instanceFingerprint}</span>
+            </span>
+            <span className="text-slate-600">·</span>
+            <span>
+              {l('认证：', 'Auth: ')}
+              <span className="text-indigo-300 font-medium">{bootstrap.authMode}</span>
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <span className="text-[11px] text-slate-400 mr-1 whitespace-nowrap">
+              {l('活跃能力：', 'Capabilities:')}
+            </span>
+            {bootstrap.capabilities.map((cap) => (
+              <span
+                key={cap}
+                className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 whitespace-nowrap"
+              >
+                {cap}
+              </span>
+            ))}
+          </div>
+          <p className="text-[11px] text-amber-300/90 mt-2 leading-relaxed">
             {l(
               '授权协议：个人与非商用免费（PolyForm Noncommercial 1.0.0）· 企业商用授权请联系 stephen@orangelab.cn（SDK 为 MIT 开源）',
               'License: Free for personal/non-commercial use (PolyForm Noncommercial 1.0.0) · Commercial license: stephen@orangelab.cn (Plugin SDK is MIT)'
@@ -629,7 +645,7 @@ export function PluginsAndSecurityView({
           </p>
         </div>
 
-        <div className="flex flex-wrap rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full">
+        <div className="flex flex-nowrap overflow-x-auto no-scrollbar rounded-lg bg-slate-900 border border-slate-800 p-1 max-w-full shrink-0">
           <button
             onClick={() => setTab('plugins')}
             className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${

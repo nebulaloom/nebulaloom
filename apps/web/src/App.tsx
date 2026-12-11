@@ -98,6 +98,7 @@ import {
 } from './lib/mobile-push';
 import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 import { ClientUpdateStrip } from './components/ClientUpdateStrip';
+import { ConnectionDiagnosticsModal } from './components/ConnectionDiagnosticsModal';
 import { useI18n } from './i18n';
 import { useTheme } from './theme';
 import { ADMIN_DEV_ROUTES, useCategorizedNavigation } from './lib/nav-preferences';
@@ -352,6 +353,19 @@ function AuthenticatedWorkspaceApp() {
   const toastTimerRef = useRef<number | null>(null);
   const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() => getRealtimeStatus());
   const [showConnPill, setShowConnPill] = useState(false);
+  const [connDiagOpen, setConnDiagOpen] = useState(false);
+
+  const handleConnPillClick = () => {
+    setConnDiagOpen(true);
+    void forceReconnectRealtime().then((res) => {
+      if (res.ok) {
+        showToast(res.message);
+        void loadBootstrap();
+      } else if (res.message) {
+        showToast(res.message, 'error');
+      }
+    });
+  };
 
   useEffect(() => {
     return subscribeRealtimeStatus((snap) => setRtStatus(snap));
@@ -360,6 +374,7 @@ function AuthenticatedWorkspaceApp() {
   // Only show the subtle connection pill if disconnected/degraded for >2.5s (avoids brief flicker on normal switches)
   useEffect(() => {
     const degraded =
+      rtStatus.checking ||
       rtStatus.state === 'reconnecting' ||
       rtStatus.state === 'degraded_http' ||
       rtStatus.state === 'offline';
@@ -367,10 +382,10 @@ function AuthenticatedWorkspaceApp() {
       setShowConnPill(false);
       return;
     }
-    const delay = rtStatus.state === 'offline' ? 800 : 2500;
+    const delay = rtStatus.state === 'offline' || rtStatus.checking ? 400 : 2500;
     const t = window.setTimeout(() => setShowConnPill(true), delay);
     return () => window.clearTimeout(t);
-  }, [rtStatus.state]);
+  }, [rtStatus.state, rtStatus.checking]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1074,27 +1089,31 @@ function AuthenticatedWorkspaceApp() {
             {showConnPill && (
               <button
                 type="button"
-                onClick={() => forceReconnectRealtime()}
-                title={l('点击立即重连实时通道', 'Click to reconnect realtime sync')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium cursor-pointer ${
-                  rtStatus.state === 'offline'
-                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                    : rtStatus.state === 'degraded_http'
-                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                onClick={handleConnPillClick}
+                title={rtStatus.lastError || l('点击查看原因并立即重测重连', 'Tap to inspect reason & reconnect')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                  rtStatus.checking
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : rtStatus.state === 'offline'
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : rtStatus.state === 'degraded_http'
+                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                 }`}
               >
-                {rtStatus.state === 'offline' ? (
+                {rtStatus.state === 'offline' && !rtStatus.checking ? (
                   <WifiOff className="w-3 h-3 shrink-0" />
                 ) : (
                   <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />
                 )}
                 <span>
-                  {rtStatus.state === 'offline'
-                    ? l('离线', 'Offline')
-                    : rtStatus.state === 'degraded_http'
-                      ? l('兼容同步', 'HTTP')
-                      : l('重连中', 'Syncing')}
+                  {rtStatus.checking
+                    ? l('检测中', 'Testing')
+                    : rtStatus.state === 'offline'
+                      ? l('离线', 'Offline')
+                      : rtStatus.state === 'degraded_http'
+                        ? l('兼容同步', 'HTTP')
+                        : l('重连中', 'Syncing')}
                 </span>
               </button>
             )}
@@ -2113,30 +2132,37 @@ function AuthenticatedWorkspaceApp() {
             {showConnPill && (
               <button
                 type="button"
-                onClick={() => forceReconnectRealtime()}
-                title={l(
-                  '实时同步通道异常，点击立即重连',
-                  'Realtime sync degraded — click to reconnect now'
-                )}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
-                  rtStatus.state === 'offline'
-                    ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
-                    : rtStatus.state === 'degraded_http'
-                      ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300'
-                      : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                onClick={handleConnPillClick}
+                title={
+                  rtStatus.lastError ||
+                  l(
+                    '点击查看断线原因并立即实测重连',
+                    'Click to inspect disconnect reason & reconnect now'
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  rtStatus.checking
+                    ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                    : rtStatus.state === 'offline'
+                      ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                      : rtStatus.state === 'degraded_http'
+                        ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300'
+                        : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
                 }`}
               >
-                {rtStatus.state === 'offline' ? (
+                {rtStatus.state === 'offline' && !rtStatus.checking ? (
                   <WifiOff className="w-3 h-3 shrink-0" />
                 ) : (
                   <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />
                 )}
                 <span>
-                  {rtStatus.state === 'offline'
-                    ? l('网络已断开', 'Offline')
-                    : rtStatus.state === 'degraded_http'
-                      ? l('兼容同步中 · 重试', 'HTTP Sync · Retry')
-                      : l('重连中 · 立即重连', 'Reconnecting · Retry')}
+                  {rtStatus.checking
+                    ? l('正在检测重连...', 'Testing...')
+                    : rtStatus.state === 'offline'
+                      ? l('离线 · 点击诊断重连', 'Offline · Diagnose')
+                      : rtStatus.state === 'degraded_http'
+                        ? l('兼容同步中 · 详情', 'HTTP Sync · Details')
+                        : l('重连中 · 详情', 'Reconnecting · Details')}
                 </span>
               </button>
             )}
@@ -2248,12 +2274,12 @@ function AuthenticatedWorkspaceApp() {
 
         {/* Public Demo Banner (shown only on public sandbox servers like test.nebulaloom.com) */}
         {bootstrap.demoBanner && (
-          <div className="px-3 sm:px-4 py-1.5 bg-indigo-950/60 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-100 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="px-3 sm:px-4 py-1.5 bg-indigo-950/60 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[11px] text-indigo-100 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               <span className="truncate">{localizeText(bootstrap.demoBanner)}</span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {bootstrap.publicLobby && !bootstrap.publicLobby.joined && (
                 <button
                   type="button"
@@ -2270,17 +2296,17 @@ function AuthenticatedWorkspaceApp() {
                       })
                       .catch((err) => showToast(err instanceof Error ? err.message : String(err), 'error'));
                   }}
-                  className="px-2 py-0.5 rounded-md bg-sky-600/80 hover:bg-sky-500 text-white font-semibold cursor-pointer"
+                  className="keep-white px-2 py-0.5 rounded-md bg-sky-600/80 hover:bg-sky-500 text-white font-semibold cursor-pointer whitespace-nowrap"
                 >
-                  {l('一键加入公共体验大厅', 'Join Public Lobby')}
+                  {l('加入体验大厅', 'Join Lobby')}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setWorkspaceModalOpen(true)}
-                className="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-indigo-200 cursor-pointer"
+                className="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-indigo-200 cursor-pointer whitespace-nowrap"
               >
-                {l('邀请好友 / 切团队', 'Invite / Switch Team')}
+                {l('邀请 / 切团队', 'Invite / Switch')}
               </button>
             </div>
           </div>
@@ -2603,6 +2629,18 @@ function AuthenticatedWorkspaceApp() {
           </div>
         )}
       </main>
+
+      <ConnectionDiagnosticsModal
+        open={connDiagOpen}
+        status={rtStatus}
+        canSwitchServer={Boolean(nativeClient || activeServerUrl)}
+        canLogout={bootstrap.authMode === 'multi-user'}
+        onRefreshBootstrap={loadBootstrap}
+        onSwitchServer={() => setServerGateOpen(true)}
+        onLogout={() => void handleLogout()}
+        onToast={showToast}
+        onClose={() => setConnDiagOpen(false)}
+      />
 
       {/* ==================== Mobile Bottom Navigation Bar (< 768px) ==================== */}
       <nav className="md:hidden safe-pb shrink-0 border-t border-slate-800 bg-slate-900/95">

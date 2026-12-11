@@ -1359,8 +1359,8 @@ export function OrgView({
             {/* Member List */}
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
               {(caps.canManageUsers || caps.canManageRoles) && filteredUsers.length > 0 && (
-                <div className="flex items-center justify-between px-3 pb-1 text-[11px] text-slate-400">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 px-3 pb-1 text-[11px] text-slate-400">
+                  <label className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
@@ -1380,7 +1380,9 @@ export function OrgView({
                       )}
                     </span>
                   </label>
-                  <span>{l('点击成员行可修改资料、角色与个人权限', 'Click any member to inspect or edit')}</span>
+                  <span className="text-slate-500 sm:text-slate-400">
+                    {l('点击成员行可修改资料、角色与个人权限', 'Click any member to inspect or edit')}
+                  </span>
                 </div>
               )}
 

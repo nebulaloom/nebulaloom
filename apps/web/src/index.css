@@ -98,6 +98,22 @@ html[data-theme="warm"] ::-webkit-scrollbar-thumb:hover {
   background: rgba(71, 85, 105, 0.42);
 }
 
+/* Hide scrollbars cleanly for native-style horizontal tab strips on mobile */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+}
+
 .safe-pt {
   padding-top: env(safe-area-inset-top, 0px);
 }

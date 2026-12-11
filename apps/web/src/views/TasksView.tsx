@@ -250,14 +250,16 @@ export function TasksView({
     <div className="flex h-full min-h-0 flex-col md:flex-row bg-slate-950 text-slate-100">
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/40">
-          <div className="flex items-center gap-2.5">
-            <CheckSquare className="h-4 w-4 text-emerald-400" />
-            <h1 className="text-sm font-semibold">{l('待办与任务看板', 'Tasks & Kanban')}</h1>
-            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-800/80 bg-slate-900/40">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <div className="inline-flex items-center gap-2 shrink-0">
+              <CheckSquare className="h-4 w-4 text-emerald-400 shrink-0" />
+              <h1 className="text-sm font-semibold whitespace-nowrap">{l('待办与任务看板', 'Tasks & Kanban')}</h1>
+            </div>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-xs shrink-0">
               <button
                 onClick={() => setScope('all')}
-                className={`rounded-md px-2.5 py-1 ${
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap cursor-pointer ${
                   scope === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -265,7 +267,7 @@ export function TasksView({
               </button>
               <button
                 onClick={() => setScope('mine')}
-                className={`rounded-md px-2.5 py-1 ${
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap cursor-pointer ${
                   scope === 'mine' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -274,41 +276,41 @@ export function TasksView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative">
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+            <div className="relative flex-1 sm:flex-none min-w-[130px]">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={l('搜索任务或负责人...', 'Search tasks...')}
-                className="w-40 rounded-lg border border-slate-800 bg-slate-900 pl-8 pr-2.5 py-1.5 text-xs text-slate-100"
+                className="w-full sm:w-40 rounded-lg border border-slate-800 bg-slate-900 pl-8 pr-2.5 py-1.5 text-xs text-slate-100"
               />
             </div>
-            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800 shrink-0">
               <button
                 onClick={() => setViewMode('kanban')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap cursor-pointer ${
                   viewMode === 'kanban' ? 'bg-indigo-600 text-white' : 'text-slate-400'
                 }`}
               >
-                <Kanban className="h-3.5 w-3.5" />
+                <Kanban className="h-3.5 w-3.5 shrink-0" />
                 {l('看板', 'Kanban')}
               </button>
               <button
                 onClick={() => setViewMode('list')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap cursor-pointer ${
                   viewMode === 'list' ? 'bg-indigo-600 text-white' : 'text-slate-400'
                 }`}
               >
-                <List className="h-3.5 w-3.5" />
+                <List className="h-3.5 w-3.5 shrink-0" />
                 {l('列表', 'List')}
               </button>
             </div>
             <button
               onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              className="keep-white inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 shrink-0" />
               {l('新建任务', 'New Task')}
             </button>
           </div>
