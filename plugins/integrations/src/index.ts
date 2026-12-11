@@ -567,6 +567,9 @@ export const integrationsPlugin = definePlugin({
 
     ctx.actions.register('list_overview', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'integrations.read');
+      const canManage =
+        principal.permissions.includes('*') ||
+        ctx.security.checkPermission(principal, 'integrations.manage').allowed;
       const [bots, webhooks, logs] = await Promise.all([
         ctx.db.query<BotRow>(
           'SELECT * FROM inbound_bots WHERE workspace_id = $1 ORDER BY created_at DESC',
@@ -576,15 +579,18 @@ export const integrationsPlugin = definePlugin({
           'SELECT * FROM outbound_webhooks WHERE workspace_id = $1 ORDER BY created_at DESC',
           [principal.workspaceId]
         ),
-        ctx.db.query<DeliveryLogRow>(
-          'SELECT * FROM delivery_logs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 50',
-          [principal.workspaceId]
-        ),
+        canManage
+          ? ctx.db.query<DeliveryLogRow>(
+              'SELECT * FROM delivery_logs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 50',
+              [principal.workspaceId]
+            )
+          : Promise.resolve([] as DeliveryLogRow[]),
       ]);
       return {
         bots: bots.map(serializeBot),
         webhooks: webhooks.map(serializeWebhook),
         logs: logs.map(serializeLog),
+        canManage,
         availableTopics: [...SUBSCRIBABLE_TOPICS, '*'],
       };
     });

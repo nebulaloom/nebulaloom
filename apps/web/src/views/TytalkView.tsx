@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   ExternalLink,
   Hash,
+  Lock,
   LogIn,
   Play,
   QrCode,
@@ -117,6 +120,7 @@ export function TytalkView({
   const [showConfigDrawer, setShowConfigDrawer] = useState(false);
   const [showMediaDiag, setShowMediaDiag] = useState(false);
   const [sharingMeeting, setSharingMeeting] = useState<TytalkMeetingRecord | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const [meetings, setMeetings] = useState<TytalkMeetingRecord[]>(() => cachedTytalk?.meetings ?? []);
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>(
     () => cachedTytalk?.channels ?? []
@@ -787,9 +791,15 @@ export function TytalkView({
       {/* Active Ongoing Meetings */}
       {activeMeetings.length > 0 && (
         <div className="space-y-2.5">
-          <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{' '}
-            {l(`进行中的会议（${activeMeetings.length}）`, `Active Meetings (${activeMeetings.length})`)}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />{' '}
+              {l(`进行中的会议（${activeMeetings.length}）`, `Active Meetings (${activeMeetings.length})`)}
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+              <Lock className="w-3 h-3" />
+              {l('仅显示你发起、受邀或所属群聊的会议', 'Only meetings you host, joined, or share a group with')}
+            </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeMeetings.map((m) => (
@@ -843,36 +853,54 @@ export function TytalkView({
         </div>
       )}
 
-      {/* Meeting History */}
-      <div className="space-y-2.5">
-        <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          {l(`历史会议记录（${historyMeetings.length}）`, `Meeting History (${historyMeetings.length})`)}
-        </div>
-        {historyMeetings.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
-            {l(
-              '暂无历史会议记录。点击上方「发起快速会议」或在群聊顶栏点击「TyTalk 音视频」即可体验。',
-              'No past meetings yet. Click "New Instant Meeting" above or start a call from a chat header.'
-            )}
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-800/80 rounded-2xl border border-slate-800 bg-slate-900/50 overflow-hidden">
-            {historyMeetings.map((m) => (
-              <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-200 truncate">{localizeText(m.roomName)}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {l('发起人：', 'Host: ')}{localizeText(m.hostName)} · {new Date(m.createdAt).toLocaleString()}
+      {/* Personal Meeting History (collapsed by default to keep workspace clean & private) */}
+      {historyMeetings.length > 0 && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/50 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {showHistory ? (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+              <span className="text-xs font-semibold text-slate-300 truncate">
+                {l(
+                  `我参与的最近会议记录（${historyMeetings.length}）`,
+                  `My Recent Meetings (${historyMeetings.length})`
+                )}
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-slate-500">
+                <Lock className="w-3 h-3" />
+                {l('仅自己可见相关记录', 'Scoped to your meetings')}
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-400 shrink-0">
+              {showHistory ? l('收起', 'Hide') : l('展开查看', 'Show')}
+            </span>
+          </button>
+          {showHistory && (
+            <div className="divide-y divide-slate-800/80 border-t border-slate-800/80">
+              {historyMeetings.map((m) => (
+                <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-200 truncate">{localizeText(m.roomName)}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {l('发起人：', 'Host: ')}{localizeText(m.hostName)} · {new Date(m.createdAt).toLocaleString()}
+                    </div>
                   </div>
+                  <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 shrink-0">
+                    {l('已结束', 'Ended')}
+                  </span>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 shrink-0">
-                  {l('已结束', 'Ended')}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <MediaDiagnosticsPanel
         open={showMediaDiag}
         onClose={() => setShowMediaDiag(false)}

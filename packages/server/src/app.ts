@@ -1225,7 +1225,7 @@ export async function createNebulaLoomServer(
   app.get('/api/storage/files', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const files = await kernel.storage.listObjects(principal.workspaceId);
+      const files = await kernel.storage.listObjects(principal.workspaceId, 50, principal.id);
       return c.json({ files });
     } catch (err) {
       return handleError(c, err);

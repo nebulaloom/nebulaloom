@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   KeyRound,
+  Lock,
   MessageSquare,
   Plus,
   Power,
@@ -94,6 +97,7 @@ export function OpenClawView({
   const [expandedSnippetBotId, setExpandedSnippetBotId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [joinGroupDraft, setJoinGroupDraft] = useState<Record<string, string>>({});
+  const [showBridgeLogs, setShowBridgeLogs] = useState(false);
 
   const serverOrigin =
     getActiveServerUrl() || (typeof window !== 'undefined' ? window.location.origin : 'https://test.nebulaloom.com');
@@ -785,38 +789,71 @@ export function OpenClawView({
           </div>
         )}
 
-        {/* Recent Channel Bridge Event Logs */}
-        {events.length > 0 && (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-2.5">
-            <div className="text-xs font-semibold text-white">
-              {l('近期 OpenClaw 频道消息桥接日志', 'Recent OpenClaw Channel Logs')} ({events.length})
-            </div>
-            <div className="space-y-1.5 max-h-60 overflow-y-auto font-mono text-[11px]">
-              {events.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800/80"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
-                        ev.ok
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-rose-500/20 text-rose-300'
-                      }`}
-                    >
-                      {ev.direction}
-                    </span>
-                    <span className="text-white font-semibold shrink-0">{ev.botName}</span>
-                    <span className="text-slate-400 truncate">{ev.summary}</span>
-                  </div>
-                  <span className="text-[10px] text-slate-500 shrink-0">
-                    {ev.latencyMs > 0 ? `${ev.latencyMs}ms · ` : ''}
-                    {new Date(ev.createdAt).toLocaleTimeString()}
-                  </span>
+        {/* Admin-only collapsed bridge diagnostics (status & latency only, never chat content) */}
+        {canManage && events.length > 0 && (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowBridgeLogs((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {showBridgeLogs ? (
+                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                )}
+                <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="text-xs font-semibold text-slate-200 truncate">
+                  {l(
+                    '桥接运行诊断日志（仅状态与耗时，不含聊天正文）',
+                    'Bridge Diagnostics (Status & Latency Only · No Chat Content)'
+                  )}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 shrink-0">
+                  {events.length}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 shrink-0">
+                {showBridgeLogs ? l('收起', 'Hide') : l('展开排查', 'Inspect')}
+              </span>
+            </button>
+            {showBridgeLogs && (
+              <div className="px-4 pb-4 pt-1 space-y-2 border-t border-slate-800/80">
+                <div className="text-[11px] text-slate-500">
+                  {l(
+                    '隐私保护：仅展示你本人所在会话的连接状态与耗时，其他成员的私聊记录不会存储或展示。',
+                    'Privacy protected: only status and latency for channels you belong to are shown. Other members’ chats are never exposed.'
+                  )}
                 </div>
-              ))}
-            </div>
+                <div className="space-y-1.5 max-h-60 overflow-y-auto font-mono text-[11px]">
+                  {events.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800/80"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
+                            ev.ok
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {ev.direction}
+                        </span>
+                        <span className="text-white font-semibold shrink-0">{ev.botName}</span>
+                        <span className="text-slate-400 truncate">{ev.summary}</span>
+                      </div>
+                      <span className="text-[10px] text-slate-500 shrink-0">
+                        {ev.latencyMs > 0 ? `${ev.latencyMs}ms · ` : ''}
+                        {new Date(ev.createdAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

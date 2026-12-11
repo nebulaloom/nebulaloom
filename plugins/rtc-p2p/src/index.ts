@@ -393,6 +393,15 @@ export const rtcP2pPlugin = definePlugin({
       CREATE INDEX IF NOT EXISTS idx_p2p_meetings_ws_status
         ON p2p_meetings(workspace_id, status, created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS p2p_meeting_participants (
+        meeting_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (meeting_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_p2p_meeting_participants_user
+        ON p2p_meeting_participants(user_id);
+
       CREATE TABLE IF NOT EXISTS p2p_call_invites (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -556,8 +565,116 @@ export const rtcP2pPlugin = definePlugin({
       }));
     };
 
+    const recordedParticipants = new Set<string>();
+
+    const recordMeetingParticipant = async (meetingId: string, userId: string): Promise<void> => {
+      const key = `${meetingId}:${userId}`;
+      if (recordedParticipants.has(key)) return;
+      recordedParticipants.add(key);
+      await ctx.db
+        .query(
+          `INSERT INTO p2p_meeting_participants (meeting_id, user_id)
+           VALUES ($1, $2)
+           ON CONFLICT (meeting_id, user_id) DO NOTHING`,
+          [meetingId, userId]
+        )
+        .catch(() => {
+          recordedParticipants.delete(key);
+        });
+    };
+
+    const getAccessibleChannelIds = async (principal: Principal): Promise<Set<string>> => {
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (!messaging) return new Set<string>();
+      const channels = await messaging
+        .listChannelsForUser(principal.id, principal.workspaceId)
+        .catch(() => []);
+      return new Set(channels.map((c) => c.id));
+    };
+
+    const canAccessMeeting = async (
+      meeting: P2pMeetingRow,
+      principal: Principal,
+      accessibleChannelIds?: Set<string>
+    ): Promise<boolean> => {
+      if (meeting.workspace_id !== principal.workspaceId) return false;
+      if (meeting.host_id === principal.id) return true;
+      if (activePeersByMeeting.get(meeting.id)?.has(principal.id)) return true;
+
+      const partRows = await ctx.db.query<{ user_id: string }>(
+        `SELECT user_id FROM p2p_meeting_participants WHERE meeting_id = $1 AND user_id = $2 LIMIT 1`,
+        [meeting.id, principal.id]
+      );
+      if (partRows.length > 0) return true;
+
+      const invRows = await ctx.db.query<{ id: string }>(
+        `SELECT id FROM p2p_call_invites WHERE meeting_id = $1 AND (callee_id = $2 OR inviter_id = $2) LIMIT 1`,
+        [meeting.id, principal.id]
+      );
+      if (invRows.length > 0) return true;
+
+      if (meeting.channel_id) {
+        const chSet = accessibleChannelIds ?? (await getAccessibleChannelIds(principal));
+        if (chSet.has(meeting.channel_id)) return true;
+      }
+      return false;
+    };
+
+    const assertCanAccessMeeting = async (
+      meeting: P2pMeetingRow,
+      principal: Principal,
+      message = '无权访问他人的私密通话或房间'
+    ): Promise<void> => {
+      if (!(await canAccessMeeting(meeting, principal))) {
+        const err = new Error(message);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    };
+
+    const resolveMeetingRecipientsSync = (meeting: P2pMeetingRow, extraIds: string[] = []): string[] => {
+      const targets = new Set<string>([meeting.host_id, ...extraIds]);
+      const peers = activePeersByMeeting.get(meeting.id);
+      if (peers) {
+        for (const uid of peers.keys()) targets.add(uid);
+      }
+      return Array.from(targets);
+    };
+
+    const resolveMeetingEventRecipients = async (
+      meeting: P2pMeetingRow,
+      extraIds: string[] = []
+    ): Promise<string[] | undefined> => {
+      const targets = new Set<string>(resolveMeetingRecipientsSync(meeting, extraIds));
+      const invRows = await ctx.db
+        .query<{ callee_id: string; inviter_id: string }>(
+          `SELECT callee_id, inviter_id FROM p2p_call_invites WHERE meeting_id = $1`,
+          [meeting.id]
+        )
+        .catch(() => []);
+      for (const inv of invRows) {
+        targets.add(inv.callee_id);
+        targets.add(inv.inviter_id);
+      }
+      if (meeting.channel_id) {
+        const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+        if (messaging) {
+          const chs = await messaging
+            .listChannelsForUser(meeting.host_id, meeting.workspace_id)
+            .catch(() => []);
+          const ch = chs.find((c) => c.id === meeting.channel_id);
+          if (ch) {
+            if (ch.memberIds.includes('*')) return undefined;
+            for (const mid of ch.memberIds) targets.add(mid);
+          }
+        }
+      }
+      return Array.from(targets);
+    };
+
     const broadcastRoster = (meeting: P2pMeetingRow) => {
       const peers = getPeerList(meeting.id);
+      const targetUserIds = resolveMeetingRecipientsSync(meeting);
       ctx.events.publish(
         'rtc.p2p.roster',
         {
@@ -566,7 +683,7 @@ export const rtcP2pPlugin = definePlugin({
           peers,
           count: peers.length,
         },
-        undefined,
+        targetUserIds,
         meeting.workspace_id
       );
     };
@@ -750,6 +867,7 @@ export const rtcP2pPlugin = definePlugin({
             activePeersByMeeting.delete(meetingId);
             return;
           }
+          const recipients = resolveMeetingRecipientsSync(meeting, evicted.map((e) => e.userId));
           for (const gone of evicted) {
             ctx.events.publish(
               'rtc.p2p.peer_left',
@@ -760,7 +878,7 @@ export const rtcP2pPlugin = definePlugin({
                 displayName: gone.displayName,
                 reason: 'timeout',
               },
-              undefined,
+              recipients,
               meeting.workspace_id
             );
           }
@@ -803,6 +921,7 @@ export const rtcP2pPlugin = definePlugin({
         screenOn: false,
       };
       map.set(principal.id, state);
+      void recordMeetingParticipant(meeting.id, principal.id);
       return state;
     };
 
@@ -925,6 +1044,7 @@ export const rtcP2pPlugin = definePlugin({
         mode === 'call' ? 'caller' : 'meeting_join';
 
       registerPeerInMeeting(meeting, principal, initialMic, initialCamera);
+      await recordMeetingParticipant(meeting.id, principal.id);
 
       // Post A2UI interactive card to IM channel if linked
       if (channelId) {
@@ -1019,6 +1139,10 @@ export const rtcP2pPlugin = definePlugin({
         scheduleRingTimeout(meeting.id, principal.workspaceId);
       }
 
+      const startedRecipients = await resolveMeetingEventRecipients(
+        meeting,
+        createdInvites.map((i) => i.calleeId)
+      );
       ctx.events.publish(
         'rtc.p2p.started',
         {
@@ -1033,7 +1157,7 @@ export const rtcP2pPlugin = definePlugin({
           mode,
           providerPluginId: 'official.rtc-p2p',
         },
-        undefined,
+        startedRecipients,
         principal.workspaceId
       );
 
@@ -1141,6 +1265,7 @@ export const rtcP2pPlugin = definePlugin({
         opts.initialMic,
         opts.initialCamera
       );
+      await recordMeetingParticipant(meeting.id, principal.id);
 
       // Notify existing peers immediately so they can initiate Perfect Negotiation WebRTC Offer/Answer
       if (existingPeerIds.length > 0) {
@@ -1282,6 +1407,7 @@ export const rtcP2pPlugin = definePlugin({
       );
       const meeting = rows[0];
       if (!meeting) throw new Error('该通话或房间已结束');
+      await assertCanAccessMeeting(meeting, principal, '仅当前房间成员可邀请其他成员加入');
 
       const { publicConfig } = await loadConfig();
       const peerMap = getPeerMap(meeting.id);
@@ -1467,9 +1593,47 @@ export const rtcP2pPlugin = definePlugin({
     });
 
     ctx.actions.register('join_meeting', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meetingId = String(payload.meetingId ?? '').trim();
-      if (!meetingId) throw new Error('meetingId is required');
-      const session = await joinMeetingInternal(meetingId, principal, {
+      const roomId = String(payload.roomId ?? '').trim();
+      if (!meetingId && !roomId) throw new Error('meetingId is required');
+
+      const lookupRows = meetingId
+        ? await ctx.db.query<P2pMeetingRow>(
+            `SELECT * FROM p2p_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+            [meetingId, principal.workspaceId]
+          )
+        : await ctx.db.query<P2pMeetingRow>(
+            `SELECT * FROM p2p_meetings WHERE room_id = $1 AND workspace_id = $2 ORDER BY created_at DESC LIMIT 1`,
+            [roomId, principal.workspaceId]
+          );
+      const target = lookupRows[0];
+      if (!target) {
+        throw new Error('该 P2P 通话或房间不存在');
+      }
+      if (target.status !== 'active') {
+        throw new Error('该通话或房间已结束');
+      }
+      const allowed = await canAccessMeeting(target, principal);
+      if (!allowed) {
+        const canJoinAdhocByRoomCode =
+          target.mode === 'meeting' &&
+          !target.channel_id &&
+          !meetingId &&
+          Boolean(roomId) &&
+          roomId === target.room_id;
+        if (!canJoinAdhocByRoomCode) {
+          const err = new Error(
+            target.mode === 'call'
+              ? '无权加入他人的私密通话'
+              : '无权加入他人的私密房间，请先获取房间号或邀请链接'
+          );
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+      }
+
+      const session = await joinMeetingInternal(target.id, principal, {
         joinSource: 'meeting_join',
         initialMic: 'off',
         initialCamera: 'off',
@@ -1746,8 +1910,11 @@ export const rtcP2pPlugin = definePlugin({
       const isAdmin =
         principal.permissions.includes('*') ||
         ctx.security.checkPermission(principal, 'rtc.p2p.configure').allowed;
-      if (meeting.host_id !== principal.id && !isAdmin) {
-        throw new Error('仅主持人或管理员可强制结束全员房间');
+      if (
+        meeting.host_id !== principal.id &&
+        !(isAdmin && (await canAccessMeeting(meeting, principal)))
+      ) {
+        throw new Error('仅主持人或同群管理员可强制结束全员房间');
       }
 
       await finalizeMeeting(meeting, 'creator_ended');
@@ -1764,6 +1931,7 @@ export const rtcP2pPlugin = definePlugin({
       );
       const row = rows[0];
       if (!row) throw new Error('未找到该免费 P2P 房间');
+      await assertCanAccessMeeting(row, principal, '无权查看该房间的分享信息');
       const shareToken = await ensureMeetingShareToken(row);
       return {
         providerPluginId: 'official.rtc-p2p',
@@ -1788,6 +1956,7 @@ export const rtcP2pPlugin = definePlugin({
       );
       const row = rows[0];
       if (!row) throw new Error('未找到该免费 P2P 房间');
+      await assertCanAccessMeeting(row, principal, '无权修改该房间的分享设置');
       if (!canManageShareFor(principal, row)) {
         throw new Error('仅会议主持人或管理员可修改外部分享设置');
       }
@@ -1823,12 +1992,25 @@ export const rtcP2pPlugin = definePlugin({
 
     ctx.actions.register('list_meetings', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const accessibleChannelIds = Array.from(await getAccessibleChannelIds(principal));
       const rows = await ctx.db.query<P2pMeetingRow>(
-        `SELECT * FROM p2p_meetings
-         WHERE workspace_id = $1
-         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC
-         LIMIT 40`,
-        [principal.workspaceId]
+        `SELECT * FROM p2p_meetings m
+         WHERE m.workspace_id = $1
+           AND (
+             m.host_id = $2
+             OR EXISTS (
+               SELECT 1 FROM p2p_meeting_participants mp
+               WHERE mp.meeting_id = m.id AND mp.user_id = $2
+             )
+             OR EXISTS (
+               SELECT 1 FROM p2p_call_invites ci
+               WHERE ci.meeting_id = m.id AND (ci.callee_id = $2 OR ci.inviter_id = $2)
+             )
+             OR (m.channel_id IS NOT NULL AND m.channel_id = ANY($3::text[]))
+           )
+         ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.created_at DESC
+         LIMIT 30`,
+        [principal.workspaceId, principal.id, accessibleChannelIds]
       );
       const meetings = [];
       for (const m of rows) {
@@ -2327,6 +2509,7 @@ export const rtcP2pPlugin = definePlugin({
       );
       const m = rows[0];
       if (!m) return null;
+      if (!(await canAccessMeeting(m, principal))) return null;
       const count = activePeersByMeeting.get(m.id)?.size ?? 0;
       return {
         title: m.room_name,

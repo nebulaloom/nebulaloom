@@ -435,12 +435,24 @@ export class BlobStorageService {
     return { meta, chunk: full.data.subarray(start, end + 1) };
   }
 
-  async listObjects(workspaceId: string, limit = 50): Promise<StoredBlobMeta[]> {
-    const rows = await this.db.coreQuery<BlobRow>(
-      `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
-       FROM core_storage_blobs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2`,
-      [workspaceId, limit]
-    );
+  async listObjects(
+    workspaceId: string,
+    limit = 50,
+    uploadedBy?: string
+  ): Promise<StoredBlobMeta[]> {
+    const rows = uploadedBy
+      ? await this.db.coreQuery<BlobRow>(
+          `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
+           FROM core_storage_blobs
+           WHERE workspace_id = $1 AND uploaded_by = $2
+           ORDER BY created_at DESC LIMIT $3`,
+          [workspaceId, uploadedBy, limit]
+        )
+      : await this.db.coreQuery<BlobRow>(
+          `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
+           FROM core_storage_blobs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2`,
+          [workspaceId, limit]
+        );
     return rows.map((r) => this.toMeta(r));
   }
 

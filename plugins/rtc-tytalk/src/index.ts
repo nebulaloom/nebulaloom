@@ -573,6 +573,15 @@ export const rtcTytalkPlugin = definePlugin({
       CREATE INDEX IF NOT EXISTS idx_call_invites_callee_status ON call_invites(callee_id, status);
       CREATE INDEX IF NOT EXISTS idx_call_invites_meeting ON call_invites(meeting_id);
 
+      CREATE TABLE IF NOT EXISTS meeting_participants (
+        meeting_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (meeting_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_meeting_participants_user
+        ON meeting_participants(user_id);
+
       CREATE TABLE IF NOT EXISTS meeting_shared_files (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -1478,7 +1487,128 @@ export const rtcTytalkPlugin = definePlugin({
       return map.size;
     };
 
+    const recordedParticipants = new Set<string>();
+
+    const recordParticipantMembership = async (meetingId: string, userId: string): Promise<void> => {
+      const key = `${meetingId}:${userId}`;
+      if (recordedParticipants.has(key)) return;
+      recordedParticipants.add(key);
+      await ctx.db
+        .query(
+          `INSERT INTO meeting_participants (meeting_id, user_id)
+           VALUES ($1, $2)
+           ON CONFLICT (meeting_id, user_id) DO NOTHING`,
+          [meetingId, userId]
+        )
+        .catch(() => {
+          recordedParticipants.delete(key);
+        });
+    };
+
+    const getAccessibleChannelIds = async (
+      principal: Parameters<typeof ctx.security.assertPermission>[0]
+    ): Promise<Set<string>> => {
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (!messaging) return new Set<string>();
+      const channels = await messaging
+        .listChannelsForUser(principal.id, principal.workspaceId)
+        .catch(() => []);
+      return new Set(channels.map((c) => c.id));
+    };
+
+    const canAccessMeeting = async (
+      row: TytalkMeetingRow,
+      principal: Parameters<typeof ctx.security.assertPermission>[0],
+      accessibleChannelIds?: Set<string>
+    ): Promise<boolean> => {
+      if (row.workspace_id !== principal.workspaceId) return false;
+      if (row.host_id === principal.id) return true;
+      if (activeParticipants.get(row.id)?.has(principal.id)) return true;
+
+      const partRows = await ctx.db.query<{ user_id: string }>(
+        'SELECT user_id FROM meeting_participants WHERE meeting_id = $1 AND user_id = $2 LIMIT 1',
+        [row.id, principal.id]
+      );
+      if (partRows.length > 0) return true;
+
+      const invRows = await ctx.db.query<{ id: string }>(
+        'SELECT id FROM call_invites WHERE meeting_id = $1 AND (callee_id = $2 OR inviter_id = $2) LIMIT 1',
+        [row.id, principal.id]
+      );
+      if (invRows.length > 0) return true;
+
+      if (row.channel_id) {
+        const chSet = accessibleChannelIds ?? (await getAccessibleChannelIds(principal));
+        if (chSet.has(row.channel_id)) return true;
+      }
+      return false;
+    };
+
+    const assertCanAccessMeeting = async (
+      row: TytalkMeetingRow,
+      principal: Parameters<typeof ctx.security.assertPermission>[0],
+      message = '无权访问他人的私密会议或通话'
+    ): Promise<void> => {
+      if (!(await canAccessMeeting(row, principal))) {
+        const err = new Error(message);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    };
+
+    const resolveMeetingEventRecipients = async (
+      row: TytalkMeetingRow
+    ): Promise<string[] | undefined> => {
+      const targets = new Set<string>([row.host_id]);
+      const activeMap = activeParticipants.get(row.id);
+      if (activeMap) {
+        for (const uid of activeMap.keys()) targets.add(uid);
+      }
+      const mediaMap = participantMediaStates.get(row.id);
+      if (mediaMap) {
+        for (const st of mediaMap.values()) {
+          if (st.userId) targets.add(st.userId);
+        }
+      }
+      const [partRows, invRows] = await Promise.all([
+        ctx.db
+          .query<{ user_id: string }>(
+            'SELECT user_id FROM meeting_participants WHERE meeting_id = $1',
+            [row.id]
+          )
+          .catch(() => []),
+        ctx.db
+          .query<{ callee_id: string; inviter_id: string }>(
+            'SELECT callee_id, inviter_id FROM call_invites WHERE meeting_id = $1',
+            [row.id]
+          )
+          .catch(() => []),
+      ]);
+      for (const p of partRows) targets.add(p.user_id);
+      for (const inv of invRows) {
+        targets.add(inv.callee_id);
+        targets.add(inv.inviter_id);
+      }
+      if (row.channel_id) {
+        const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+        if (messaging) {
+          const chs = await messaging
+            .listChannelsForUser(row.host_id, row.workspace_id)
+            .catch(() => []);
+          const ch = chs.find((c) => c.id === row.channel_id);
+          if (ch) {
+            if (ch.memberIds.includes('*')) {
+              return undefined;
+            }
+            for (const mid of ch.memberIds) targets.add(mid);
+          }
+        }
+      }
+      return Array.from(targets);
+    };
+
     const markParticipantActive = async (meetingId: string, userId: string): Promise<number> => {
+      await recordParticipantMembership(meetingId, userId);
       if (ctx.ephemeral) {
         await ctx.ephemeral.hset(
           `participants:${meetingId}`,
@@ -1583,13 +1713,19 @@ export const rtcTytalkPlugin = definePlugin({
         reason: EndMeetingReason;
       }
     ) => {
+      const endRecipients = await resolveMeetingEventRecipients(existing);
       await clearParticipants(existing.id);
       if (activeStageByMeeting.has(existing.id)) {
         activeStageByMeeting.delete(existing.id);
-        ctx.events.publish('rtc.meeting.stage_doc_changed', {
-          meetingId: existing.id,
-          stage: null,
-        });
+        ctx.events.publish(
+          'rtc.meeting.stage_doc_changed',
+          {
+            meetingId: existing.id,
+            stage: null,
+          },
+          endRecipients,
+          existing.workspace_id
+        );
       }
       endedReasons.set(existing.id, options.reason);
       if (endedReasons.size > 500) {
@@ -1668,12 +1804,17 @@ export const rtcTytalkPlugin = definePlugin({
         metadata: { roomId: updated.tytalk_room_id, reason: options.reason },
       });
       const serialized = await serializeMeeting(updated, options.actor.id);
-      ctx.events.publish('rtc.tytalk.ended', {
-        ...serialized,
-        endReason: options.reason,
-        endedByName: options.actor.displayName,
-        ...(endCard ? { updatedCard: endCard } : {}),
-      });
+      ctx.events.publish(
+        'rtc.tytalk.ended',
+        {
+          ...serialized,
+          endReason: options.reason,
+          endedByName: options.actor.displayName,
+          ...(endCard ? { updatedCard: endCard } : {}),
+        },
+        endRecipients,
+        updated.workspace_id
+      );
       return serialized;
     };
 
@@ -2147,11 +2288,17 @@ export const rtcTytalkPlugin = definePlugin({
         publicJoinEnabled: true,
       };
       const serialized = await serializeMeeting(saved, principal.id);
-      ctx.events.publish('rtc.tytalk.started', serialized);
-      ctx.events.publish('rtc.tytalk.roster', {
-        meetingId: saved.id,
-        participants: initialParticipants,
-      });
+      const startRecipients = await resolveMeetingEventRecipients(saved);
+      ctx.events.publish('rtc.tytalk.started', serialized, startRecipients, saved.workspace_id);
+      ctx.events.publish(
+        'rtc.tytalk.roster',
+        {
+          meetingId: saved.id,
+          participants: initialParticipants,
+        },
+        startRecipients,
+        saved.workspace_id
+      );
       return { meeting: serialized, session };
     };
 
@@ -2184,6 +2331,26 @@ export const rtcTytalkPlugin = definePlugin({
 
       const targetRoomId = row?.tytalk_room_id || roomId;
       if (!targetRoomId) throw new Error('缺少 TyTalk roomId');
+      if (row) {
+        const hasAccess = await canAccessMeeting(row, principal);
+        if (!hasAccess) {
+          const canJoinAdhocByRoomCode =
+            row.mode === 'meeting' &&
+            !row.channel_id &&
+            !meetingId &&
+            Boolean(roomId) &&
+            roomId === row.tytalk_room_id;
+          if (!canJoinAdhocByRoomCode) {
+            const err = new Error(
+              row.mode === 'call'
+                ? '无权加入他人的私密通话'
+                : '无权加入该私密会议，请先获取会议号或邀请链接'
+            );
+            err.name = 'PermissionDeniedError';
+            throw err;
+          }
+        }
+      }
       if (row && row.status === 'ended') {
         // Self-heal any stale interactive card in IM so the ended state is reflected immediately
         if (row.card_id) {
@@ -2242,18 +2409,34 @@ export const rtcTytalkPlugin = definePlugin({
           updatedAt: nowMs,
         });
         initialParticipants = listMeetingMediaStates(row.id);
-        ctx.events.publish('rtc.tytalk.participants', {
-          meetingId: row.id,
-          activeCount,
-        });
-        ctx.events.publish('rtc.tytalk.media_state', {
-          meetingId: row.id,
-          state: joinerState,
-        });
-        ctx.events.publish('rtc.tytalk.roster', {
-          meetingId: row.id,
-          participants: initialParticipants,
-        });
+        const joinRecipients = await resolveMeetingEventRecipients(row);
+        ctx.events.publish(
+          'rtc.tytalk.participants',
+          {
+            meetingId: row.id,
+            activeCount,
+          },
+          joinRecipients,
+          row.workspace_id
+        );
+        ctx.events.publish(
+          'rtc.tytalk.media_state',
+          {
+            meetingId: row.id,
+            state: joinerState,
+          },
+          joinRecipients,
+          row.workspace_id
+        );
+        ctx.events.publish(
+          'rtc.tytalk.roster',
+          {
+            meetingId: row.id,
+            participants: initialParticipants,
+          },
+          joinRecipients,
+          row.workspace_id
+        );
       }
 
       let joinPolicy: NebulaMeetingPolicy | undefined;
@@ -2335,6 +2518,7 @@ export const rtcTytalkPlugin = definePlugin({
       );
       const row = rows[0];
       if (!row) throw new Error('未找到该会议');
+      await assertCanAccessMeeting(row, principal, '无权查看该会议的分享信息');
       const shareToken = await ensureMeetingShareToken(row);
       return {
         meetingId: row.id,
@@ -2361,6 +2545,7 @@ export const rtcTytalkPlugin = definePlugin({
       );
       const row = rows[0];
       if (!row) throw new Error('未找到该会议');
+      await assertCanAccessMeeting(row, principal, '无权修改该会议的分享设置');
       const isManager =
         row.host_id === principal.id ||
         principal.roles.includes('owner') ||
@@ -2409,6 +2594,7 @@ export const rtcTytalkPlugin = definePlugin({
       if (!mtg || mtg.status !== 'active') {
         throw new Error('当前通话已结束或不存在，无法继续呼叫成员');
       }
+      await assertCanAccessMeeting(mtg, principal, '仅当前通话成员可邀请其他成员加入');
       const callType: 'audio' | 'video' = mtg.call_type === 'audio' ? 'audio' : 'video';
       const invites = await createAndDispatchInvites({
         meeting: mtg,
@@ -2460,7 +2646,12 @@ export const rtcTytalkPlugin = definePlugin({
           [invite.id]
         );
         const updated = serializeInvite(updatedRows[0]!);
-        ctx.events.publish('rtc.call.declined', updated);
+        ctx.events.publish(
+          'rtc.call.declined',
+          updated,
+          [updated.inviterId, updated.calleeId],
+          invite.workspace_id
+        );
         const mtgRows = await ctx.db.query<TytalkMeetingRow>(
           'SELECT * FROM meetings WHERE id = $1',
           [invite.meeting_id]
@@ -2498,7 +2689,12 @@ export const rtcTytalkPlugin = definePlugin({
         principal,
         { joinSource: 'callee_accept', callTypeOverride: updated.callType }
       );
-      ctx.events.publish('rtc.call.answered', updated);
+      ctx.events.publish(
+        'rtc.call.answered',
+        updated,
+        [updated.inviterId, updated.calleeId],
+        invite.workspace_id
+      );
       return {
         accepted: true,
         status: 'accepted' as const,
@@ -2533,6 +2729,13 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meetingId = String(payload.meetingId ?? '').trim();
       if (!meetingId) return { invites: [] };
+      const mtgRows = await ctx.db.query<TytalkMeetingRow>(
+        'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1',
+        [meetingId, principal.workspaceId]
+      );
+      const mtg = mtgRows[0];
+      if (!mtg) return { invites: [] };
+      await assertCanAccessMeeting(mtg, principal, '无权查看他人通话的呼叫记录');
       const rows = await ctx.db.query<CallInviteRow>(
         `SELECT * FROM call_invites WHERE meeting_id = $1 ORDER BY created_at DESC LIMIT 50`,
         [meetingId]
@@ -2822,9 +3025,25 @@ export const rtcTytalkPlugin = definePlugin({
 
     ctx.actions.register('list_meetings', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const accessibleChannelIds = Array.from(await getAccessibleChannelIds(principal));
       const rows = await ctx.db.query<TytalkMeetingRow>(
-        'SELECT * FROM meetings WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 30',
-        [principal.workspaceId]
+        `SELECT * FROM meetings m
+         WHERE m.workspace_id = $1
+           AND (
+             m.host_id = $2
+             OR EXISTS (
+               SELECT 1 FROM meeting_participants mp
+               WHERE mp.meeting_id = m.id AND mp.user_id = $2
+             )
+             OR EXISTS (
+               SELECT 1 FROM call_invites ci
+               WHERE ci.meeting_id = m.id AND (ci.callee_id = $2 OR ci.inviter_id = $2)
+             )
+             OR (m.channel_id IS NOT NULL AND m.channel_id = ANY($3::text[]))
+           )
+         ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.created_at DESC
+         LIMIT 30`,
+        [principal.workspaceId, principal.id, accessibleChannelIds]
       );
       const meetings = await Promise.all(rows.map((r) => serializeMeeting(r, principal.id)));
       return { meetings };
@@ -2833,15 +3052,19 @@ export const rtcTytalkPlugin = definePlugin({
     // -----------------------------------------------------------------------
     // In-Meeting File Sharing (Mode A: File Drawer) & Stage Presentation (Mode B)
     // -----------------------------------------------------------------------
-    const loadWorkspaceMeeting = async (meetingId: string, workspaceId: string) => {
+    const loadWorkspaceMeeting = async (
+      meetingId: string,
+      principal: Parameters<typeof ctx.security.assertPermission>[0]
+    ) => {
       const cleanId = meetingId.trim();
       if (!cleanId) throw new Error('缺少 meetingId');
       const rows = await ctx.db.query<TytalkMeetingRow>(
         'SELECT * FROM meetings WHERE id = $1 AND workspace_id = $2',
-        [cleanId, workspaceId]
+        [cleanId, principal.workspaceId]
       );
       const meeting = rows[0];
       if (!meeting) throw new Error('未找到目标会议');
+      await assertCanAccessMeeting(meeting, principal, '无权访问该会议的共享文件与演示舞台');
       return meeting;
     };
 
@@ -2859,7 +3082,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       const rows = await ctx.db.query<MeetingSharedFileRow>(
         `SELECT * FROM meeting_shared_files
@@ -2879,7 +3102,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       if (meeting.status !== 'active') {
         throw new Error('当前会议已结束，无法继续共享文件');
@@ -3056,7 +3279,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       const fileId = String(payload.fileId ?? '').trim();
       if (!fileId) throw new Error('缺少 fileId');
@@ -3111,7 +3334,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       if (meeting.status !== 'active') {
         throw new Error('当前会议已结束，无法投屏演示文件');
@@ -3174,7 +3397,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       const stage = activeStageByMeeting.get(meeting.id);
       if (!stage) {
@@ -3229,7 +3452,7 @@ export const rtcTytalkPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const meeting = await loadWorkspaceMeeting(
         String(payload.meetingId ?? ''),
-        principal.workspaceId
+        principal
       );
       const current = activeStageByMeeting.get(meeting.id);
       if (!current) {
@@ -3697,6 +3920,7 @@ export const rtcTytalkPlugin = definePlugin({
       );
       const m = rows[0];
       if (!m) return null;
+      if (!(await canAccessMeeting(m, principal))) return null;
       return {
         title: m.room_name,
         subtitle: `发起人：${m.host_name} · 房间 ${m.tytalk_room_id}`,

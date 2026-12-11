@@ -364,12 +364,39 @@ export const openclawPlugin = definePlugin({
       groupTriggerMode: b.group_trigger_mode === 'all' ? 'all' : 'mention',
     });
 
-    const serializeBot = async (b: OpenClawBotRow) => {
+    const SAFE_BRIDGE_SUMMARY_RE =
+      /^(已向频道|已转发|已投递至 OpenClaw Gateway|Gateway |OpenClaw Channel 未在线|HTTP \d{3}（)/;
+
+    const sanitizeBridgeSummary = (e: OpenClawEventRow): string => {
+      const raw = String(e.summary ?? '').trim();
+      if (SAFE_BRIDGE_SUMMARY_RE.test(raw)) return raw;
+      if (!e.ok) {
+        return e.status_code > 0
+          ? `桥接投递失败（HTTP ${e.status_code}）`
+          : '桥接投递异常';
+      }
+      if (e.direction === 'to_openclaw_stream') return '已转发消息至在线连接器（历史正文已脱敏）';
+      if (e.direction === 'to_openclaw_gateway') return '已投递至 OpenClaw Gateway（历史正文已脱敏）';
+      if (e.direction === 'from_openclaw') return '机器人已回复消息（历史正文已脱敏）';
+      return '桥接事件已完成（历史正文已脱敏）';
+    };
+
+    const serializeBot = async (
+      b: OpenClawBotRow,
+      accessibleChannelIds?: Set<string>
+    ) => {
       const hasGatewayToken = Boolean(await ctx.secrets.get(`gw_token:${b.id}`).catch(() => null));
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
-      const channels = messaging ? await messaging.listChannelsForUser(b.id).catch(() => []) : [];
+      const channels = messaging
+        ? await messaging.listChannelsForUser(b.id, b.workspace_id).catch(() => [])
+        : [];
       const joinedGroups = channels
-        .filter((c) => c.type === 'group' && c.memberIds.includes(b.id))
+        .filter(
+          (c) =>
+            c.type === 'group' &&
+            c.memberIds.includes(b.id) &&
+            (!accessibleChannelIds || accessibleChannelIds.has(c.id))
+        )
         .map((c) => ({ id: c.id, name: c.name }));
       const streamCount = streamClients.get(b.id)?.size ?? 0;
 
@@ -432,7 +459,7 @@ export const openclawPlugin = definePlugin({
           senderName: bot.name,
           card: validCard,
         });
-        summary = `[Card] ${validCard.header.title}`;
+        summary = '已向频道投递交互卡片';
       } else {
         const text = String(input.text ?? '').trim();
         if (!text) throw new Error('消息文本 text 或 card 不能同时为空');
@@ -443,7 +470,7 @@ export const openclawPlugin = definePlugin({
           text,
           replyToId: input.replyToId,
         });
-        summary = text.slice(0, 120);
+        summary = `已向频道回复消息（${text.length} 字符）`;
       }
 
       await ctx.db.query(
@@ -600,7 +627,7 @@ export const openclawPlugin = definePlugin({
             ok: false,
             statusCode: res.status,
             latencyMs: Date.now() - start,
-            summary: `HTTP ${res.status}: ${textBody.slice(0, 160)}`,
+            summary: `HTTP ${res.status}（Gateway 返回异常）`,
           });
           return;
         }
@@ -624,7 +651,9 @@ export const openclawPlugin = definePlugin({
           ok: true,
           statusCode: res.status,
           latencyMs: Date.now() - start,
-          summary: replyText ? `同步回复 ${replyText.slice(0, 90)}` : '已投递至 OpenClaw Gateway',
+          summary: replyText
+            ? `Gateway 同步回复成功（${replyText.length} 字符）`
+            : '已投递至 OpenClaw Gateway',
         });
 
             if (replyText) {
@@ -761,7 +790,10 @@ export const openclawPlugin = definePlugin({
               ok: true,
               statusCode: 200,
               latencyMs: 0,
-              summary: `${event.senderName}: ${cleanText.slice(0, 100)}`,
+              summary:
+                event.channelType === 'direct'
+                  ? '已转发单聊消息至在线连接器'
+                  : '已转发群聊消息至在线连接器',
             });
           } else if (bot.gateway_url) {
             const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
@@ -942,35 +974,56 @@ export const openclawPlugin = definePlugin({
 
     ctx.actions.register('list_bots', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'openclaw.read');
+      const canManage =
+        principal.permissions.includes('*') ||
+        ctx.security.checkPermission(principal, 'openclaw.manage').allowed;
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      const viewerChannels = messaging
+        ? await messaging.listChannelsForUser(principal.id, principal.workspaceId).catch(() => [])
+        : [];
+      const accessibleChannelIds = new Set(viewerChannels.map((c) => c.id));
+
       const [botRows, eventRows] = await Promise.all([
         ctx.db.query<OpenClawBotRow>(
           'SELECT * FROM openclaw_bots WHERE workspace_id = $1 ORDER BY created_at DESC',
           [principal.workspaceId]
         ),
-        ctx.db.query<OpenClawEventRow>(
-          'SELECT * FROM openclaw_events WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 40',
-          [principal.workspaceId]
-        ),
+        canManage
+          ? ctx.db.query<OpenClawEventRow>(
+              'SELECT * FROM openclaw_events WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 80',
+              [principal.workspaceId]
+            )
+          : Promise.resolve([] as OpenClawEventRow[]),
       ]);
-      const bots = await Promise.all(botRows.map(serializeBot));
-      const events = eventRows.map((e) => ({
-        id: e.id,
-        botId: e.bot_id,
-        botName: e.bot_name,
-        direction: e.direction,
-        channelId: e.channel_id,
-        ok: Boolean(e.ok),
-        statusCode: Number(e.status_code),
-        latencyMs: Number(e.latency_ms),
-        summary: e.summary,
-        createdAt: typeof e.created_at === 'string' ? e.created_at : e.created_at.toISOString(),
-      }));
+      const bots = await Promise.all(
+        botRows.map((b) => serializeBot(b, accessibleChannelIds))
+      );
+      // Privacy rule:
+      //  - Non-managers never see bridge event logs (`events: []`).
+      //  - Managers only see telemetry for channels they are a member of (never other users' private DMs/groups),
+      //    and all legacy summaries containing message content are redacted on read.
+      const events = canManage
+        ? eventRows
+            .filter((e) => !e.channel_id || accessibleChannelIds.has(e.channel_id))
+            .slice(0, 30)
+            .map((e) => ({
+              id: e.id,
+              botId: e.bot_id,
+              botName: e.bot_name,
+              direction: e.direction,
+              channelId: e.channel_id,
+              ok: Boolean(e.ok),
+              statusCode: Number(e.status_code),
+              latencyMs: Number(e.latency_ms),
+              summary: sanitizeBridgeSummary(e),
+              createdAt:
+                typeof e.created_at === 'string' ? e.created_at : e.created_at.toISOString(),
+            }))
+        : [];
       return {
         bots,
         events,
-        canManage:
-          principal.permissions.includes('*') ||
-          ctx.security.checkPermission(principal, 'openclaw.manage').allowed,
+        canManage,
       };
     });
 

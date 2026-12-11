@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Lock,
   PhoneCall,
   Play,
   QrCode,
@@ -89,6 +92,7 @@ export function RtcP2pView({
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<IceProbeResult | null>(null);
   const [shareTarget, setShareTarget] = useState<P2pMeetingRecord | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
@@ -477,11 +481,17 @@ export function RtcP2pView({
 
         {/* Active P2P Rooms */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Wifi className="w-4 h-4 text-emerald-400" />
-              {l('进行中的免费 P2P 房间', 'Active Free P2P Rooms')} ({activeMeetings.length})
-            </h2>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Wifi className="w-4 h-4 text-emerald-400" />
+                {l('进行中的免费 P2P 房间', 'Active Free P2P Rooms')} ({activeMeetings.length})
+              </h2>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                <Lock className="w-3 h-3" />
+                {l('仅显示与你相关的房间', 'Scoped to your rooms')}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => void loadAll()}
@@ -558,27 +568,52 @@ export function RtcP2pView({
           )}
         </div>
 
-        {/* Past Rooms History */}
+        {/* Personal Past Rooms History (collapsed by default) */}
         {pastMeetings.length > 0 && (
-          <div className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-slate-300">
-              {l('最近通话与会议记录', 'Recent P2P Calls & Meetings')}
-            </h2>
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 divide-y divide-slate-800/70">
-              {pastMeetings.map((m) => (
-                <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="text-slate-200 font-medium truncate">{m.roomName}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {m.hostName} · {new Date(m.createdAt).toLocaleString()}
+          <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {showHistory ? (
+                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                )}
+                <span className="text-xs font-semibold text-slate-300 truncate">
+                  {l(
+                    `我参与的最近通话与会议记录（${pastMeetings.length}）`,
+                    `My Recent Calls & Meetings (${pastMeetings.length})`
+                  )}
+                </span>
+                <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-slate-500">
+                  <Lock className="w-3 h-3" />
+                  {l('仅展示你发起、受邀或所属群聊的记录', 'Only your own & shared-group records')}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 shrink-0">
+                {showHistory ? l('收起', 'Hide') : l('展开查看', 'Show')}
+              </span>
+            </button>
+            {showHistory && (
+              <div className="divide-y divide-slate-800/70 border-t border-slate-800/70">
+                {pastMeetings.map((m) => (
+                  <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="text-slate-200 font-medium truncate">{m.roomName}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {m.hostName} · {new Date(m.createdAt).toLocaleString()}
+                      </div>
                     </div>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 shrink-0">
+                      {l('已结束', 'Ended')}
+                    </span>
                   </div>
-                  <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 shrink-0">
-                    {l('已结束', 'Ended')}
-                  </span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       {shareTarget && (

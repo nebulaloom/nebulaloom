@@ -648,11 +648,48 @@ export const minutesPlugin = definePlugin({
       providerKey: 'official.minutes',
     });
 
+    const getAccessibleChannelIds = async (
+      principal: Parameters<typeof ctx.security.assertPermission>[0]
+    ): Promise<Set<string>> => {
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (!messaging) return new Set<string>();
+      const channels = await messaging
+        .listChannelsForUser(principal.id, principal.workspaceId)
+        .catch(() => []);
+      return new Set(channels.map((c) => c.id));
+    };
+
+    const canAccessMinute = async (
+      minute: MeetingMinuteRecord,
+      principal: Parameters<typeof ctx.security.assertPermission>[0],
+      accessibleChannelIds?: Set<string>
+    ): Promise<boolean> => {
+      if (minute.workspaceId !== principal.workspaceId) return false;
+      if (minute.createdBy === principal.id || minute.createdBy === 'system') return true;
+      if (minute.channelId) {
+        const chSet = accessibleChannelIds ?? (await getAccessibleChannelIds(principal));
+        if (chSet.has(minute.channelId)) return true;
+      }
+      return false;
+    };
+
+    const assertCanAccessMinute = async (
+      minute: MeetingMinuteRecord,
+      principal: Parameters<typeof ctx.security.assertPermission>[0]
+    ): Promise<void> => {
+      if (!(await canAccessMinute(minute, principal))) {
+        const err = new Error('无权访问他人的私密会议纪要');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    };
+
     // Entity Preview
     ctx.entities.registerPreviewResolver('minute', async (minuteId, { workspaceId, principal }) => {
       if (!ctx.security.checkPermission(principal, 'minutes.read').allowed) return null;
       const m = await loadMinute(workspaceId, minuteId);
       if (!m) return null;
+      if (!(await canAccessMinute(m, principal))) return null;
       return {
         title: `🎙️ ${m.title}`,
         subtitle: `${m.segments.length} 段发言 · ${m.actionItems.length} 项待办`,
@@ -667,9 +704,17 @@ export const minutesPlugin = definePlugin({
     ctx.search.registerProvider(async (query, principal) => {
       if (!ctx.security.checkPermission(principal, 'minutes.read').allowed) return [];
       const q = query.trim().toLowerCase();
+      const accessibleChannelIds = Array.from(await getAccessibleChannelIds(principal));
       const rows = await ctx.db.query<MinuteDbRow>(
-        'SELECT * FROM meeting_minutes WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 50',
-        [principal.workspaceId]
+        `SELECT * FROM meeting_minutes
+         WHERE workspace_id = $1
+           AND (
+             created_by = $2
+             OR created_by = 'system'
+             OR (channel_id IS NOT NULL AND channel_id = ANY($3::text[]))
+           )
+         ORDER BY updated_at DESC LIMIT 50`,
+        [principal.workspaceId, principal.id, accessibleChannelIds]
       );
       return rows
         .map(rowToMinute)
@@ -699,9 +744,17 @@ export const minutesPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'minutes.read');
       await ensureStarterMinute(principal.workspaceId);
       const q = String(payload.search ?? '').trim().toLowerCase();
+      const accessibleChannelIds = Array.from(await getAccessibleChannelIds(principal));
       const rows = await ctx.db.query<MinuteDbRow>(
-        'SELECT * FROM meeting_minutes WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 80',
-        [principal.workspaceId]
+        `SELECT * FROM meeting_minutes
+         WHERE workspace_id = $1
+           AND (
+             created_by = $2
+             OR created_by = 'system'
+             OR (channel_id IS NOT NULL AND channel_id = ANY($3::text[]))
+           )
+         ORDER BY created_at DESC LIMIT 80`,
+        [principal.workspaceId, principal.id, accessibleChannelIds]
       );
       let list = rows.map(rowToMinute);
       if (q) {
@@ -720,6 +773,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const selfUri = buildResourceUri({
         workspaceId: principal.workspaceId,
         pluginId: 'official.minutes',
@@ -774,6 +828,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const text = String(payload.text ?? '').trim();
       if (!text) throw new Error('发言内容不能为空');
       const speaker = String(payload.speaker ?? principal.displayName).trim() || principal.displayName;
@@ -799,6 +854,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
 
       const title = payload.title !== undefined ? String(payload.title).trim() || minute.title : minute.title;
       const summary = payload.summary !== undefined ? String(payload.summary) : minute.summary;
@@ -833,6 +889,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const extracted = await runSmartSummarize(minute.title, minute.segments);
       await ctx.db.query(
         `UPDATE meeting_minutes
@@ -858,6 +915,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const tasksCap = ctx.capabilities.get<TasksCapabilityV1>('cap:tasks/v1');
       if (!tasksCap) throw new Error('待办任务插件尚未启用');
 
@@ -919,6 +977,7 @@ export const minutesPlugin = definePlugin({
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const docsCap = ctx.capabilities.get<DocsCapabilityV1>('cap:docs/v1');
       if (!docsCap) throw new Error('知识库文档插件尚未启用');
       const minuteUri = buildResourceUri({
@@ -959,6 +1018,7 @@ export const minutesPlugin = definePlugin({
       if (!channelId) throw new Error('请选择目标群聊');
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (!messaging) throw new Error('消息插件尚未启用');
 
@@ -996,6 +1056,9 @@ export const minutesPlugin = definePlugin({
     ctx.actions.register('delete_minute', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'minutes.delete');
       const minuteId = String(payload.minuteId ?? '').trim();
+      const minute = await loadMinute(principal.workspaceId, minuteId);
+      if (!minute) return { ok: true, minuteId };
+      await assertCanAccessMinute(minute, principal);
       await ctx.db.query('DELETE FROM meeting_minutes WHERE id = $1 AND workspace_id = $2', [
         minuteId,
         principal.workspaceId,
@@ -1007,10 +1070,37 @@ export const minutesPlugin = definePlugin({
     // ─── AI Tools ───
 
     ctx.tools.register('list_meeting_minutes', async (args, { principal }) => {
+      ctx.security.assertPermission(principal, 'minutes.read');
+      const accessibleChannelIds = Array.from(await getAccessibleChannelIds(principal));
+      const limit = Math.max(1, Math.min(50, args.limit ? Number(args.limit) : 15));
+      const rows = await ctx.db.query<MinuteDbRow>(
+        `SELECT * FROM meeting_minutes
+         WHERE workspace_id = $1
+           AND (
+             created_by = $2
+             OR created_by = 'system'
+             OR (channel_id IS NOT NULL AND channel_id = ANY($3::text[]))
+           )
+         ORDER BY created_at DESC LIMIT $4`,
+        [principal.workspaceId, principal.id, accessibleChannelIds, limit]
+      );
       return {
-        minutes: await minutesCapability.listMinutes({
-          workspaceId: principal.workspaceId,
-          limit: args.limit ? Number(args.limit) : 15,
+        minutes: rows.map((r) => {
+          const m = rowToMinute(r);
+          return {
+            id: m.id,
+            title: m.title,
+            status: m.status,
+            summary: m.summary,
+            createdAt: m.createdAt,
+            uri: buildResourceUri({
+              workspaceId: principal.workspaceId,
+              pluginId: 'official.minutes',
+              entityType: 'minute',
+              entityId: m.id,
+            }),
+            route: `/minutes?id=${m.id}`,
+          };
         }),
       };
     });
@@ -1028,9 +1118,11 @@ export const minutesPlugin = definePlugin({
     });
 
     ctx.tools.register('summarize_meeting_minute', async (args, { principal }) => {
+      ctx.security.assertPermission(principal, 'minutes.write');
       const minuteId = String(args.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
       if (!minute) throw new Error('会议纪要不存在');
+      await assertCanAccessMinute(minute, principal);
       const extracted = await runSmartSummarize(minute.title, minute.segments);
       await ctx.db.query(
         `UPDATE meeting_minutes

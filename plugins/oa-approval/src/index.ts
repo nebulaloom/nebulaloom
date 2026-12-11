@@ -248,10 +248,18 @@ export const oaApprovalPlugin = definePlugin({
 
     ctx.actions.register('list_approvals', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'oa.approval.read');
-      const rows = await ctx.db.query<ApprovalRow>(
-        'SELECT * FROM approvals WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 100',
-        [principal.workspaceId]
-      );
+      const canApprove =
+        principal.permissions.includes('*') ||
+        ctx.security.checkPermission(principal, 'oa.approval.approve').allowed;
+      const rows = canApprove
+        ? await ctx.db.query<ApprovalRow>(
+            'SELECT * FROM approvals WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 100',
+            [principal.workspaceId]
+          )
+        : await ctx.db.query<ApprovalRow>(
+            'SELECT * FROM approvals WHERE workspace_id = $1 AND applicant_id = $2 ORDER BY created_at DESC LIMIT 100',
+            [principal.workspaceId, principal.id]
+          );
       return { approvals: rows.map(serializeRow) };
     });
 
@@ -266,7 +274,12 @@ export const oaApprovalPlugin = definePlugin({
         principal.workspaceId === 'ws_default'
           ? 'chn_general'
           : `chn_general_${principal.workspaceId}`;
-      const channelId = payload.channelId ? String(payload.channelId) : defaultChannel;
+      const channelId =
+        payload.channelId === null || payload.channelId === ''
+          ? null
+          : payload.channelId
+            ? String(payload.channelId)
+            : defaultChannel;
       const cardId = `card_${id}`;
 
       const rows = await ctx.db.query<ApprovalRow>(
@@ -349,6 +362,10 @@ export const oaApprovalPlugin = definePlugin({
       );
       const ap = rows[0];
       if (!ap) return null;
+      const canApprove =
+        principal.permissions.includes('*') ||
+        ctx.security.checkPermission(principal, 'oa.approval.approve').allowed;
+      if (!canApprove && ap.applicant_id !== principal.id) return null;
       return {
         title: `审批：${ap.title}`,
         subtitle: `申请人：${ap.applicant_name} · ¥${ap.amount}`,

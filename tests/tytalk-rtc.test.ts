@@ -379,13 +379,19 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(card?.card?.header.badge).toBe('已结束');
 
     // 5. DM channel (chn_dm_*) started via `start_meeting`: as soon as peer leaves, auto-ends immediately with `peer_left`!
+    const dmChan = await bundle.kernel.invokeAction<{ channel: { id: string } }>(
+      'official.im',
+      'create_direct',
+      { targetUserId: admin.id },
+      test1
+    );
     const dmStarted = await bundle.kernel.invokeAction<{
       meeting: { id: string; roomId: string };
       session: { role: string };
     }>(
       'official.rtc-tytalk',
       'start_meeting',
-      { channelId: 'chn_dm_test1_admin', roomName: '1对1 私聊视频' },
+      { channelId: dmChan.channel.id, roomName: '1对1 私聊视频' },
       test1
     );
     await bundle.kernel.invokeAction(
