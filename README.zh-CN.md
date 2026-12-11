@@ -13,7 +13,7 @@
 *一个客户端承载聊天、音视频、知识库、待办、审批、AI 机器人与自动化流程 — 新业务随时以插件扩展，永不过时。*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v0.1.10-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v0.1.11-4F46E5?style=flat-square" /></a>
   <a href="https://test.nebulaloom.com"><img alt="在线体验" src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-test.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="支持平台" src="https://img.shields.io/badge/%E5%85%A8%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="授权协议" src="https://img.shields.io/badge/%E6%8E%88%E6%9D%83-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
