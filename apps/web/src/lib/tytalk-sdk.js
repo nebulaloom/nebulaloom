@@ -72,31 +72,41 @@ function applyVideoReceiverHints(receiver) {
 }
 
 /**
- * Reorders video codecs on screen-share PeerConnection to prefer VP8 first (keeping H264 and
- * all other codecs as seamless fallback). Software libvpx VP8 completely avoids Android
- * Qualcomm/MediaTek hardware H.264 MediaCodec macroblock corruption on dynamic screen shares.
+ * Reorders video codecs on screen-share PeerConnection to prefer VP9 first (Screen Content Coding
+ * for ultra-sharp desktop text, software libvpx avoiding Android Qualcomm/MediaTek H.264 MediaCodec
+ * macroblock corruption), followed by VP8 and H.264 as seamless fallback.
  */
-function preferScreenShareCodecs(pc) {
+function preferScreenShareCodecs(pc, direction = 'send') {
   try {
     if (!pc || typeof pc.getTransceivers !== 'function') return;
-    if (typeof globalThis.RTCRtpSender === 'undefined' || typeof globalThis.RTCRtpSender.getCapabilities !== 'function') {
+    const capProvider = direction === 'recv' ? globalThis.RTCRtpReceiver : globalThis.RTCRtpSender;
+    if (!capProvider || typeof capProvider.getCapabilities !== 'function') {
       return;
     }
-    const caps = globalThis.RTCRtpSender.getCapabilities('video');
+    const caps = capProvider.getCapabilities('video');
     if (!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) return;
+    const vp9 = [];
     const vp8 = [];
     const h264 = [];
     const others = [];
     for (const c of caps.codecs) {
       const mime = (c.mimeType || '').toLowerCase();
-      if (mime === 'video/vp8') vp8.push(c);
+      if (mime === 'video/vp9') vp9.push(c);
+      else if (mime === 'video/vp8') vp8.push(c);
       else if (mime === 'video/h264') h264.push(c);
       else others.push(c);
     }
-    if (vp8.length === 0) return;
-    const ordered = [...vp8, ...h264, ...others];
-    for (const tr of pc.getTransceivers()) {
-      if (tr && tr.sender && tr.sender.track && tr.sender.track.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
+    if (vp9.length === 0 && vp8.length === 0) return;
+    const ordered = [...vp9, ...vp8, ...h264, ...others];
+    const transceivers = pc.getTransceivers() || [];
+    for (let i = 0; i < transceivers.length; i++) {
+      const tr = transceivers[i];
+      if (!tr || typeof tr.setCodecPreferences !== 'function') continue;
+      if (direction === 'send') {
+        if (tr.sender && tr.sender.track && tr.sender.track.kind === 'video') {
+          tr.setCodecPreferences(ordered);
+        }
+      } else if (i === 0) {
         tr.setCodecPreferences(ordered);
       }
     }
@@ -175,6 +185,9 @@ async function tuneSenderBitrate(pc, kind, maxBitrate, opts = {}) {
       params.encodings[0].maxBitrate = maxBitrate;
       if (opts.maxFramerate && Number.isFinite(opts.maxFramerate)) {
         params.encodings[0].maxFramerate = opts.maxFramerate;
+      }
+      if (opts.scaleResolutionDownBy && Number.isFinite(opts.scaleResolutionDownBy)) {
+        params.encodings[0].scaleResolutionDownBy = opts.scaleResolutionDownBy;
       }
       if (opts.degradationPreference) {
         params.degradationPreference = opts.degradationPreference;
@@ -837,7 +850,34 @@ export class TytalkRoom extends EventTarget {
     const videoSlots = Math.max(1, Math.min(9, opts.videoSlots || this._videoSlots || 5));
     this._videoSlots = videoSlots;
     this.videoSubscribed = true;
-    return this._connectVideoSub(videoSlots);
+    const delays = Array.isArray(opts.retryDelays) ? opts.retryDelays : [350, 900, 1800];
+    let lastErr = null;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      if (!this.videoSubscribed || this._leaving || this._ended) {
+        throw lastErr || new Error('video subscribe cancelled');
+      }
+      try {
+        return await this._connectVideoSub(videoSlots);
+      } catch (err) {
+        lastErr = err;
+        const status = err && typeof err.status === 'number' ? err.status : 0;
+        const transient = status === 0 || status >= 500 || status === 429;
+        if (!transient || attempt >= delays.length) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+      }
+    }
+    const status = lastErr && typeof lastErr.status === 'number' ? lastErr.status : 0;
+    const transient = status === 0 || status >= 500 || status === 429;
+    if (transient && this.videoSubscribed && this.autoReconnect && !this._leaving && !this._ended) {
+      setTimeout(() => {
+        if (this.videoSubscribed && !this._leaving && !this._ended) {
+          this._reconnectVideoSub().catch(() => {});
+        }
+      }, 1500);
+    }
+    throw lastErr;
   }
 
   getVideoStream(slot) {
@@ -892,6 +932,7 @@ export class TytalkRoom extends EventTarget {
     for (let i = 0; i < videoSlots; i++) {
       pc.addTransceiver('video', { direction: 'recvonly' });
     }
+    preferScreenShareCodecs(pc, 'recv');
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitIceGatheringComplete(pc, 1800);
@@ -1064,11 +1105,19 @@ export class TytalkRoom extends EventTarget {
 
     let stream = opts.stream;
     if (!stream) {
-      const videoConstraints = {
-        width: { ideal: 1920, max: 1920 },
-        height: { ideal: 1080, max: 1080 },
-        frameRate: mode === 'video' ? { ideal: 24, max: 30 } : { ideal: 15, max: 30 },
-      };
+      const videoConstraints =
+        mode === 'video'
+          ? {
+              width: { ideal: 1920, max: 1920 },
+              height: { ideal: 1080, max: 1080 },
+              frameRate: { ideal: 24, max: 30 },
+            }
+          : {
+              // Preserve MacBook Retina 16:10 / 2K text clarity instead of non-integer 1080p downscaling.
+              width: { ideal: 2560, max: 2560 },
+              height: { ideal: 1600, max: 1600 },
+              frameRate: { ideal: 15, max: 30 },
+            };
       const audioConstraints = wantAudio
         ? {
             echoCancellation: false,
@@ -1105,14 +1154,12 @@ export class TytalkRoom extends EventTarget {
     const vTrack = stream.getVideoTracks()[0];
     if (vTrack) {
       if ('contentHint' in vTrack) {
-        // Use 'motion' in video mode, and leave general-purpose encoder (blank) in document mode
-        // paired with degradationPreference='maintain-resolution' so Chromium's screencast QP
-        // collapse / LTR macroblock bug never corrupts moving content inside high-clarity shares!
-        try { vTrack.contentHint = mode === 'video' ? 'motion' : ''; } catch {}
+        // Use 'motion' in video mode and 'detail' in document mode to activate VP9 Screen Content Coding.
+        try { vTrack.contentHint = mode === 'video' ? 'motion' : 'detail'; } catch {}
       }
       vTrack.onended = () => { this.stopScreenShare().catch(() => {}); };
       pc.addTrack(vTrack, stream);
-      preferScreenShareCodecs(pc);
+      preferScreenShareCodecs(pc, 'send');
     }
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1132,7 +1179,7 @@ export class TytalkRoom extends EventTarget {
     const bitrateHints =
       mode === 'video'
         ? { minKbps: 550, startKbps: 1100, maxKbps: 2000 }
-        : { minKbps: 650, startKbps: 1200, maxKbps: 2400 };
+        : { minKbps: 650, startKbps: 1500, maxKbps: 3000 };
     const enhancedAnswerSdp = injectRemoteVideoBitrateHints(resp.answer_sdp, bitrateHints);
     try {
       await pc.setRemoteDescription({ type: 'answer', sdp: enhancedAnswerSdp });
@@ -1142,10 +1189,11 @@ export class TytalkRoom extends EventTarget {
     await tuneSenderBitrate(
       pc,
       'video',
-      opts.maxBitrate || (mode === 'video' ? 2000000 : 2400000),
+      opts.maxBitrate || (mode === 'video' ? 2000000 : 3000000),
       {
         degradationPreference: mode === 'video' ? 'balanced' : 'maintain-resolution',
         maxFramerate: mode === 'video' ? 24 : 15,
+        scaleResolutionDownBy: 1,
       }
     );
 
