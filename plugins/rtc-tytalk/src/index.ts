@@ -2179,6 +2179,7 @@ export const rtcTytalkPlugin = definePlugin({
 
       // 2. Mint moderator room token for the meeting host
       const uid = buildTytalkUid(principal.username, principal.id);
+      const hostDisplayName = String(principal.displayName || principal.username || '').trim();
       const minted = await tytalkApiFetch<TytalkTokenResponse>(
         cfg.baseUrl,
         `/api/v1/sdk/rooms/${encodeURIComponent(rm.id)}/token`,
@@ -2186,6 +2187,7 @@ export const rtcTytalkPlugin = definePlugin({
         cfg.appSecret,
         {
           uid,
+          ...(hostDisplayName ? { display_name: hostDisplayName } : {}),
           role: 'moderator',
           ttl_sec: 14400,
         }
@@ -2369,6 +2371,7 @@ export const rtcTytalkPlugin = definePlugin({
       // Strict host rule: ONLY the meeting creator gets moderator role
       const isCreator = Boolean(row && row.host_id === principal.id);
       const uid = buildTytalkUid(principal.username, principal.id);
+      const joinDisplayName = String(principal.displayName || principal.username || '').trim();
 
       const minted = await tytalkApiFetch<TytalkTokenResponse>(
         baseUrl,
@@ -2377,6 +2380,7 @@ export const rtcTytalkPlugin = definePlugin({
         cfg.appSecret,
         {
           uid,
+          ...(joinDisplayName ? { display_name: joinDisplayName } : {}),
           role: isCreator ? 'moderator' : 'speaker',
           ttl_sec: 14400,
         }
@@ -3601,6 +3605,7 @@ export const rtcTytalkPlugin = definePlugin({
           cfg.appSecret,
           {
             uid,
+            ...(displayName ? { display_name: displayName } : {}),
             role: 'speaker',
             ttl_sec: 14400,
           }

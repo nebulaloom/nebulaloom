@@ -737,6 +737,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
   });
 
   it('Supports public web share link (/api/meet/public/:token) for unauthenticated Chrome guests, toggle disable, and token reset', async () => {
+    const seenTokenDisplayNames: string[] = [];
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
@@ -757,6 +758,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
         );
       }
       if (url.includes('/api/v1/sdk/rooms/rm_share_1/token')) {
+        if (body?.display_name) seenTokenDisplayNames.push(String(body.display_name));
         return new Response(
           JSON.stringify({
             room_token: `tok_${String(body?.uid)}_${String(body?.role)}`,
@@ -824,6 +826,8 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(joinJson.session.role).toBe('speaker');
     expect(joinJson.session.roomToken).toContain('_speaker');
     expect(joinJson.session.initialMic).toBe('on');
+    expect(seenTokenDisplayNames).toContain(owner.displayName);
+    expect(seenTokenDisplayNames).toContain('外部访客张三');
 
     // 3. Guest media state & heartbeat appear in room roster
     const mediaRes = await bundle.app.request(`/api/meet/public/${token1}/media-state`, {
