@@ -85,6 +85,8 @@ export interface Principal {
   homeServer?: string;
   /** True for federated external collaborators (strictly barred from internal workspace data) */
   isExternal?: boolean;
+  /** True after a server-local recovery password reset; user must set a new password on next login */
+  mustChangePassword?: boolean;
 }
 
 export interface Department {
@@ -137,6 +139,32 @@ export interface AuthSession {
   expiresAt: string;
 }
 
+export interface LocalPasswordResetInput {
+  /** Target username (case-insensitive). If omitted and resolveDefaultAdmin is true, resolves admin / primary server admin. */
+  username?: string;
+  /** New plaintext password (minimum 6 chars). Hashed via scrypt; never persisted or logged in plaintext. */
+  newPassword: string;
+  /** Require user to set a new password on next login (default: true). */
+  forceChangePassword?: boolean;
+  /** Recovery trigger source for audit logging ('cli' | 'env'). */
+  source: 'cli' | 'env';
+  /** Optional one-shot idempotency fingerprint (e.g. sha256 of env var); once applied, subsequent runs are no-ops. */
+  oneShotKey?: string;
+  /** When username is omitted, automatically resolve 'admin' or first server admin account. */
+  resolveDefaultAdmin?: boolean;
+}
+
+export interface LocalPasswordResetResult {
+  applied: boolean;
+  alreadyConsumed?: boolean;
+  reason?: string;
+  userId?: string;
+  username?: string;
+  workspaceId?: string;
+  revokedSessionCount: number;
+  mustChangePassword: boolean;
+}
+
 /** cap:identity/v1 — Implemented by built-in local mode or auth plugins */
 export interface IdentityProviderContract {
   readonly mode: 'local-single-user' | 'multi-user';
@@ -174,6 +202,8 @@ export interface IdentityProviderContract {
     actor: Principal,
     sessionToken?: string | null
   ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
+  // ---- Server-local / Container-local Password Recovery (NEVER exposed via HTTP) ----
+  resetPasswordLocal?(input: LocalPasswordResetInput): Promise<LocalPasswordResetResult>;
 }
 
 /** cap:directory/v1 — Implemented by built-in local mode or org directory plugins */

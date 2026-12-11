@@ -27,6 +27,7 @@ export interface Principal {
   federatedHandle?: string;
   homeServer?: string;
   isExternal?: boolean;
+  mustChangePassword?: boolean;
 }
 
 export interface NavItem {

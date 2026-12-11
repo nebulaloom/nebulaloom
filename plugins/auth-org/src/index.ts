@@ -8,6 +8,8 @@ import {
   type DirectoryProviderContract,
   type DirectoryUser,
   type IdentityProviderContract,
+  type LocalPasswordResetInput,
+  type LocalPasswordResetResult,
   type Principal,
   type PublicDemoConfig,
   type PublicRegisterInput,
@@ -70,6 +72,7 @@ interface MembershipJoinedRow extends Record<string, unknown> {
   account_status?: 'active' | 'disabled';
   is_server_admin?: boolean;
   is_guest?: boolean;
+  must_change_password?: boolean;
   last_login_at?: Date | string | null;
   created_at: Date | string;
 }
@@ -287,6 +290,7 @@ export const authOrgPlugin = definePlugin({
       ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS is_server_admin BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
 
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS leader_user_id TEXT;
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
@@ -676,6 +680,7 @@ export const authOrgPlugin = definePlugin({
         u.status AS account_status,
         u.is_server_admin,
         u.is_guest,
+        u.must_change_password,
         u.last_login_at,
         COALESCE(m.joined_at, u.created_at) AS created_at
       FROM workspace_memberships m
@@ -1001,6 +1006,7 @@ export const authOrgPlugin = definePlugin({
         isLocalSingleUser: false,
         isServerAdmin,
         isGuest: Boolean(row.is_guest),
+        mustChangePassword: Boolean(row.must_change_password),
       };
     };
 
@@ -1135,6 +1141,155 @@ export const authOrgPlugin = definePlugin({
       },
       revokeSession: async (token: string) => {
         await ctx.db.query('DELETE FROM sessions WHERE token_hash = $1', [sha256Hex(token)]);
+      },
+      resetPasswordLocal: async (input: LocalPasswordResetInput): Promise<LocalPasswordResetResult> => {
+        const newPassword = String(input.newPassword ?? '');
+        if (newPassword.length < 6 || newPassword.length > 128) {
+          throw new Error('新密码长度需为 6-128 位');
+        }
+        const forceChangePassword = input.forceChangePassword ?? true;
+        const oneShotKey = input.oneShotKey?.trim() || null;
+
+        // Check one-shot consumption ledger BEFORE mutating anything
+        let consumedMap: Record<string, { appliedAt: string; userId: string; username: string }> = {};
+        if (oneShotKey) {
+          const rows = await ctx.db.query<{ value_json: string }>(
+            `SELECT value_json FROM auth_system_settings WHERE key = 'local_password_reset_consumed'`
+          );
+          if (rows[0]?.value_json) {
+            try {
+              const parsed = JSON.parse(rows[0].value_json) as Record<
+                string,
+                { appliedAt: string; userId: string; username: string }
+              >;
+              if (parsed && typeof parsed === 'object') {
+                consumedMap = parsed;
+              }
+            } catch {
+              consumedMap = {};
+            }
+          }
+          const existingHit = consumedMap[oneShotKey];
+          if (existingHit) {
+            return {
+              applied: false,
+              alreadyConsumed: true,
+              reason: 'one_shot_already_consumed',
+              userId: existingHit.userId,
+              username: existingHit.username,
+              revokedSessionCount: 0,
+              mustChangePassword: false,
+            };
+          }
+        }
+
+        // Resolve target account
+        const normalizedUsername = input.username?.trim().toLowerCase() || '';
+        let targetUser: UserRow | undefined;
+        if (normalizedUsername) {
+          const rows = await ctx.db.query<UserRow>('SELECT * FROM users WHERE username = $1', [
+            normalizedUsername,
+          ]);
+          targetUser = rows[0];
+        } else if (input.resolveDefaultAdmin) {
+          const byAdminName = await ctx.db.query<UserRow>(
+            `SELECT * FROM users WHERE username = 'admin' LIMIT 1`
+          );
+          targetUser = byAdminName[0];
+          if (!targetUser) {
+            const byServerAdmin = await ctx.db.query<UserRow>(
+              `SELECT * FROM users WHERE is_server_admin = TRUE ORDER BY created_at ASC LIMIT 1`
+            );
+            targetUser = byServerAdmin[0];
+          }
+          if (!targetUser) {
+            const byAdminRole = await ctx.db.query<UserRow>(
+              `SELECT * FROM users WHERE roles_json LIKE '%"admin"%' ORDER BY created_at ASC LIMIT 1`
+            );
+            targetUser = byAdminRole[0];
+          }
+        }
+
+        if (!targetUser) {
+          if (input.source === 'env') {
+            return {
+              applied: false,
+              reason: normalizedUsername ? `user_not_found:${normalizedUsername}` : 'admin_not_found',
+              revokedSessionCount: 0,
+              mustChangePassword: false,
+            };
+          }
+          throw new Error(
+            normalizedUsername
+              ? `用户 @${normalizedUsername} 不存在`
+              : '未找到可重置的管理员账号，请通过 --username 指定用户名'
+          );
+        }
+
+        // Hash new password with scrypt, mark must_change_password, and revoke ALL active sessions
+        const nextHash = hashPassword(newPassword);
+        await ctx.db.query(
+          'UPDATE users SET password_hash = $1, must_change_password = $2 WHERE id = $3',
+          [nextHash, forceChangePassword, targetUser.id]
+        );
+        const revokedRows = await ctx.db.query<{ token_hash: string }>(
+          'DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash',
+          [targetUser.id]
+        );
+        const revokedSessionCount = revokedRows.length;
+
+        if (oneShotKey) {
+          consumedMap[oneShotKey] = {
+            appliedAt: new Date().toISOString(),
+            userId: targetUser.id,
+            username: targetUser.username,
+          };
+          await ctx.db.query(
+            `INSERT INTO auth_system_settings (key, value_json, updated_at)
+             VALUES ('local_password_reset_consumed', $1, NOW())
+             ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+            [JSON.stringify(consumedMap)]
+          );
+        }
+
+        const recoveryPrincipal: Principal = {
+          id: input.source === 'env' ? 'system:startup-recovery' : 'system:local-cli',
+          workspaceId: targetUser.workspace_id || DEFAULT_WS,
+          type: 'system',
+          username: 'system',
+          displayName:
+            input.source === 'env' ? 'Startup Recovery Switch' : 'Local CLI Password Reset',
+          roles: ['admin'],
+          permissions: ['*'],
+          isServerAdmin: true,
+        };
+        await ctx.security.audit({
+          principal: recoveryPrincipal,
+          action: 'auth.password.recovery_reset',
+          resource: targetUser.id,
+          decision: 'allow',
+          reason:
+            input.source === 'env'
+              ? 'One-shot NEBULALOOM_RESET_ADMIN_PASSWORD startup recovery'
+              : 'Local container/host CLI reset-password recovery',
+          metadata: {
+            targetUserId: targetUser.id,
+            targetUsername: targetUser.username,
+            source: input.source,
+            forceChangePassword,
+            revokedSessionCount,
+            oneShot: Boolean(oneShotKey),
+          },
+        });
+
+        return {
+          applied: true,
+          userId: targetUser.id,
+          username: targetUser.username,
+          workspaceId: targetUser.workspace_id || DEFAULT_WS,
+          revokedSessionCount,
+          mustChangePassword: forceChangePassword,
+        };
       },
       listUserWorkspaces,
       switchSessionWorkspace: async (token: string, workspaceId: string) => {
@@ -2601,15 +2756,22 @@ export const authOrgPlugin = definePlugin({
         });
         throw new Error('当前密码不正确');
       }
+      if (user.must_change_password && newPassword === currentPassword) {
+        throw new Error('新密码不能与临时重置密码相同，请设置一个全新的强密码');
+      }
       const nextHash = hashPassword(newPassword);
-      await ctx.db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [nextHash, user.id]);
+      await ctx.db.query(
+        'UPDATE users SET password_hash = $1, must_change_password = FALSE WHERE id = $2',
+        [nextHash, user.id]
+      );
       await ctx.security.audit({
         principal,
         action: 'auth.password.change',
         resource: principal.id,
         decision: 'allow',
+        metadata: { clearedMustChangePassword: Boolean(user.must_change_password) },
       });
-      return { ok: true };
+      return { ok: true, mustChangePassword: false };
     });
 
     /** Workspace profile rename / description update (workspace admin only) */

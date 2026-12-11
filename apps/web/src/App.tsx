@@ -112,6 +112,7 @@ import {
 } from './lib/mobile-push';
 import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 import { ClientUpdateStrip } from './components/ClientUpdateStrip';
+import { ForcePasswordChangeGate } from './components/ForcePasswordChangeGate';
 import { ConnectionDiagnosticsModal } from './components/ConnectionDiagnosticsModal';
 import { useI18n } from './i18n';
 import { useTheme } from './theme';
@@ -762,7 +763,7 @@ function AuthenticatedWorkspaceApp() {
         const exists = data.navItems.some((n) => n.route === base);
         return exists ? cur : '/home';
       });
-      if (data.principal) {
+      if (data.principal && !data.principal.mustChangePassword) {
         if (data.plugins.some((p) => p.manifest.id === 'official.im' && p.status === 'enabled')) {
           void refreshImUnreadTotal();
         }
@@ -1390,6 +1391,19 @@ function AuthenticatedWorkspaceApp() {
           .catch(() => {});
       });
   };
+
+  if (bootstrap.authMode === 'multi-user' && bootstrap.principal?.mustChangePassword) {
+    return (
+      <ForcePasswordChangeGate
+        principal={bootstrap.principal}
+        onCompleted={() => {
+          showToast(l('新密码已生效，欢迎回到工作台', 'New password saved. Welcome back!'));
+          void loadBootstrap();
+        }}
+        onLogout={() => handleLogout()}
+      />
+    );
+  }
 
   const navigateTo = (nextRoute: string) => {
     const base = nextRoute.split('?')[0] ?? '/home';

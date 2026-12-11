@@ -111,6 +111,7 @@ async function main() {
     corsOrigins,
     updateCdnBaseUrl: process.env.NEBULALOOM_UPDATE_CDN_BASE,
     clientUpdateDir: process.env.NEBULALOOM_CLIENT_UPDATE_DIR,
+    enableLocalAdminSocket: true,
   });
 
   const running = await bundle.listen({

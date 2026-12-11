@@ -49,6 +49,12 @@ import { tasksPlugin } from '@nebulaloom/plugin-tasks';
 import { issueOfflineLicense, scanPluginSource } from '@nebulaloom/security';
 import { HubFederationClient } from './hub-client.js';
 import { DEMO_HUB_CATALOG } from './marketplace-catalog.js';
+import {
+  applyStartupAdminPasswordReset,
+  resolveLocalAdminSocketPath,
+  startLocalAdminSocketServer,
+  type LocalAdminSocketHandle,
+} from './password-recovery.js';
 import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
 export interface ServerBundle {
@@ -90,6 +96,13 @@ export interface CreateServerOptions {
   clientUpdateBaseUrl?: string;
   updateCdnBaseUrl?: string;
   clientUpdateDir?: string;
+  /** One-shot startup admin password reset (env NEBULALOOM_RESET_ADMIN_PASSWORD) */
+  resetAdminPassword?: string;
+  /** Optional target username for startup password reset (env NEBULALOOM_RESET_ADMIN_USERNAME, default admin) */
+  resetAdminUsername?: string;
+  /** Enable local-only 0600 Unix socket so container CLI can reset passwords live without PGlite lock conflicts */
+  enableLocalAdminSocket?: boolean;
+  localAdminSocketPath?: string;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -260,6 +273,13 @@ export async function createNebulaLoomServer(
     'official.automation',
   ];
   await kernel.rehydratePersistedPlugins(defaultAutoEnable);
+
+  // One-shot startup password recovery switch (NEBULALOOM_RESET_ADMIN_PASSWORD)
+  await applyStartupAdminPasswordReset(kernel, {
+    resetAdminPassword: options.resetAdminPassword,
+    resetAdminUsername: options.resetAdminUsername,
+  });
+
   const bootPrincipal = (await kernel.resolvePrincipal()) ?? {
     id: 'system_boot',
     workspaceId: 'ws_default',
@@ -403,13 +423,21 @@ export async function createNebulaLoomServer(
     return h || null;
   };
 
-  const requirePrincipal = async (c: Parameters<typeof getCookie>[0]): Promise<Principal> => {
+  const requirePrincipal = async (
+    c: Parameters<typeof getCookie>[0],
+    opts?: { allowMustChangePassword?: boolean }
+  ): Promise<Principal> => {
     const token = extractToken(c);
     const preferredWs = extractPreferredWorkspaceId(c);
     const principal = await kernel.resolvePrincipal(token, preferredWs);
     if (!principal) {
       const err = new Error('Unauthorized: please sign in');
       err.name = 'UnauthorizedError';
+      throw err;
+    }
+    if (principal.mustChangePassword && !opts?.allowMustChangePassword) {
+      const err = new Error('密码已通过管理员本地恢复通道重置，请先设置新密码后再继续使用');
+      err.name = 'PasswordChangeRequiredError';
       throw err;
     }
     return principal;
@@ -423,6 +451,7 @@ export async function createNebulaLoomServer(
         : e.name === 'RateLimitError'
           ? 429
           : e.name === 'PermissionDeniedError' ||
+            e.name === 'PasswordChangeRequiredError' ||
             e.name === 'EgressBlockedError' ||
             e.name === 'DatabaseIsolationError' ||
             e.name === 'AiDlpBlockedError'
@@ -1735,6 +1764,23 @@ export async function createNebulaLoomServer(
     return c.json({ ok: true });
   });
 
+  /** Self-service password change (explicitly permitted while principal.mustChangePassword is true) */
+  app.post('/api/auth/change-password', async (c) => {
+    try {
+      const principal = await requirePrincipal(c, { allowMustChangePassword: true });
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await kernel.invokeAction(
+        'official.auth-org',
+        'change_password',
+        body,
+        principal
+      );
+      return c.json({ ok: true, result });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   // ==================== Plugin Collaboration Protocol v2 (/api/interop) ====================
 
   app.get('/api/interop/capabilities', async (c) => {
@@ -2142,11 +2188,14 @@ export async function createNebulaLoomServer(
   /** Unified Plugin RPC & A2UI Interactive Card Callback endpoint */
   app.post('/api/plugins/:id/actions/:action', async (c) => {
     try {
-      const principal = await requirePrincipal(c);
+      const pluginId = c.req.param('id');
+      const actionName = c.req.param('action');
+      const allowForcePwd = pluginId === 'official.auth-org' && actionName === 'change_password';
+      const principal = await requirePrincipal(c, { allowMustChangePassword: allowForcePwd });
       const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
       const result = await kernel.invokeAction(
-        c.req.param('id'),
-        c.req.param('action'),
+        pluginId,
+        actionName,
         payload,
         principal
       );
@@ -3464,12 +3513,55 @@ export async function createNebulaLoomServer(
       }
     });
 
+    const disconnectUserSockets = (userId: string) => {
+      for (const [ws, meta] of clients.entries()) {
+        if (meta.userId === userId) {
+          try {
+            ws.close(4401, 'Password reset — please sign in again');
+          } catch {
+            ws.terminate();
+          }
+          clients.delete(ws);
+        }
+      }
+    };
+
+    let localAdminSock: LocalAdminSocketHandle | null = null;
+    if (options.enableLocalAdminSocket) {
+      const sockPath = resolveLocalAdminSocketPath(options.dataDir, options.localAdminSocketPath);
+      try {
+        localAdminSock = await startLocalAdminSocketServer({
+          socketPath: sockPath,
+          onResetPassword: async (input) => {
+            const idp = kernel.getIdentityProvider();
+            if (!idp.resetPasswordLocal) {
+              throw new Error('Multi-user auth plugin (official.auth-org) is not enabled');
+            }
+            const res = await idp.resetPasswordLocal(input);
+            if (res.applied && res.userId) {
+              disconnectUserSockets(res.userId);
+            }
+            return res;
+          },
+        });
+      } catch (err) {
+        console.warn(
+          `[NebulaLoom Recovery] Could not bind local admin socket (${sockPath}):`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
     const url = `http://${host}:${port}`;
     return {
       url,
       close: async () => {
         clearInterval(wsHeartbeatTimer);
         unsubRealtime();
+        if (localAdminSock) {
+          await localAdminSock.close();
+          localAdminSock = null;
+        }
         for (const ws of clients.keys()) {
           try {
             ws.terminate();
