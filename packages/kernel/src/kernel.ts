@@ -240,7 +240,7 @@ export class NebulaLoomKernel {
       <T>(wsId: string, fn: () => Promise<T>) => this.activeWorkspaceAls.run(wsId, fn)
     );
     this.safeMode = options.safeMode ?? false;
-    this.coreVersion = (options.coreVersion ?? process.env.NEBULALOOM_CORE_VERSION ?? '0.1.9')
+    this.coreVersion = (options.coreVersion ?? process.env.NEBULALOOM_CORE_VERSION ?? '0.1.10')
       .trim()
       .replace(/^v/i, '');
     this.useWorkerThreadsForUntrusted = options.useWorkerThreadsForUntrusted ?? false;
