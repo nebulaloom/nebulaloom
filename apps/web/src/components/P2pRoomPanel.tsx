@@ -9,6 +9,7 @@ import {
   Monitor,
   MonitorOff,
   PhoneOff,
+  QrCode,
   ShieldCheck,
   UserPlus,
   Users,
@@ -19,7 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction } from '../api';
+import { resolveApiUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
+import { MeetingShareModal } from './MeetingShareModal';
 import {
   activateAndroidAudioRoute,
   deactivateAndroidAudioRoute,
@@ -95,6 +98,8 @@ export interface P2pJoinSession {
   hostId: string;
   hostName: string;
   isHost: boolean;
+  shareToken?: string | null;
+  publicJoinEnabled?: boolean;
   maxMeshPeers?: number;
   iceServers: P2pIceServerConfig[];
   peers: P2pPeerSummary[];
@@ -220,14 +225,21 @@ function RemoteAudioPlayer({ stream }: { stream: MediaStream | null }) {
 
 export function P2pRoomPanel({
   session,
+  guestAccess,
   onClose,
   onToast,
 }: {
   session: P2pJoinSession;
+  guestAccess?: {
+    shareToken: string;
+    guestId: string;
+    displayName: string;
+  } | null;
   onClose: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l } = useI18n();
+  const isGuestMode = Boolean(guestAccess);
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [peers, setPeers] = useState<P2pPeerSummary[]>(() => session.peers ?? []);
@@ -242,6 +254,13 @@ export function P2pRoomPanel({
   const [mediaBanner, setMediaBanner] = useState<string | null>(null);
   const [showParticipants, setShowParticipants] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [shareTokenState, setShareTokenState] = useState<string | null>(
+    session.shareToken ?? guestAccess?.shareToken ?? null
+  );
+  const [publicJoinEnabledState, setPublicJoinEnabledState] = useState<boolean>(
+    session.publicJoinEnabled !== false
+  );
   const [candidates, setCandidates] = useState<OrgCandidate[]>([]);
   const [selectedInviteIds, setSelectedInviteIds] = useState<string[]>([]);
   const [inviting, setInviting] = useState(false);
@@ -278,16 +297,41 @@ export function P2pRoomPanel({
   camOnRef.current = cameraOn;
   screenOnRef.current = screenOn;
 
+  const postPublicGuestApi = useCallback(
+    async <T,>(suffix: string, payload: Record<string, unknown>, keepalive = false): Promise<T> => {
+      if (!guestAccess) throw new Error('Missing guest access context');
+      const url = resolveApiUrl(
+        `/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/${suffix}`
+      );
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestId: guestAccess.guestId, ...payload }),
+        keepalive,
+      });
+      const data = (await res.json().catch(() => ({}))) as T;
+      return data;
+    },
+    [guestAccess]
+  );
+
   const reportMediaState = useCallback(
     (next: { micOn?: boolean; cameraOn?: boolean; screenOn?: boolean }) => {
-      void invokePluginAction('official.rtc-p2p', 'report_media_state', {
-        meetingId: session.meetingId,
+      const payload = {
         micOn: next.micOn ?? micOnRef.current,
         cameraOn: next.cameraOn ?? camOnRef.current,
         screenOn: next.screenOn ?? screenOnRef.current,
+      };
+      if (guestAccess) {
+        void postPublicGuestApi('media-state', payload).catch(() => {});
+        return;
+      }
+      void invokePluginAction('official.rtc-p2p', 'report_media_state', {
+        meetingId: session.meetingId,
+        ...payload,
       }).catch(() => {});
     },
-    [session.meetingId]
+    [session.meetingId, guestAccess, postPublicGuestApi]
   );
 
   // Elapsed timer
@@ -320,6 +364,10 @@ export function P2pRoomPanel({
       iceServers: session.iceServers,
       sendSignal: async (toUserId, kind, data) => {
         if (closingRef.current) return;
+        if (guestAccess) {
+          await postPublicGuestApi('signal', { toUserId, kind, data });
+          return;
+        }
         await invokePluginAction('official.rtc-p2p', 'send_signal', {
           meetingId: session.meetingId,
           toUserId,
@@ -332,6 +380,15 @@ export function P2pRoomPanel({
       },
       onLocalStats: (summary) => {
         setLocalNet(summary);
+        if (guestAccess) {
+          void postPublicGuestApi('network-quality', {
+            level: summary.level,
+            rttMs: summary.rttMs,
+            lossPct: summary.lossPct,
+            candidateType: summary.candidateType,
+          }).catch(() => {});
+          return;
+        }
         void invokePluginAction('official.rtc-p2p', 'report_network_quality', {
           meetingId: session.meetingId,
           level: summary.level,
@@ -353,25 +410,41 @@ export function P2pRoomPanel({
       if (closingRef.current || drainingSignals) return;
       drainingSignals = true;
       try {
-        const res = await invokePluginAction<{
-          ok?: boolean;
-          signals?: P2pSignalEnvelope[];
-          latestSeq?: number;
-          peers?: P2pPeerSummary[];
-        }>('official.rtc-p2p', 'drain_signals', {
-          meetingId: session.meetingId,
-          afterSeq: lastSignalSeq,
-        });
+        const result = guestAccess
+          ? await postPublicGuestApi<{
+              ok?: boolean;
+              ended?: boolean;
+              signals?: P2pSignalEnvelope[];
+              latestSeq?: number;
+              peers?: P2pPeerSummary[];
+            }>('drain-signals', { afterSeq: lastSignalSeq })
+          : (
+              await invokePluginAction<{
+                ok?: boolean;
+                ended?: boolean;
+                signals?: P2pSignalEnvelope[];
+                latestSeq?: number;
+                peers?: P2pPeerSummary[];
+              }>('official.rtc-p2p', 'drain_signals', {
+                meetingId: session.meetingId,
+                afterSeq: lastSignalSeq,
+              })
+            ).result;
         if (closingRef.current) return;
-        if (typeof res.result.latestSeq === 'number' && res.result.latestSeq > lastSignalSeq) {
-          lastSignalSeq = res.result.latestSeq;
+        if (result.ended) {
+          onToast(l('通话或房间已结束', 'Call / room ended'));
+          onClose();
+          return;
         }
-        if (Array.isArray(res.result.peers) && res.result.peers.length > 0) {
-          latestPeers = res.result.peers;
-          setPeers(res.result.peers);
-          mesh.syncPeers(res.result.peers.map((x) => x.userId));
+        if (typeof result.latestSeq === 'number' && result.latestSeq > lastSignalSeq) {
+          lastSignalSeq = result.latestSeq;
         }
-        for (const sig of res.result.signals ?? []) {
+        if (Array.isArray(result.peers) && result.peers.length > 0) {
+          latestPeers = result.peers;
+          setPeers(result.peers);
+          mesh.syncPeers(result.peers.map((x) => x.userId));
+        }
+        for (const sig of result.signals ?? []) {
           void mesh.handleSignal(sig);
         }
       } catch {
@@ -381,8 +454,10 @@ export function P2pRoomPanel({
       }
     };
 
-    // Subscribe directly to realtime bus so rapid ICE candidates are NEVER dropped by React batching
-    const unsubRealtime = subscribeRealtimeEvent((ev) => {
+    // Subscribe directly to realtime bus for authenticated org users (zero event coalescing!)
+    const unsubRealtime = guestAccess
+      ? () => {}
+      : subscribeRealtimeEvent((ev) => {
       const p = (ev.payload ?? {}) as Record<string, unknown>;
       if (p.meetingId && p.meetingId !== session.meetingId) return;
 
@@ -527,39 +602,66 @@ export function P2pRoomPanel({
       }
     })();
 
-    // Safety signal mailbox drain every 1.2s while peers are still establishing ICE/DTLS
-    // (zero steady-state traffic once connected; recovers from accept↔mount races & HTTP fallback)
-    const signalDrainTimer = setInterval(() => {
-      if (closingRef.current) return;
-      if (mesh.hasUnconnectedPeers() || Date.now() - mountedAt < 10_000) {
-        void drainSignals();
-      }
-    }, 1200);
+    // Signal mailbox drain:
+    // - Authenticated org users have real-time WS + 1.2s safety drain while establishing ICE/DTLS
+    // - Unauthenticated Chrome guests pull adaptively (650ms during handshake / first 20s, 1.8s steady-state)
+    let guestSteadyCounter = 0;
+    const signalDrainTimer = setInterval(
+      () => {
+        if (closingRef.current) return;
+        if (guestAccess) {
+          const fastPhase = mesh.hasUnconnectedPeers() || Date.now() - mountedAt < 20_000;
+          if (fastPhase || ++guestSteadyCounter % 3 === 0) {
+            void drainSignals();
+          }
+          return;
+        }
+        if (mesh.hasUnconnectedPeers() || Date.now() - mountedAt < 10_000) {
+          void drainSignals();
+        }
+      },
+      guestAccess ? 650 : 1200
+    );
 
     // Heartbeat every 15s (keeps presence alive + detects remote meeting end cleanly)
     const hbTimer = setInterval(() => {
       if (closingRef.current) return;
-      void invokePluginAction<{ ended?: boolean; peers?: P2pPeerSummary[] }>(
-        'official.rtc-p2p',
-        'heartbeat',
-        { meetingId: session.meetingId }
-      )
+      const hbPromise = guestAccess
+        ? postPublicGuestApi<{ ended?: boolean; peers?: P2pPeerSummary[] }>('heartbeat', {})
+        : invokePluginAction<{ ended?: boolean; peers?: P2pPeerSummary[] }>(
+            'official.rtc-p2p',
+            'heartbeat',
+            { meetingId: session.meetingId }
+          ).then((r) => r.result);
+      void hbPromise
         .then((res) => {
-          if (res.result.ended) {
+          if (res.ended) {
             onToast(l('通话或房间已结束', 'Call / room ended'));
             onClose();
             return;
           }
-          if (Array.isArray(res.result.peers)) {
-            latestPeers = res.result.peers;
-            setPeers(res.result.peers);
-            mesh.syncPeers(res.result.peers.map((p) => p.userId));
+          if (Array.isArray(res.peers)) {
+            latestPeers = res.peers;
+            setPeers(res.peers);
+            mesh.syncPeers(res.peers.map((p) => p.userId));
           }
         })
         .catch(() => {});
     }, 15_000);
 
+    const handleGuestPageHide = () => {
+      if (!guestAccess || closingRef.current) return;
+      closingRef.current = true;
+      void postPublicGuestApi('leave', {}, true).catch(() => {});
+    };
+    if (guestAccess) {
+      window.addEventListener('pagehide', handleGuestPageHide);
+    }
+
     return () => {
+      if (guestAccess) {
+        window.removeEventListener('pagehide', handleGuestPageHide);
+      }
       closingRef.current = true;
       clearInterval(signalDrainTimer);
       clearInterval(hbTimer);
@@ -831,7 +933,9 @@ export function P2pRoomPanel({
   const handleLeave = async (endForAll = false) => {
     closingRef.current = true;
     try {
-      if (endForAll && session.isHost) {
+      if (guestAccess) {
+        await postPublicGuestApi('leave', {}, true);
+      } else if (endForAll && session.isHost) {
         await invokePluginAction('official.rtc-p2p', 'end_meeting', {
           meetingId: session.meetingId,
         });
@@ -1022,6 +1126,15 @@ export function P2pRoomPanel({
                 : l('听筒', 'Earpiece')}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowShareModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-300 cursor-pointer"
+            title={l('分享 Web 入会链接与二维码', 'Share Chrome link & QR code')}
+          >
+            <QrCode className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{l('分享 / 二维码', 'Share / QR')}</span>
+          </button>
           <button
             type="button"
             onClick={() => setLayoutMode((m) => (m === 'auto' ? 'grid' : 'auto'))}
@@ -1370,18 +1483,48 @@ export function P2pRoomPanel({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleOpenInvite()}
-            className="flex flex-col items-center gap-1 cursor-pointer group min-w-0"
-          >
-            <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-slate-800 group-hover:bg-slate-700 text-emerald-300 flex items-center justify-center transition">
-              <UserPlus className="w-4 h-4 sm:w-5 sm:h-5" />
-            </span>
-            <span className="text-[10px] sm:text-[11px] text-slate-300 truncate max-w-full">
-              {l('呼叫', 'Invite')}
-            </span>
-          </button>
+          {!isGuestMode ? (
+            <button
+              type="button"
+              onClick={() => void handleOpenInvite()}
+              className="flex flex-col items-center gap-1 cursor-pointer group min-w-0"
+            >
+              <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-slate-800 group-hover:bg-slate-700 text-emerald-300 flex items-center justify-center transition">
+                <UserPlus className="w-4 h-4 sm:w-5 sm:h-5" />
+              </span>
+              <span className="text-[10px] sm:text-[11px] text-slate-300 truncate max-w-full">
+                {l('呼叫', 'Invite')}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowShareModal(true)}
+              className="flex flex-col items-center gap-1 cursor-pointer group min-w-0"
+            >
+              <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-slate-800 group-hover:bg-slate-700 text-emerald-300 flex items-center justify-center transition">
+                <QrCode className="w-4 h-4 sm:w-5 sm:h-5" />
+              </span>
+              <span className="text-[10px] sm:text-[11px] text-slate-300 truncate max-w-full">
+                {l('二维码', 'Share')}
+              </span>
+            </button>
+          )}
+
+          {!isGuestMode && (
+            <button
+              type="button"
+              onClick={() => setShowShareModal(true)}
+              className="hidden sm:flex flex-col items-center gap-1 cursor-pointer group min-w-0"
+            >
+              <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-slate-800 group-hover:bg-slate-700 text-emerald-300 flex items-center justify-center transition">
+                <QrCode className="w-4 h-4 sm:w-5 sm:h-5" />
+              </span>
+              <span className="text-[10px] sm:text-[11px] text-slate-300 truncate max-w-full">
+                {l('分享', 'Share')}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1628,6 +1771,23 @@ export function P2pRoomPanel({
           </div>
         </div>
       )}
+      <MeetingShareModal
+        open={showShareModal}
+        providerPluginId="official.rtc-p2p"
+        meetingId={session.meetingId}
+        roomId={session.roomId}
+        roomName={session.roomName}
+        hostName={session.hostName}
+        initialShareToken={shareTokenState}
+        initialPublicJoinEnabled={publicJoinEnabledState}
+        isGuestViewer={isGuestMode}
+        onShareUpdated={(info) => {
+          setShareTokenState(info.shareToken);
+          setPublicJoinEnabledState(info.publicJoinEnabled);
+        }}
+        onClose={() => setShowShareModal(false)}
+        onToast={onToast}
+      />
     </div>
   );
 }

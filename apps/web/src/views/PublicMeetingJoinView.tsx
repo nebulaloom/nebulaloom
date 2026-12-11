@@ -24,9 +24,11 @@ import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
 import { MeetingShareModal } from '../components/MeetingShareModal';
+import { P2pRoomPanel, type P2pJoinSession } from '../components/P2pRoomPanel';
 import { TytalkRoomPanel, type TytalkJoinSession } from '../components/TytalkRoomPanel';
 
 interface PublicMeetingInfo {
+  providerPluginId?: 'official.rtc-tytalk' | 'official.rtc-p2p';
   meetingId: string;
   roomId: string;
   roomName: string;
@@ -35,6 +37,7 @@ interface PublicMeetingInfo {
   callType: 'audio' | 'video';
   mode: 'call' | 'meeting';
   activeCount: number;
+  maxMeshPeers?: number;
   publicJoinEnabled: boolean;
   shareToken: string;
   endReason?: string;
@@ -74,7 +77,8 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
   const [micOn, setMicOn] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [joining, setJoining] = useState(false);
-  const [activeSession, setActiveSession] = useState<TytalkJoinSession | null>(null);
+  const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
+  const [activeP2pSession, setActiveP2pSession] = useState<P2pJoinSession | null>(null);
   const [activeGuest, setActiveGuest] = useState<{
     shareToken: string;
     guestId: string;
@@ -155,9 +159,10 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
         }
       );
       const data = (await res.json().catch(() => ({}))) as {
+        providerPluginId?: 'official.rtc-tytalk' | 'official.rtc-p2p';
         guestId?: string;
         displayName?: string;
-        session?: TytalkJoinSession;
+        session?: TytalkJoinSession | P2pJoinSession;
         error?: string;
       };
       if (!res.ok || !data.session) {
@@ -169,11 +174,23 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
         guestId: data.guestId || guestId,
         displayName: data.displayName || cleanName,
       });
-      setActiveSession({
-        ...data.session,
-        preAcquiredMicPromise,
-        preAcquiredCamPromise,
-      });
+      const isP2p =
+        data.providerPluginId === 'official.rtc-p2p' ||
+        (data.session as P2pJoinSession).providerPluginId === 'official.rtc-p2p' ||
+        info.providerPluginId === 'official.rtc-p2p';
+      if (isP2p) {
+        setActiveP2pSession({
+          ...(data.session as P2pJoinSession),
+          preAcquiredMicPromise,
+          preAcquiredCamPromise,
+        });
+      } else {
+        setActiveTytalkSession({
+          ...(data.session as TytalkJoinSession),
+          preAcquiredMicPromise,
+          preAcquiredCamPromise,
+        });
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
       void loadMeetingInfo();
@@ -196,14 +213,26 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
         </div>
       )}
 
-      {/* Active In-Room TyTalk Experience */}
-      {activeSession && activeGuest ? (
+      {/* Active In-Room Experience (TyTalk SFU or Free WebRTC P2P) */}
+      {activeP2pSession && activeGuest ? (
+        <P2pRoomPanel
+          session={activeP2pSession}
+          guestAccess={activeGuest}
+          onClose={() => {
+            setActiveP2pSession(null);
+            setActiveGuest(null);
+            setLeftNotice(true);
+            void loadMeetingInfo();
+          }}
+          onToast={showToast}
+        />
+      ) : activeTytalkSession && activeGuest ? (
         <TytalkRoomPanel
-          session={activeSession}
+          session={activeTytalkSession}
           currentUserId={activeGuest.guestId}
           guestAccess={activeGuest}
           onClose={() => {
-            setActiveSession(null);
+            setActiveTytalkSession(null);
             setActiveGuest(null);
             setLeftNotice(true);
             void loadMeetingInfo();
@@ -220,7 +249,7 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-bold text-white">NebulaLoom</span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    TyTalk RTC
+                    {info?.providerPluginId === 'official.rtc-p2p' ? 'Free P2P RTC' : 'TyTalk RTC'}
                   </span>
                 </div>
               </div>
@@ -465,10 +494,15 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
                   </button>
 
                   <p className="text-[11px] text-center text-slate-500 leading-relaxed">
-                    {l(
-                      '由 TyTalk 实时音视频引擎驱动 · 支持 Chrome / Safari / Edge 浏览器高清语音、视频与 1080p 屏幕共享',
-                      'Powered by TyTalk Cloud RTC · HD voice, Simulcast video & 1080p screen share directly in Chrome / Safari / Edge'
-                    )}
+                    {info.providerPluginId === 'official.rtc-p2p'
+                      ? l(
+                          '由免费 WebRTC P2P 端到端加密引擎驱动 · 零服务费，支持 Chrome / Safari / Edge 浏览器语音、视频与屏幕共享',
+                          'Powered by Free WebRTC P2P · Zero-cost end-to-end encrypted voice, video & screen share directly in Chrome / Safari / Edge'
+                        )
+                      : l(
+                          '由 TyTalk 实时音视频引擎驱动 · 支持 Chrome / Safari / Edge 浏览器高清语音、视频与 1080p 屏幕共享',
+                          'Powered by TyTalk Cloud RTC · HD voice, Simulcast video & 1080p screen share directly in Chrome / Safari / Edge'
+                        )}
                   </p>
                 </form>
               )}
@@ -478,6 +512,7 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
           {info && (
             <MeetingShareModal
               open={shareOpen}
+              providerPluginId={info.providerPluginId || 'official.rtc-tytalk'}
               meetingId={info.meetingId}
               roomId={info.roomId}
               roomName={info.roomName}

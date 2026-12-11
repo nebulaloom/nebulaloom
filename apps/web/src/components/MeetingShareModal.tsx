@@ -18,6 +18,7 @@ import { getActiveServerUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 
 export interface MeetingShareInfo {
+  providerPluginId?: 'official.rtc-tytalk' | 'official.rtc-p2p';
   meetingId: string;
   roomId: string;
   roomName: string;
@@ -48,6 +49,7 @@ export function buildMeetingShareUrl(shareToken: string): string {
 
 export function MeetingShareModal({
   open,
+  providerPluginId = 'official.rtc-tytalk',
   meetingId,
   roomId,
   roomName,
@@ -60,6 +62,7 @@ export function MeetingShareModal({
   onToast,
 }: {
   open: boolean;
+  providerPluginId?: 'official.rtc-tytalk' | 'official.rtc-p2p';
   meetingId: string;
   roomId: string;
   roomName: string;
@@ -92,7 +95,7 @@ export function MeetingShareModal({
     if (!open || isGuestViewer || !meetingId) return;
     let alive = true;
     setLoading(true);
-    invokePluginAction<MeetingShareInfo>('official.rtc-tytalk', 'get_share_info', { meetingId })
+    invokePluginAction<MeetingShareInfo>(providerPluginId, 'get_share_info', { meetingId })
       .then((res) => {
         if (!alive) return;
         const info = res.result;
@@ -113,7 +116,7 @@ export function MeetingShareModal({
     return () => {
       alive = false;
     };
-  }, [open, isGuestViewer, meetingId]);
+  }, [open, isGuestViewer, meetingId, providerPluginId]);
 
   const shareUrl = shareToken ? buildMeetingShareUrl(shareToken) : '';
 
@@ -167,9 +170,12 @@ export function MeetingShareModal({
 
   const handleCopyInviteText = async () => {
     if (!shareUrl) return;
+    const isP2p = providerPluginId === 'official.rtc-p2p';
+    const engineTitleZh = isP2p ? '免费 WebRTC P2P 音视频房间' : 'TyTalk 视频会议';
+    const engineTitleEn = isP2p ? 'Free WebRTC P2P Room' : 'TyTalk Video Meeting';
     const inviteText = l(
-      `${hostName ? `${hostName} 邀请你加入 TyTalk 视频会议` : '邀请你加入 TyTalk 视频会议'}\n会议主题：${displayTitle}\n会议号：${roomId}\nChrome 浏览器直接入会（无需登录）：${shareUrl}`,
-      `${hostName ? `${hostName} invited you to a TyTalk Video Meeting` : 'You are invited to a TyTalk Video Meeting'}\nTopic: ${displayTitle}\nRoom ID: ${roomId}\nJoin directly in Chrome (no sign-in required): ${shareUrl}`
+      `${hostName ? `${hostName} 邀请你加入 ${engineTitleZh}` : `邀请你加入 ${engineTitleZh}`}\n会议主题：${displayTitle}\n房间号：${roomId}\nChrome 浏览器直接入会（无需登录）：${shareUrl}`,
+      `${hostName ? `${hostName} invited you to a ${engineTitleEn}` : `You are invited to a ${engineTitleEn}`}\nTopic: ${displayTitle}\nRoom ID: ${roomId}\nJoin directly in Chrome (no sign-in required): ${shareUrl}`
     );
     try {
       await navigator.clipboard.writeText(inviteText);
@@ -185,7 +191,8 @@ export function MeetingShareModal({
     if (!qrDataUrl) return;
     const a = document.createElement('a');
     a.href = qrDataUrl;
-    a.download = `tytalk-meeting-${roomId || meetingId}-qr.png`;
+    const prefix = providerPluginId === 'official.rtc-p2p' ? 'p2p-meeting' : 'tytalk-meeting';
+    a.download = `${prefix}-${roomId || meetingId}-qr.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -195,7 +202,7 @@ export function MeetingShareModal({
     setUpdating(true);
     try {
       const res = await invokePluginAction<MeetingShareInfo>(
-        'official.rtc-tytalk',
+        providerPluginId,
         'update_share_settings',
         {
           meetingId,

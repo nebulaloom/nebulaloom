@@ -783,38 +783,90 @@ export async function createNebulaLoomServer(
 
   // ==================== Public Web Meeting Guest Join Endpoints (/meet/:token) ====================
 
-  const getPublicMeetingCapability = () =>
-    kernel.getCapabilityByProvider<{
-      getPublicMeetingInfo?: (token: string) => Promise<Record<string, unknown> | null>;
-      joinPublicMeeting?: (
-        token: string,
-        input: Record<string, unknown>
-      ) => Promise<Record<string, unknown>>;
-      heartbeatPublicMeeting?: (
-        token: string,
-        input: Record<string, unknown>
-      ) => Promise<Record<string, unknown>>;
-      updatePublicMediaState?: (
-        token: string,
-        input: Record<string, unknown>
-      ) => Promise<Record<string, unknown>>;
-      leavePublicMeeting?: (
-        token: string,
-        input: Record<string, unknown>
-      ) => Promise<Record<string, unknown>>;
-    }>('cap:rtc/v1', 'official.rtc-tytalk');
+  type PublicMeetingCapability = {
+    providerId?: string;
+    getPublicMeetingInfo?: (token: string) => Promise<Record<string, unknown> | null>;
+    joinPublicMeeting?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    heartbeatPublicMeeting?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    updatePublicMediaState?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    leavePublicMeeting?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    sendPublicSignal?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    drainPublicSignals?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+    reportPublicNetworkQuality?: (
+      token: string,
+      input: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+  };
+
+  const getPublicMeetingCapabilitiesForToken = (token: string): PublicMeetingCapability[] => {
+    const clean = String(token ?? '').trim();
+    const order: Array<'official.rtc-p2p' | 'official.rtc-tytalk'> = clean.startsWith('p2p_')
+      ? ['official.rtc-p2p', 'official.rtc-tytalk']
+      : ['official.rtc-tytalk', 'official.rtc-p2p'];
+    const caps: PublicMeetingCapability[] = [];
+    for (const providerId of order) {
+      const cap = kernel.getCapabilityByProvider<PublicMeetingCapability>('cap:rtc/v1', providerId);
+      if (cap) caps.push(cap);
+    }
+    return caps;
+  };
+
+  const resolvePublicMeetingCapabilityForToken = async (
+    token: string
+  ): Promise<PublicMeetingCapability | null> => {
+    const caps = getPublicMeetingCapabilitiesForToken(token);
+    if (caps.length <= 1) return caps[0] ?? null;
+    // Fast path: p2p_ prefix belongs exclusively to official.rtc-p2p
+    if (String(token ?? '').trim().startsWith('p2p_')) {
+      return caps[0] ?? null;
+    }
+    for (const cap of caps) {
+      if (cap.getPublicMeetingInfo) {
+        const hit = await cap.getPublicMeetingInfo(token);
+        if (hit) return cap;
+      }
+    }
+    return caps[0] ?? null;
+  };
 
   app.get('/api/meet/public/:token', async (c) => {
     try {
-      const cap = getPublicMeetingCapability();
-      if (!cap?.getPublicMeetingInfo) {
-        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+      const token = c.req.param('token');
+      const caps = getPublicMeetingCapabilitiesForToken(token);
+      if (caps.length === 0) {
+        return c.json({ error: '音视频会议插件未启用' }, 503);
       }
-      const meeting = await cap.getPublicMeetingInfo(c.req.param('token'));
-      if (!meeting) {
-        return c.json({ error: '会议分享链接无效或已重置' }, 404);
+      for (const cap of caps) {
+        if (!cap.getPublicMeetingInfo) continue;
+        const meeting = await cap.getPublicMeetingInfo(token);
+        if (meeting) {
+          return c.json({
+            meeting: {
+              providerPluginId: cap.providerId || 'official.rtc-tytalk',
+              ...meeting,
+            },
+          });
+        }
       }
-      return c.json({ meeting });
+      return c.json({ error: '会议分享链接无效或已重置' }, 404);
     } catch (err) {
       const e = err as Error & { statusCode?: number };
       if (typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
@@ -826,13 +878,17 @@ export async function createNebulaLoomServer(
 
   app.post('/api/meet/public/:token/join', async (c) => {
     try {
-      const cap = getPublicMeetingCapability();
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
       if (!cap?.joinPublicMeeting) {
-        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+        return c.json({ error: '音视频会议插件未启用' }, 503);
       }
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      const result = await cap.joinPublicMeeting(c.req.param('token'), body);
-      return c.json(result);
+      const result = await cap.joinPublicMeeting(token, body);
+      return c.json({
+        providerPluginId: cap.providerId || 'official.rtc-tytalk',
+        ...result,
+      });
     } catch (err) {
       const e = err as Error & { statusCode?: number };
       if (typeof e.statusCode === 'number' && e.statusCode >= 400 && e.statusCode < 600) {
@@ -844,12 +900,13 @@ export async function createNebulaLoomServer(
 
   app.post('/api/meet/public/:token/heartbeat', async (c) => {
     try {
-      const cap = getPublicMeetingCapability();
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
       if (!cap?.heartbeatPublicMeeting) {
-        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+        return c.json({ error: '音视频会议插件未启用' }, 503);
       }
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      const result = await cap.heartbeatPublicMeeting(c.req.param('token'), body);
+      const result = await cap.heartbeatPublicMeeting(token, body);
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -858,12 +915,13 @@ export async function createNebulaLoomServer(
 
   app.post('/api/meet/public/:token/media-state', async (c) => {
     try {
-      const cap = getPublicMeetingCapability();
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
       if (!cap?.updatePublicMediaState) {
-        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+        return c.json({ error: '音视频会议插件未启用' }, 503);
       }
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      const result = await cap.updatePublicMediaState(c.req.param('token'), body);
+      const result = await cap.updatePublicMediaState(token, body);
       return c.json(result);
     } catch (err) {
       return handleError(c, err);
@@ -872,12 +930,58 @@ export async function createNebulaLoomServer(
 
   app.post('/api/meet/public/:token/leave', async (c) => {
     try {
-      const cap = getPublicMeetingCapability();
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
       if (!cap?.leavePublicMeeting) {
-        return c.json({ error: 'TyTalk 会议插件未启用' }, 503);
+        return c.json({ error: '音视频会议插件未启用' }, 503);
       }
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      const result = await cap.leavePublicMeeting(c.req.param('token'), body);
+      const result = await cap.leavePublicMeeting(token, body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/signal', async (c) => {
+    try {
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
+      if (!cap?.sendPublicSignal) {
+        return c.json({ error: '当前会议不支持公开 WebRTC 信令' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.sendPublicSignal(token, body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/drain-signals', async (c) => {
+    try {
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
+      if (!cap?.drainPublicSignals) {
+        return c.json({ error: '当前会议不支持公开 WebRTC 信令' }, 503);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.drainPublicSignals(token, body);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/meet/public/:token/network-quality', async (c) => {
+    try {
+      const token = c.req.param('token');
+      const cap = await resolvePublicMeetingCapabilityForToken(token);
+      if (!cap?.reportPublicNetworkQuality) {
+        return c.json({ ok: true });
+      }
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await cap.reportPublicNetworkQuality(token, body);
       return c.json(result);
     } catch (err) {
       return handleError(c, err);

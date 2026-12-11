@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   buildResourceUri,
   type InteractiveCard,
@@ -75,6 +75,8 @@ export interface P2pJoinSession {
   hostId: string;
   hostName: string;
   isHost: boolean;
+  shareToken?: string;
+  publicJoinEnabled?: boolean;
   maxMeshPeers: number;
   iceServers: P2pIceServer[];
   peers: P2pPeerState[];
@@ -99,6 +101,8 @@ interface P2pMeetingRow extends Record<string, unknown> {
   call_type: 'audio' | 'video';
   mode: 'call' | 'meeting';
   end_reason: string | null;
+  share_token?: string | null;
+  public_join_enabled?: boolean | null;
   created_at: Date | string;
   ended_at: Date | string | null;
 }
@@ -135,6 +139,15 @@ const SWEEP_INTERVAL_MS = 15_000;
 function toIso(d: Date | string | null | undefined): string | undefined {
   if (!d) return undefined;
   return typeof d === 'string' ? d : d.toISOString();
+}
+
+function generateP2pShareToken(): string {
+  // Prefixed with `p2p_` so `/api/meet/public/:token` routes in O(1) directly to `official.rtc-p2p`
+  const raw = randomBytes(8)
+    .toString('base64url')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 10);
+  return `p2p_${raw}`;
 }
 
 function parseUrlList(raw: unknown, fallback: string[]): string[] {
@@ -368,9 +381,15 @@ export const rtcP2pPlugin = definePlugin({
         call_type TEXT NOT NULL DEFAULT 'audio',
         mode TEXT NOT NULL DEFAULT 'meeting',
         end_reason TEXT,
+        share_token TEXT,
+        public_join_enabled BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         ended_at TIMESTAMPTZ
       );
+      ALTER TABLE p2p_meetings ADD COLUMN IF NOT EXISTS share_token TEXT;
+      ALTER TABLE p2p_meetings ADD COLUMN IF NOT EXISTS public_join_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_p2p_meetings_share_token
+        ON p2p_meetings(share_token) WHERE share_token IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_p2p_meetings_ws_status
         ON p2p_meetings(workspace_id, status, created_at DESC);
 
@@ -804,6 +823,34 @@ export const rtcP2pPlugin = definePlugin({
       return userId;
     };
 
+    const ensureMeetingShareToken = async (row: P2pMeetingRow): Promise<string> => {
+      if (row.share_token && row.share_token.trim()) {
+        return row.share_token.trim();
+      }
+      const nextToken = generateP2pShareToken();
+      await ctx.db.query(`UPDATE p2p_meetings SET share_token = $1 WHERE id = $2`, [
+        nextToken,
+        row.id,
+      ]);
+      row.share_token = nextToken;
+      return nextToken;
+    };
+
+    const loadPublicMeetingByToken = async (token: string): Promise<P2pMeetingRow | null> => {
+      const clean = String(token ?? '').trim();
+      if (!clean || clean.length > 64) return null;
+      const rows = await ctx.db.query<P2pMeetingRow>(
+        `SELECT * FROM p2p_meetings WHERE share_token = $1 LIMIT 1`,
+        [clean]
+      );
+      return rows[0] ?? null;
+    };
+
+    const canManageShareFor = (principal: Principal, meeting: P2pMeetingRow): boolean =>
+      meeting.host_id === principal.id ||
+      principal.permissions.includes('*') ||
+      ctx.security.checkPermission(principal, 'rtc.p2p.configure').allowed;
+
     const createMeetingInternal = async (
       input: {
         roomName?: string;
@@ -824,6 +871,8 @@ export const rtcP2pPlugin = definePlugin({
         status: 'active' | 'ended';
         callType: 'audio' | 'video';
         mode: 'call' | 'meeting';
+        shareToken: string;
+        publicJoinEnabled: boolean;
         createdAt: string;
       };
       session: P2pJoinSession;
@@ -845,12 +894,13 @@ export const rtcP2pPlugin = definePlugin({
 
       const meetingId = `p2p_${randomUUID().slice(0, 12)}`;
       const roomId = `p2prm-${randomUUID().slice(0, 10)}`;
+      const shareToken = generateP2pShareToken();
       const cardId = channelId ? `card_p2p_${meetingId}` : null;
 
       const rows = await ctx.db.query<P2pMeetingRow>(
         `INSERT INTO p2p_meetings
-          (id, workspace_id, channel_id, room_id, room_name, host_id, host_name, status, card_id, call_type, mode)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, $10)
+          (id, workspace_id, channel_id, room_id, room_name, host_id, host_name, status, card_id, call_type, mode, share_token, public_join_enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, $10, $11, TRUE)
          RETURNING *`,
         [
           meetingId,
@@ -863,6 +913,7 @@ export const rtcP2pPlugin = definePlugin({
           cardId,
           callType,
           mode,
+          shareToken,
         ]
       );
       const meeting = rows[0]!;
@@ -1025,6 +1076,8 @@ export const rtcP2pPlugin = definePlugin({
         hostId: meeting.host_id,
         hostName: meeting.host_name,
         isHost: true,
+        shareToken: meeting.share_token ?? shareToken,
+        publicJoinEnabled: meeting.public_join_enabled !== false,
         maxMeshPeers: publicConfig.maxMeshPeers,
         iceServers,
         peers: getPeerList(meeting.id),
@@ -1042,6 +1095,8 @@ export const rtcP2pPlugin = definePlugin({
           status: meeting.status,
           callType: meeting.call_type,
           mode: meeting.mode,
+          shareToken: meeting.share_token ?? shareToken,
+          publicJoinEnabled: meeting.public_join_enabled !== false,
           createdAt: toIso(meeting.created_at) ?? new Date().toISOString(),
         },
         session,
@@ -1125,6 +1180,8 @@ export const rtcP2pPlugin = definePlugin({
         hostId: meeting.host_id,
         hostName: meeting.host_name,
         isHost: principal.id === meeting.host_id,
+        shareToken: await ensureMeetingShareToken(meeting),
+        publicJoinEnabled: meeting.public_join_enabled !== false,
         maxMeshPeers: publicConfig.maxMeshPeers,
         iceServers,
         peers: getPeerList(meeting.id),
@@ -1697,6 +1754,73 @@ export const rtcP2pPlugin = definePlugin({
       return { ok: true, status: 'ended' };
     });
 
+    ctx.actions.register('get_share_info', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) throw new Error('缺少 meetingId');
+      const rows = await ctx.db.query<P2pMeetingRow>(
+        `SELECT * FROM p2p_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+        [meetingId, principal.workspaceId]
+      );
+      const row = rows[0];
+      if (!row) throw new Error('未找到该免费 P2P 房间');
+      const shareToken = await ensureMeetingShareToken(row);
+      return {
+        providerPluginId: 'official.rtc-p2p',
+        meetingId: row.id,
+        roomId: row.room_id,
+        roomName: row.room_name,
+        hostName: row.host_name,
+        status: row.status,
+        shareToken,
+        publicJoinEnabled: row.public_join_enabled !== false,
+        canManageShare: canManageShareFor(principal, row),
+      };
+    });
+
+    ctx.actions.register('update_share_settings', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
+      const meetingId = String(payload.meetingId ?? '').trim();
+      if (!meetingId) throw new Error('缺少 meetingId');
+      const rows = await ctx.db.query<P2pMeetingRow>(
+        `SELECT * FROM p2p_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+        [meetingId, principal.workspaceId]
+      );
+      const row = rows[0];
+      if (!row) throw new Error('未找到该免费 P2P 房间');
+      if (!canManageShareFor(principal, row)) {
+        throw new Error('仅会议主持人或管理员可修改外部分享设置');
+      }
+
+      const nextPublicEnabled =
+        typeof payload.publicJoinEnabled === 'boolean'
+          ? payload.publicJoinEnabled
+          : row.public_join_enabled !== false;
+      const nextShareToken =
+        payload.resetToken === true
+          ? generateP2pShareToken()
+          : await ensureMeetingShareToken(row);
+
+      await ctx.db.query(
+        `UPDATE p2p_meetings
+         SET share_token = $1, public_join_enabled = $2
+         WHERE id = $3 AND workspace_id = $4`,
+        [nextShareToken, nextPublicEnabled, row.id, principal.workspaceId]
+      );
+
+      return {
+        providerPluginId: 'official.rtc-p2p',
+        meetingId: row.id,
+        roomId: row.room_id,
+        roomName: row.room_name,
+        hostName: row.host_name,
+        status: row.status,
+        shareToken: nextShareToken,
+        publicJoinEnabled: nextPublicEnabled,
+        canManageShare: true,
+      };
+    });
+
     ctx.actions.register('list_meetings', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const rows = await ctx.db.query<P2pMeetingRow>(
@@ -1706,8 +1830,10 @@ export const rtcP2pPlugin = definePlugin({
          LIMIT 40`,
         [principal.workspaceId]
       );
-      return {
-        meetings: rows.map((m) => ({
+      const meetings = [];
+      for (const m of rows) {
+        const shareToken = m.status === 'active' ? await ensureMeetingShareToken(m) : m.share_token ?? undefined;
+        meetings.push({
           id: m.id,
           roomId: m.room_id,
           roomName: m.room_name,
@@ -1718,20 +1844,404 @@ export const rtcP2pPlugin = definePlugin({
           callType: m.call_type,
           mode: m.mode,
           endReason: m.end_reason,
+          shareToken,
+          publicJoinEnabled: m.public_join_enabled !== false,
           participantCount: activePeersByMeeting.get(m.id)?.size ?? 0,
           createdAt: toIso(m.created_at) ?? new Date().toISOString(),
           endedAt: toIso(m.ended_at),
-        })),
-      };
+        });
+      }
+      return { meetings };
     });
 
     // ==================== Capability SPI v1 (`cap:rtc/v1`, priority 60) ====================
 
-    const rtcCapability: RtcCapabilityV1 = {
+    const normalizeGuestId = (raw?: unknown): string => {
+      const clean = String(raw ?? '').trim();
+      if (/^gst_[a-zA-Z0-9_-]{6,32}$/.test(clean)) return clean;
+      return `gst_${randomBytes(6).toString('hex')}`;
+    };
+
+    const rtcCapability: RtcCapabilityV1 & {
+      getPublicMeetingInfo: (shareToken: string) => Promise<Record<string, unknown> | null>;
+      joinPublicMeeting: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      heartbeatPublicMeeting: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      updatePublicMediaState: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      leavePublicMeeting: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      sendPublicSignal: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      drainPublicSignals: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      reportPublicNetworkQuality: (
+        shareToken: string,
+        input: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+    } = {
       providerId: 'official.rtc-p2p',
       providerName: 'WebRTC P2P 免费直连',
       supportsP2P: true,
       supportsScreenShare: true,
+      getPublicMeetingInfo: async (shareToken) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) return null;
+        const { publicConfig } = await loadConfig();
+        return {
+          providerPluginId: 'official.rtc-p2p',
+          meetingId: row.id,
+          roomId: row.room_id,
+          roomName: row.room_name,
+          hostName: row.host_name,
+          status: row.status,
+          callType: row.call_type === 'video' ? 'video' : 'audio',
+          mode: row.mode === 'call' ? 'call' : 'meeting',
+          activeCount: row.status === 'active' ? (activePeersByMeeting.get(row.id)?.size ?? 0) : 0,
+          maxMeshPeers: publicConfig.maxMeshPeers,
+          publicJoinEnabled: row.public_join_enabled !== false,
+          shareToken: row.share_token ?? shareToken,
+          endReason: row.end_reason ?? undefined,
+          createdAt: toIso(row.created_at) ?? new Date().toISOString(),
+        };
+      },
+      joinPublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) {
+          const err = new Error('会议分享链接无效或已重置') as Error & { statusCode?: number };
+          err.statusCode = 404;
+          throw err;
+        }
+        if (row.status !== 'active') {
+          const err = new Error('该免费 P2P 房间已结束') as Error & { statusCode?: number };
+          err.statusCode = 410;
+          throw err;
+        }
+        if (row.public_join_enabled === false) {
+          const err = new Error('主持人已关闭外部浏览器链接入会') as Error & { statusCode?: number };
+          err.statusCode = 403;
+          throw err;
+        }
+
+        const { publicConfig, iceServers } = await loadConfig();
+        const guestId = normalizeGuestId(input.guestId);
+        const displayName =
+          String(input.displayName ?? '')
+            .trim()
+            .slice(0, 32) || 'Chrome 访客';
+        const initialMic: 'on' | 'off' = input.initialMic === 'on' ? 'on' : 'off';
+        const initialCamera: 'on' | 'off' = input.initialCamera === 'on' ? 'on' : 'off';
+
+        const peerMap = getPeerMap(row.id);
+        if (!peerMap.has(guestId) && peerMap.size >= publicConfig.maxMeshPeers) {
+          const err = new Error(
+            `当前免费 P2P 房间已达人数上限（${publicConfig.maxMeshPeers} 人）`
+          ) as Error & { statusCode?: number };
+          err.statusCode = 409;
+          throw err;
+        }
+
+        const existingPeerIds = Array.from(peerMap.keys()).filter((id) => id !== guestId);
+        const guestPrincipal: Principal = {
+          id: guestId,
+          workspaceId: row.workspace_id,
+          type: 'user',
+          username: guestId,
+          displayName,
+          roles: ['guest'],
+          permissions: [],
+        };
+        const joinedPeer = registerPeerInMeeting(row, guestPrincipal, initialMic, initialCamera);
+
+        if (existingPeerIds.length > 0) {
+          ctx.events.publish(
+            'rtc.p2p.peer_joined',
+            {
+              meetingId: row.id,
+              roomId: row.room_id,
+              peer: joinedPeer,
+            },
+            existingPeerIds,
+            row.workspace_id
+          );
+        }
+        broadcastRoster(row);
+
+        const session: P2pJoinSession = {
+          providerPluginId: 'official.rtc-p2p',
+          meetingId: row.id,
+          roomId: row.room_id,
+          roomName: row.room_name,
+          channelId: row.channel_id,
+          mode: row.mode,
+          callType: row.call_type,
+          joinSource: 'meeting_join',
+          initialMic,
+          initialCamera,
+          selfUserId: guestId,
+          selfDisplayName: displayName,
+          selfUsername: guestId,
+          hostId: row.host_id,
+          hostName: row.host_name,
+          isHost: false,
+          shareToken: row.share_token ?? shareToken,
+          publicJoinEnabled: true,
+          maxMeshPeers: publicConfig.maxMeshPeers,
+          iceServers,
+          peers: getPeerList(row.id),
+          pendingInvites: [],
+        };
+
+        return {
+          providerPluginId: 'official.rtc-p2p',
+          guestId,
+          displayName,
+          session,
+        };
+      },
+      sendPublicSignal: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status !== 'active' || row.public_join_enabled === false) {
+          return { ok: false, ended: !row || row.status !== 'active' };
+        }
+        const guestId = String(input.guestId ?? '').trim();
+        const toUserId = String(input.toUserId ?? '').trim();
+        const kind = String(input.kind ?? '').trim();
+        const allowedKinds = new Set(['offer', 'answer', 'ice_candidate', 'renegotiate', 'media_meta']);
+        if (!guestId || !toUserId || !allowedKinds.has(kind)) {
+          throw new Error('无效的 WebRTC 信令参数');
+        }
+        if (toUserId === guestId) {
+          return { ok: true, skipped: true };
+        }
+        const peerMap = getPeerMap(row.id);
+        const senderPeer = peerMap.get(guestId);
+        if (!senderPeer) {
+          return { ok: false, notJoined: true };
+        }
+        senderPeer.lastSeenAt = Date.now();
+        if (!peerMap.has(toUserId)) {
+          return { ok: false, peerOffline: true };
+        }
+
+        const envelope: Record<string, unknown> = {
+          meetingId: row.id,
+          roomId: row.room_id,
+          fromUserId: guestId,
+          fromDisplayName: senderPeer.displayName,
+          toUserId,
+          kind,
+          data: input.data ?? null,
+          ts: Date.now(),
+        };
+        const signalSeq = enqueueSignal(row.id, toUserId, envelope);
+        envelope.signalSeq = signalSeq;
+
+        ctx.events.publish('rtc.p2p.signal', envelope, [toUserId], row.workspace_id);
+        return { ok: true, signalSeq };
+      },
+      drainPublicSignals: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        const afterSeq = Math.max(0, Number(input.afterSeq ?? 0) || 0);
+        if (!row || row.status !== 'active') {
+          return {
+            ok: false,
+            ended: true,
+            endReason: row?.end_reason ?? 'ended',
+            signals: [],
+            latestSeq: afterSeq,
+            peers: [],
+          };
+        }
+        const guestId = String(input.guestId ?? '').trim();
+        const peerMap = activePeersByMeeting.get(row.id);
+        const selfPeer = guestId ? peerMap?.get(guestId) : undefined;
+        if (!selfPeer) {
+          return {
+            ok: false,
+            ended: false,
+            signals: [],
+            latestSeq: afterSeq,
+            peers: getPeerList(row.id),
+          };
+        }
+        selfPeer.lastSeenAt = Date.now();
+
+        const key = `${row.id}:${guestId}`;
+        const now = Date.now();
+        const valid = (signalMailboxes.get(key) ?? []).filter((item) => item.expiresAt > now);
+        if (valid.length === 0) {
+          signalMailboxes.delete(key);
+          return {
+            ok: true,
+            ended: false,
+            signals: [],
+            latestSeq: afterSeq,
+            peers: getPeerList(row.id),
+          };
+        }
+        signalMailboxes.set(key, valid);
+        const pending = valid.filter((item) => item.seq > afterSeq);
+        const latestSeq = pending.length > 0 ? pending[pending.length - 1]!.seq : afterSeq;
+        return {
+          ok: true,
+          ended: false,
+          signals: pending.map((item) => item.envelope),
+          latestSeq,
+          peers: getPeerList(row.id),
+        };
+      },
+      heartbeatPublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status !== 'active') {
+          return { ok: false, ended: true, endReason: row?.end_reason ?? 'ended', peers: [] };
+        }
+        const guestId = String(input.guestId ?? '').trim();
+        const peer = guestId ? activePeersByMeeting.get(row.id)?.get(guestId) : undefined;
+        if (peer) {
+          peer.lastSeenAt = Date.now();
+        }
+        return {
+          ok: true,
+          ended: false,
+          peers: getPeerList(row.id),
+        };
+      },
+      updatePublicMediaState: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status !== 'active') return { ok: false };
+        const guestId = String(input.guestId ?? '').trim();
+        const peerMap = activePeersByMeeting.get(row.id);
+        const peer = guestId ? peerMap?.get(guestId) : undefined;
+        if (!peer) return { ok: false };
+
+        peer.lastSeenAt = Date.now();
+        if (typeof input.micOn === 'boolean') peer.micOn = input.micOn;
+        if (typeof input.cameraOn === 'boolean') peer.cameraOn = input.cameraOn;
+        if (typeof input.screenOn === 'boolean') peer.screenOn = input.screenOn;
+
+        const otherPeerIds = Array.from(peerMap?.keys() ?? []).filter((id) => id !== guestId);
+        if (otherPeerIds.length > 0) {
+          ctx.events.publish(
+            'rtc.p2p.media_state',
+            {
+              meetingId: row.id,
+              roomId: row.room_id,
+              userId: guestId,
+              micOn: peer.micOn,
+              cameraOn: peer.cameraOn,
+              screenOn: peer.screenOn,
+            },
+            otherPeerIds,
+            row.workspace_id
+          );
+        }
+        return { ok: true };
+      },
+      reportPublicNetworkQuality: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row || row.status !== 'active') return { ok: false };
+        const guestId = String(input.guestId ?? '').trim();
+        const peerMap = activePeersByMeeting.get(row.id);
+        const peer = guestId ? peerMap?.get(guestId) : undefined;
+        if (!peer) return { ok: false };
+
+        peer.lastSeenAt = Date.now();
+        const levelRaw = String(input.level ?? 'unknown');
+        const level = (['excellent', 'good', 'fair', 'poor', 'unknown'].includes(levelRaw)
+          ? levelRaw
+          : 'unknown') as NonNullable<P2pPeerState['networkQuality']>['level'];
+        const candRaw = String(input.candidateType ?? 'unknown');
+        const candidateType = (['host', 'srflx', 'prflx', 'relay', 'unknown'].includes(candRaw)
+          ? candRaw
+          : 'unknown') as NonNullable<P2pPeerState['networkQuality']>['candidateType'];
+
+        peer.networkQuality = {
+          level,
+          rttMs:
+            typeof input.rttMs === 'number' && Number.isFinite(input.rttMs)
+              ? Math.round(input.rttMs)
+              : undefined,
+          lossPct:
+            typeof input.lossPct === 'number' && Number.isFinite(input.lossPct)
+              ? Math.round(input.lossPct * 10) / 10
+              : undefined,
+          candidateType,
+          updatedAt: Date.now(),
+        };
+
+        const otherPeerIds = Array.from(peerMap?.keys() ?? []).filter((id) => id !== guestId);
+        if (otherPeerIds.length > 0) {
+          ctx.events.publish(
+            'rtc.p2p.network',
+            {
+              meetingId: row.id,
+              userId: guestId,
+              networkQuality: peer.networkQuality,
+            },
+            otherPeerIds,
+            row.workspace_id
+          );
+        }
+        return { ok: true };
+      },
+      leavePublicMeeting: async (shareToken, input) => {
+        const row = await loadPublicMeetingByToken(shareToken);
+        if (!row) return { ok: true };
+        const guestId = String(input.guestId ?? '').trim();
+        if (!guestId) return { ok: true };
+
+        const peerMap = activePeersByMeeting.get(row.id);
+        const peer = peerMap?.get(guestId);
+        const hadPeer = peerMap?.delete(guestId) ?? false;
+        signalMailboxes.delete(`${row.id}:${guestId}`);
+
+        if (hadPeer) {
+          const remainingIds = Array.from(peerMap?.keys() ?? []);
+          if (remainingIds.length > 0) {
+            ctx.events.publish(
+              'rtc.p2p.peer_left',
+              {
+                meetingId: row.id,
+                roomId: row.room_id,
+                userId: guestId,
+                displayName: peer?.displayName ?? guestId,
+                reason: 'left',
+              },
+              remainingIds,
+              row.workspace_id
+            );
+          }
+          broadcastRoster(row);
+        }
+
+        if (row.status === 'active') {
+          const remaining = peerMap?.size ?? 0;
+          const pending = await listPendingInvitesForMeeting(row.id, row.workspace_id, row.mode);
+          if (row.mode === 'call' && remaining <= 1 && pending.length === 0) {
+            await finalizeMeeting(row, remaining === 0 ? 'all_left' : 'peer_left');
+            return { ok: true, ended: true };
+          }
+          if (row.mode === 'meeting' && remaining === 0 && pending.length === 0) {
+            await finalizeMeeting(row, 'all_left');
+            return { ok: true, ended: true };
+          }
+        }
+        return { ok: true, ended: false };
+      },
       createRoom: async (input) => {
         const fakePrincipal: Principal = {
           id: input.creatorId,

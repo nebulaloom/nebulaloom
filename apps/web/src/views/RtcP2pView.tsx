@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   PhoneCall,
   Play,
+  QrCode,
   RefreshCw,
   Save,
   Settings,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { invokePluginAction } from '../api';
 import { useI18n } from '../i18n';
+import { MeetingShareModal } from '../components/MeetingShareModal';
 import type { P2pJoinSession } from '../components/P2pRoomPanel';
 import { probeIceServers, type IceProbeResult } from '../lib/webrtc-p2p-mesh';
 import { startGestureCameraCapture, startGestureMicCapture, stopStreamTracks } from '../lib/media-permissions';
@@ -38,6 +40,8 @@ interface P2pMeetingRecord {
   callType: 'audio' | 'video';
   mode: 'call' | 'meeting';
   endReason?: string | null;
+  shareToken?: string | null;
+  publicJoinEnabled?: boolean;
   participantCount: number;
   createdAt: string;
   endedAt?: string;
@@ -84,6 +88,7 @@ export function RtcP2pView({
   // Live ICE/NAT probe
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<IceProbeResult | null>(null);
+  const [shareTarget, setShareTarget] = useState<P2pMeetingRecord | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
@@ -525,6 +530,14 @@ export function RtcP2pView({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      onClick={() => setShareTarget(m)}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-emerald-600/25 border border-slate-700 hover:border-emerald-500/40 text-emerald-300 cursor-pointer"
+                      title={l('分享 Web 入会链接与二维码', 'Share link & QR code')}
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleJoin(m.id)}
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
                     >
@@ -568,6 +581,33 @@ export function RtcP2pView({
             </div>
           </div>
         )}
+      {shareTarget && (
+        <MeetingShareModal
+          open={Boolean(shareTarget)}
+          providerPluginId="official.rtc-p2p"
+          meetingId={shareTarget.id}
+          roomId={shareTarget.roomId}
+          roomName={shareTarget.roomName}
+          hostName={shareTarget.hostName}
+          initialShareToken={shareTarget.shareToken}
+          initialPublicJoinEnabled={shareTarget.publicJoinEnabled !== false}
+          onShareUpdated={(updated) => {
+            setMeetings((prev) =>
+              prev.map((m) =>
+                m.id === updated.meetingId
+                  ? {
+                      ...m,
+                      shareToken: updated.shareToken,
+                      publicJoinEnabled: updated.publicJoinEnabled,
+                    }
+                  : m
+              )
+            );
+          }}
+          onClose={() => setShareTarget(null)}
+          onToast={onToast}
+        />
+      )}
       </div>
     </div>
   );
