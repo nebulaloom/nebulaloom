@@ -21,7 +21,7 @@ import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NebulaLoomLogo } from './NebulaLoomLogo';
 import { ClientUpdateStrip } from './ClientUpdateStrip';
-import { setServerClientUpdateBaseUrl } from '../lib/app-version';
+import { setServerClientUpdateSources } from '../lib/app-version';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
 import { CLIENT_VERSION_TAG, evaluateServerClientCompatibility } from '../lib/app-version';
 import {
@@ -126,11 +126,12 @@ export function ServerConnectionGate({
       const normalized = validateServerAddressOrThrow(targetUrl);
       const info = await probeServerHealth(normalized);
       setHealth(info);
-      setServerClientUpdateBaseUrl(info.clientUpdateBaseUrl ?? null);
+      setServerClientUpdateSources(info);
       const profile = saveServerProfile({
         url: normalized,
         name: customName?.trim() || undefined,
         clientUpdateBaseUrl: info.clientUpdateBaseUrl ?? null,
+        clientUpdateBaseUrls: info.clientUpdateBaseUrls ?? null,
       });
       setActiveServerId(profile.id);
       refreshProfiles();
@@ -148,11 +149,12 @@ export function ServerConnectionGate({
     setConnecting(true);
     try {
       const info = await probeServerHealth(profile.url);
-      setServerClientUpdateBaseUrl(info.clientUpdateBaseUrl ?? null);
+      setServerClientUpdateSources(info);
       saveServerProfile({
         id: profile.id,
         url: profile.url,
         clientUpdateBaseUrl: info.clientUpdateBaseUrl ?? null,
+        clientUpdateBaseUrls: info.clientUpdateBaseUrls ?? null,
       });
       setActiveServerId(profile.id);
       refreshProfiles();

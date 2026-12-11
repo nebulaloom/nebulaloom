@@ -5,9 +5,9 @@ import {
   GITHUB_RELEASES_URL,
   checkLatestClientRelease,
   classifyClientUpdateError,
-  discoverServerClientUpdateBaseUrl,
+  discoverServerClientUpdateBaseUrls,
   getPreferredManualDownloadUrl,
-  getServerClientUpdateBaseUrl,
+  getServerClientUpdateBaseUrls,
   resolveDesktopUpdaterEndpoints,
   type AndroidApkAsset,
   type ClientUpdateErrorKind,
@@ -40,7 +40,7 @@ export interface DesktopUpdaterState {
   releaseNotes?: string;
   publishedAt?: string;
   releaseUrl: string;
-  updateSource?: 'mirror' | 'github';
+  updateSource?: 'cdn' | 'mirror' | 'github';
   androidApk?: AndroidApkAsset;
   downloadedBytes: number;
   totalBytes: number;
@@ -344,15 +344,18 @@ export async function checkForClientUpdates(options?: {
       setState({ supported, platformKind });
     }
 
-    // Ensure server-advertised mirror URL is known even on pre-login gates
-    const mirrorBase =
-      getServerClientUpdateBaseUrl() ?? (await discoverServerClientUpdateBaseUrl());
-    const manualDownloadUrl = getPreferredManualDownloadUrl(mirrorBase);
+    // Ensure server-advertised ordered mirror URLs ([CDN, /updates]) are known even on pre-login gates
+    const serverBases =
+      getServerClientUpdateBaseUrls().length > 0
+        ? getServerClientUpdateBaseUrls()
+        : await discoverServerClientUpdateBaseUrls();
+    const primaryMirrorBase = serverBases[0] ?? null;
+    const manualDownloadUrl = getPreferredManualDownloadUrl(primaryMirrorBase);
 
     if (isDesktop) {
       let tauriErr: unknown = null;
       try {
-        const endpoints = resolveDesktopUpdaterEndpoints(mirrorBase);
+        const endpoints = resolveDesktopUpdaterEndpoints(serverBases);
         await releasePendingUpdate();
 
         let handledByDynamicRust = false;
@@ -371,9 +374,12 @@ export async function checkForClientUpdates(options?: {
             pendingRustUpdate = true;
             const cleanVer = String(info.version || '').trim().replace(/^v/i, '');
             const tag = cleanVer ? `v${cleanVer}` : CLIENT_VERSION_TAG;
-            const fromMirror = Boolean(
-              info.endpoint && !info.endpoint.toLowerCase().includes('github.com')
-            );
+            const ep = (info.endpoint || '').toLowerCase();
+            const updateSource: 'cdn' | 'mirror' | 'github' = ep.includes('github.com')
+              ? 'github'
+              : serverBases.length > 1 && ep.startsWith(serverBases[0]!.toLowerCase())
+                ? 'cdn'
+                : 'mirror';
             return setState({
               supported: true,
               platformKind: 'desktop',
@@ -383,8 +389,10 @@ export async function checkForClientUpdates(options?: {
               latestTag: tag,
               releaseNotes: info.body || undefined,
               publishedAt: info.date || undefined,
-              releaseUrl: mirrorBase ? `${mirrorBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
-              updateSource: fromMirror ? 'mirror' : 'github',
+              releaseUrl: primaryMirrorBase
+                ? `${primaryMirrorBase}/`
+                : `${GITHUB_RELEASES_URL}/tag/${tag}`,
+              updateSource,
               downloadedBytes: 0,
               totalBytes: 0,
               percent: 0,
@@ -404,7 +412,8 @@ export async function checkForClientUpdates(options?: {
             latestTag: CLIENT_VERSION_TAG,
             releaseNotes: undefined,
             releaseUrl: manualDownloadUrl,
-            updateSource: mirrorBase ? 'mirror' : 'github',
+            updateSource:
+              serverBases.length > 1 ? 'cdn' : primaryMirrorBase ? 'mirror' : 'github',
             error: undefined,
             errorKind: undefined,
             checkedAt: Date.now(),
@@ -432,8 +441,10 @@ export async function checkForClientUpdates(options?: {
               latestTag: tag,
               releaseNotes: update.body || undefined,
               publishedAt: update.date || undefined,
-              releaseUrl: mirrorBase ? `${mirrorBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
-              updateSource: mirrorBase ? 'mirror' : 'github',
+              releaseUrl: primaryMirrorBase
+                ? `${primaryMirrorBase}/`
+                : `${GITHUB_RELEASES_URL}/tag/${tag}`,
+              updateSource: primaryMirrorBase ? 'mirror' : 'github',
               downloadedBytes: 0,
               totalBytes: 0,
               percent: 0,
@@ -462,9 +473,9 @@ export async function checkForClientUpdates(options?: {
         tauriErr = err;
       }
 
-      // Fallback to HTTP mirror / release check so user still gets version info, release notes & mirror link
+      // Fallback to HTTP CDN / mirror / release check so user still gets version info, release notes & mirror link
       try {
-        const fallback = await checkLatestClientRelease({ clientUpdateBaseUrl: mirrorBase });
+        const fallback = await checkLatestClientRelease({ clientUpdateBaseUrls: serverBases });
         return setState({
           supported: true,
           platformKind: 'desktop',
@@ -496,7 +507,7 @@ export async function checkForClientUpdates(options?: {
 
     // Native Android Capacitor in-app updater OR Web / iOS Releases check
     try {
-      const res = await checkLatestClientRelease({ clientUpdateBaseUrl: mirrorBase });
+      const res = await checkLatestClientRelease({ clientUpdateBaseUrls: serverBases });
       const canInstallAndroid = Boolean(isAndroid && res.hasUpdate && res.androidApk?.url);
       return setState({
         supported: isAndroid,

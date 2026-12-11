@@ -78,7 +78,7 @@ import {
   GITHUB_RELEASES_URL,
   detectClientPlatform,
   evaluateServerClientCompatibility,
-  setServerClientUpdateBaseUrl,
+  setServerClientUpdateSources,
 } from './lib/app-version';
 import {
   clearClientCache,
@@ -726,7 +726,7 @@ function AuthenticatedWorkspaceApp() {
           )
         );
       }
-      setServerClientUpdateBaseUrl(data.clientUpdateBaseUrl ?? null);
+      setServerClientUpdateSources(data);
       if (isTauriDesktop() || isAndroidInAppUpdater()) {
         const compat = evaluateServerClientCompatibility(data);
         if (compat.tier === 'update_recommended' || compat.tier === 'incompatible_too_old') {

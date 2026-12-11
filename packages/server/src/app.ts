@@ -88,6 +88,7 @@ export interface CreateServerOptions {
   minClientVersion?: string;
   recommendedClientVersion?: string;
   clientUpdateBaseUrl?: string;
+  updateCdnBaseUrl?: string;
   clientUpdateDir?: string;
 }
 
@@ -145,10 +146,21 @@ export async function createNebulaLoomServer(
   )
     .trim()
     .replace(/^v/i, '');
-  const clientUpdateBaseUrl =
+  const clientUpdateCdnBaseUrl =
+    (options.updateCdnBaseUrl ?? process.env.NEBULALOOM_UPDATE_CDN_BASE ?? '')
+      .trim()
+      .replace(/\/+$/, '') || null;
+  const clientUpdateMirrorBaseUrl =
     (options.clientUpdateBaseUrl ?? process.env.NEBULALOOM_CLIENT_UPDATE_BASE_URL ?? '')
       .trim()
       .replace(/\/+$/, '') || null;
+  // Primary update base URL: prefer switchable CDN when configured, otherwise self-hosted /updates mirror
+  const clientUpdateBaseUrl = clientUpdateCdnBaseUrl ?? clientUpdateMirrorBaseUrl;
+  const clientUpdateBaseUrls = Array.from(
+    new Set(
+      [clientUpdateCdnBaseUrl, clientUpdateMirrorBaseUrl].filter((u): u is string => Boolean(u))
+    )
+  );
   const clientUpdateDir = resolveClientUpdateDir(options.clientUpdateDir);
 
   const kernel = new NebulaLoomKernel({
@@ -439,6 +451,9 @@ export async function createNebulaLoomServer(
       minClientVersion,
       recommendedClientVersion,
       clientUpdateBaseUrl,
+      clientUpdateCdnBaseUrl,
+      clientUpdateMirrorBaseUrl,
+      clientUpdateBaseUrls,
       uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
       authMode: kernel.getIdentityProvider().mode,
       safeMode: kernel.safeMode,
@@ -1420,6 +1435,9 @@ export async function createNebulaLoomServer(
         minClientVersion,
         recommendedClientVersion,
         clientUpdateBaseUrl,
+        clientUpdateCdnBaseUrl,
+        clientUpdateMirrorBaseUrl,
+        clientUpdateBaseUrls,
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(),
@@ -3034,7 +3052,8 @@ export async function createNebulaLoomServer(
 
   registerClientUpdateMirrorRoutes(app, {
     clientUpdateDir,
-    clientUpdateBaseUrl,
+    clientUpdateBaseUrl: clientUpdateMirrorBaseUrl,
+    updateCdnBaseUrl: clientUpdateCdnBaseUrl,
   });
 
   // ==================== Static Web Client Shell ====================

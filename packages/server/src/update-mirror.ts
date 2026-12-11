@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -19,6 +20,19 @@ const UPDATE_ASSET_MIME: Record<string, string> = {
 };
 
 const SAFE_UPDATE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/;
+const VERSIONED_UPDATE_ASSET_RE =
+  /^NebulaLoom-v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre|canary)[A-Za-z0-9.]*)?-/i;
+const PRIVATE_MIRROR_FILES = new Set(['retention-state.json']);
+
+/** Versioned filenames (e.g. `NebulaLoom-v0.1.11-android.apk`) receive 1-year immutable caching. */
+export const VERSIONED_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+/** Manifests (`latest.json`, `mobile-latest.json`, `SHA256SUMS.txt`) receive <=60s short caching. */
+export const MANIFEST_CACHE_CONTROL = 'public, max-age=30, s-maxage=30, must-revalidate';
+export const ORIGIN_FALLBACK_MANIFEST_CACHE_CONTROL = 'no-cache, max-age=0, must-revalidate';
+
+export function isVersionedUpdateAsset(fileName: string): boolean {
+  return VERSIONED_UPDATE_ASSET_RE.test(fileName);
+}
 
 export function resolveClientUpdateDir(explicitDir?: string): string | null {
   const raw = (explicitDir ?? process.env.NEBULALOOM_CLIENT_UPDATE_DIR ?? '').trim();
@@ -193,11 +207,18 @@ export function renderUpdateMirrorHtml(mirrorDir: string, baseUrl: string): stri
   }
 
   const shaMap = loadSha256Map(mirrorDir);
+  const extractAssetVer = (name: string): string | null => {
+    const m = /^NebulaLoom-v(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre|canary)[A-Za-z0-9.]*)?)-/i.exec(
+      name
+    );
+    return m?.[1] ?? null;
+  };
   const files = readdirSync(mirrorDir)
-    .filter((f) => SAFE_UPDATE_FILENAME_RE.test(f))
+    .filter((f) => SAFE_UPDATE_FILENAME_RE.test(f) && !PRIVATE_MIRROR_FILES.has(f))
     .map((f) => {
       const desc = describeInstallerAsset(f);
       if (!desc) return null;
+      const assetVer = extractAssetVer(f);
       try {
         const st = statSync(join(mirrorDir, f));
         if (!st.isFile()) return null;
@@ -205,6 +226,8 @@ export function renderUpdateMirrorHtml(mirrorDir: string, baseUrl: string): stri
           name: f,
           label: desc.label,
           group: desc.group,
+          version: assetVer,
+          isLatest: !version || !assetVer || assetVer === version,
           size: st.size,
           sha256: shaMap.get(f) ?? '',
         };
@@ -213,26 +236,31 @@ export function renderUpdateMirrorHtml(mirrorDir: string, baseUrl: string): stri
       }
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
-    .sort((a, b) => a.group - b.group || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(b.isLatest) - Number(a.isLatest) || a.group - b.group || a.name.localeCompare(b.name));
 
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const versionBadge = version ? `v${escapeHtml(version)}` : 'Latest';
-  const rowsHtml =
-    files.length === 0
-      ? `<p class="empty">当前镜像目录尚未同步客户端安装包，请联系管理员同步 Release 产物。</p>`
-      : files
-          .map(
-            (f) => `
+  const latestFiles = files.filter((f) => f.isLatest);
+  const previousFiles = files.filter((f) => !f.isLatest);
+  const renderAssetRow = (f: (typeof files)[number]) => `
           <div class="asset">
             <div class="asset-meta">
-              <div class="asset-label">${escapeHtml(f.label)}</div>
+              <div class="asset-label">${escapeHtml(f.label)}${!f.isLatest && f.version ? ` (v${escapeHtml(f.version)})` : ''}</div>
               <div class="asset-file">${escapeHtml(f.name)} · ${escapeHtml(formatFileSize(f.size))}</div>
               ${f.sha256 ? `<div class="asset-sha">SHA-256: ${escapeHtml(f.sha256)}</div>` : ''}
             </div>
             <a class="dl-btn" href="${escapeHtml(`${cleanBase}/${f.name}`)}" download>下载</a>
-          </div>`
-          )
-          .join('\n');
+          </div>`;
+
+  const rowsHtml =
+    latestFiles.length === 0
+      ? `<p class="empty">当前镜像目录尚未同步客户端安装包，请联系管理员同步 Release 产物。</p>`
+      : latestFiles.map(renderAssetRow).join('\n');
+
+  const previousSectionHtml =
+    previousFiles.length > 0
+      ? `<section class="card"><h2>上一保留版本（回滚备用 · 自动保留 N=2）</h2>${previousFiles.map(renderAssetRow).join('\n')}</section>`
+      : '';
 
   const notesHtml = notes
     ? `<section class="card"><h2>更新摘要 / Release Notes</h2><pre class="notes">${escapeHtml(notes)}</pre></section>`
@@ -279,9 +307,10 @@ export function renderUpdateMirrorHtml(mirrorDir: string, baseUrl: string): stri
     </header>
     ${notesHtml}
     <section class="card">
-      <h2>全平台安装包 / Client Installers</h2>
+      <h2>全平台安装包 / Client Installers (${versionBadge})</h2>
       ${rowsHtml}
     </section>
+    ${previousSectionHtml}
     <section class="card">
       <h2>自动更新清单 / Updater Manifests</h2>
       <div class="manifests">
@@ -353,6 +382,7 @@ export function registerClientUpdateMirrorRoutes(
   options: {
     clientUpdateDir: string | null;
     clientUpdateBaseUrl: string | null;
+    updateCdnBaseUrl?: string | null;
   }
 ): void {
   const mirrorCorsHeaders: Record<string, string> = {
@@ -365,8 +395,25 @@ export function registerClientUpdateMirrorRoutes(
   app.options('/updates', () => new Response(null, { status: 204, headers: mirrorCorsHeaders }));
   app.options('/updates/*', () => new Response(null, { status: 204, headers: mirrorCorsHeaders }));
 
+  const resolveDeliveryBase = (
+    req: { url: string; header: (k: string) => string | undefined; query: (k: string) => string | undefined }
+  ): { baseUrl: string; isOriginOverride: boolean } => {
+    const isOriginOverride = req.query('source') === 'origin';
+    const cdnBase = options.updateCdnBaseUrl?.trim().replace(/\/+$/, '') || null;
+    const originBase = resolveEffectiveBaseUrl(options.clientUpdateBaseUrl, req);
+    return {
+      baseUrl: !isOriginOverride && cdnBase ? cdnBase : originBase,
+      isOriginOverride,
+    };
+  };
+
   const handleMirrorIndex = (c: {
-    req: { method: string; url: string; header: (k: string) => string | undefined };
+    req: {
+      method: string;
+      url: string;
+      header: (k: string) => string | undefined;
+      query: (k: string) => string | undefined;
+    };
   }) => {
     const mirrorDir = options.clientUpdateDir;
     if (!mirrorDir || !existsSync(mirrorDir)) {
@@ -382,7 +429,7 @@ export function registerClientUpdateMirrorRoutes(
         }
       );
     }
-    const baseUrl = resolveEffectiveBaseUrl(options.clientUpdateBaseUrl, c.req);
+    const { baseUrl } = resolveDeliveryBase(c.req);
     const html = renderUpdateMirrorHtml(mirrorDir, baseUrl);
     const bodyBuf = Buffer.from(html, 'utf8');
     return new Response(c.req.method === 'HEAD' ? null : bodyBuf, {
@@ -391,7 +438,7 @@ export function registerClientUpdateMirrorRoutes(
         ...mirrorCorsHeaders,
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Length': String(bodyBuf.byteLength),
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Cache-Control': MANIFEST_CACHE_CONTROL,
       },
     });
   };
@@ -420,6 +467,17 @@ export function registerClientUpdateMirrorRoutes(
     if (!SAFE_UPDATE_FILENAME_RE.test(filename)) {
       return new Response(JSON.stringify({ error: 'Invalid update asset filename' }), {
         status: 400,
+        headers: {
+          ...mirrorCorsHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (PRIVATE_MIRROR_FILES.has(filename)) {
+      return new Response(JSON.stringify({ error: 'Update asset not found' }), {
+        status: 404,
         headers: {
           ...mirrorCorsHeaders,
           'Content-Type': 'application/json; charset=utf-8',
@@ -465,21 +523,35 @@ export function registerClientUpdateMirrorRoutes(
       });
     }
 
-    // Rewrite manifest URLs dynamically so every client downloads directly from this server mirror
+    // Rewrite manifest URLs dynamically: prefer NEBULALOOM_UPDATE_CDN_BASE unless ?source=origin fallback
     if (filename === 'latest.json' || filename === 'mobile-latest.json') {
       try {
         const parsed = JSON.parse(readFileSync(fullPath, 'utf8')) as Record<string, unknown>;
-        const baseUrl = resolveEffectiveBaseUrl(options.clientUpdateBaseUrl, c.req);
+        const { baseUrl, isOriginOverride } = resolveDeliveryBase(c.req);
         const rewritten = rewriteUpdateManifestForMirror(parsed, baseUrl, resolvedMirrorDir);
         const bodyBuf = Buffer.from(`${JSON.stringify(rewritten, null, 2)}\n`, 'utf8');
+        const etag = `"${createHash('sha256').update(bodyBuf).digest('hex').slice(0, 16)}"`;
+        const cacheControl = isOriginOverride
+          ? ORIGIN_FALLBACK_MANIFEST_CACHE_CONTROL
+          : MANIFEST_CACHE_CONTROL;
+        if (c.req.header('if-none-match') === etag) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ...mirrorCorsHeaders,
+              ETag: etag,
+              'Cache-Control': cacheControl,
+            },
+          });
+        }
         return new Response(c.req.method === 'HEAD' ? null : bodyBuf, {
           status: 200,
           headers: {
             ...mirrorCorsHeaders,
             'Content-Type': 'application/json; charset=utf-8',
             'Content-Length': String(bodyBuf.byteLength),
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            Pragma: 'no-cache',
+            ETag: etag,
+            'Cache-Control': cacheControl,
           },
         });
       } catch {
@@ -496,15 +568,17 @@ export function registerClientUpdateMirrorRoutes(
 
     const ext = extname(filename).toLowerCase();
     const contentType = UPDATE_ASSET_MIME[ext] ?? 'application/octet-stream';
-    const isManifestOrText = ext === '.json' || ext === '.txt' || ext === '.sig';
+    const isVersioned = isVersionedUpdateAsset(filename);
+    const isTextOrSig = ext === '.json' || ext === '.txt' || ext === '.sig';
+    const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    const cacheControl = isVersioned ? VERSIONED_ASSET_CACHE_CONTROL : MANIFEST_CACHE_CONTROL;
     const baseHeaders: Record<string, string> = {
       ...mirrorCorsHeaders,
       'Content-Type': contentType,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': isManifestOrText
-        ? 'no-cache, no-store, must-revalidate'
-        : 'public, max-age=86400',
-      ...(isManifestOrText ? {} : { 'Content-Disposition': `attachment; filename="${filename}"` }),
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      ...(isTextOrSig ? {} : { 'Content-Disposition': `attachment; filename="${filename}"` }),
     };
 
     const parsedRange = parseByteRange(c.req.header('range'), st.size);

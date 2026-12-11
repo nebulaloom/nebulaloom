@@ -4,6 +4,7 @@ export interface ServerProfile {
   url: string;
   token?: string;
   clientUpdateBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[];
   lastConnectedAt?: string;
 }
 
@@ -15,6 +16,9 @@ export interface ServerHealthInfo {
   minClientVersion?: string;
   recommendedClientVersion?: string;
   clientUpdateBaseUrl?: string | null;
+  clientUpdateCdnBaseUrl?: string | null;
+  clientUpdateMirrorBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[];
   capabilities?: string[];
   authMode?: string;
   storageDriver?: string;
@@ -207,6 +211,7 @@ export function saveServerProfile(input: {
   url: string;
   token?: string;
   clientUpdateBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[] | null;
 }): ServerProfile {
   const normalizedUrl = normalizeServerUrl(input.url);
   if (!normalizedUrl) {
@@ -220,6 +225,18 @@ export function saveServerProfile(input: {
     // keep normalizedUrl
   }
 
+  const cleanUrlsList = (raw?: string[] | null): string[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const cleaned = Array.from(
+      new Set(
+        raw
+          .map((u) => (typeof u === 'string' ? u.trim().replace(/\/+$/, '') : ''))
+          .filter((u) => /^https?:\/\//i.test(u))
+      )
+    );
+    return cleaned.length > 0 ? cleaned : undefined;
+  };
+
   const existing =
     (input.id ? profiles.find((p) => p.id === input.id) : undefined) ??
     profiles.find((p) => p.url.toLowerCase() === normalizedUrl.toLowerCase());
@@ -231,6 +248,9 @@ export function saveServerProfile(input: {
     if (input.clientUpdateBaseUrl !== undefined) {
       const cleanedMirror = (input.clientUpdateBaseUrl ?? '').trim().replace(/\/+$/, '');
       existing.clientUpdateBaseUrl = /^https?:\/\//i.test(cleanedMirror) ? cleanedMirror : null;
+    }
+    if (input.clientUpdateBaseUrls !== undefined) {
+      existing.clientUpdateBaseUrls = cleanUrlsList(input.clientUpdateBaseUrls);
     }
     existing.lastConnectedAt = new Date().toISOString();
     persistProfiles(profiles);
@@ -244,6 +264,7 @@ export function saveServerProfile(input: {
     url: normalizedUrl,
     token: input.token || undefined,
     clientUpdateBaseUrl: /^https?:\/\//i.test(cleanedMirror) ? cleanedMirror : null,
+    clientUpdateBaseUrls: cleanUrlsList(input.clientUpdateBaseUrls),
     lastConnectedAt: new Date().toISOString(),
   };
   persistProfiles([created, ...profiles]);

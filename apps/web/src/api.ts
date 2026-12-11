@@ -93,6 +93,9 @@ export interface BootstrapData {
   minClientVersion?: string;
   recommendedClientVersion?: string;
   clientUpdateBaseUrl?: string | null;
+  clientUpdateCdnBaseUrl?: string | null;
+  clientUpdateMirrorBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[];
   authMode: 'local-single-user' | 'multi-user';
   safeMode: boolean;
   instanceFingerprint: string;

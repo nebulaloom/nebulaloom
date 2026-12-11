@@ -53,7 +53,7 @@ import {
   GITHUB_RELEASES_URL,
   detectClientPlatform,
   getPreferredManualDownloadUrl,
-  setServerClientUpdateBaseUrl,
+  setServerClientUpdateSources,
 } from '../lib/app-version';
 import {
   checkForClientUpdates,
@@ -144,8 +144,8 @@ export function SettingsView({
       .then((info) => {
         if (!cancelled) {
           setCurrentServerHealth(info);
-          if (info.clientUpdateBaseUrl) {
-            setServerClientUpdateBaseUrl(info.clientUpdateBaseUrl);
+          if (info.clientUpdateBaseUrl || (info.clientUpdateBaseUrls && info.clientUpdateBaseUrls.length > 0)) {
+            setServerClientUpdateSources(info);
           }
         }
       })

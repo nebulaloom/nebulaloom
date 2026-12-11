@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,7 +9,9 @@ import {
   classifyClientUpdateError,
   resolveDesktopUpdaterEndpoints,
   setServerClientUpdateBaseUrl,
+  setServerClientUpdateSources,
 } from '../apps/web/src/lib/app-version.ts';
+import { pruneUpdateMirrorDir } from '../scripts/update-mirror-retention.mjs';
 
 describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
   const tmpDirs: string[] = [];
@@ -81,11 +83,17 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     const health = (await (await server.app.request('/api/health')).json()) as Record<string, unknown>;
     expect(health.clientUpdateBaseUrl).toBe('https://openloom.tytalk.cn/updates');
 
-    // 2. /updates/mobile-latest.json rewrites android.url & releaseUrl away from GitHub
+    // 2. /updates/mobile-latest.json rewrites android.url & releaseUrl away from GitHub with <=60s cache + ETag
     const mobileRes = await server.app.request('/updates/mobile-latest.json');
     expect(mobileRes.status).toBe(200);
     expect(mobileRes.headers.get('access-control-allow-origin')).toBe('*');
-    expect(mobileRes.headers.get('cache-control')).toContain('no-store');
+    expect(mobileRes.headers.get('cache-control')).toBe('public, max-age=30, s-maxage=30, must-revalidate');
+    const mobileEtag = mobileRes.headers.get('etag');
+    expect(mobileEtag).toBeTruthy();
+    const notModifiedRes = await server.app.request('/updates/mobile-latest.json', {
+      headers: { 'If-None-Match': mobileEtag! },
+    });
+    expect(notModifiedRes.status).toBe(304);
     const mobileJson = (await mobileRes.json()) as {
       version: string;
       releaseUrl: string;
@@ -101,6 +109,7 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     // 3. /updates/latest.json rewrites Tauri platform bundle URL away from GitHub
     const desktopRes = await server.app.request('/updates/latest.json');
     expect(desktopRes.status).toBe(200);
+    expect(desktopRes.headers.get('cache-control')).toBe('public, max-age=30, s-maxage=30, must-revalidate');
     const desktopJson = (await desktopRes.json()) as {
       platforms: Record<string, { url: string; signature: string }>;
     };
@@ -109,13 +118,14 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     );
     expect(desktopJson.platforms['darwin-aarch64']?.signature).toBe('fake-ed25519-sig');
 
-    // 4. Binary APK download + HEAD + Range partial download
+    // 4. Binary versioned APK download + 1-year immutable Cache-Control + HEAD + Range partial download
     const headRes = await server.app.request('/updates/NebulaLoom-v0.1.11-android.apk', {
       method: 'HEAD',
     });
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get('content-length')).toBe(String(fakeApk.byteLength));
     expect(headRes.headers.get('accept-ranges')).toBe('bytes');
+    expect(headRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
 
     const rangeRes = await server.app.request('/updates/NebulaLoom-v0.1.11-android.apk', {
       headers: { Range: 'bytes=0-15' },
@@ -332,5 +342,239 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('supports switchable CDN (NEBULALOOM_UPDATE_CDN_BASE) with 3-tier CDN -> /updates?source=origin -> GitHub failover', async () => {
+    const mirrorDir = mkdtempSync(join(tmpdir(), 'nebulaloom-cdn-mirror-'));
+    tmpDirs.push(mirrorDir);
+
+    writeFileSync(join(mirrorDir, 'NebulaLoom-v0.1.11-android.apk'), Buffer.from('APK-BYTES'));
+    writeFileSync(join(mirrorDir, 'NebulaLoom-v0.1.11-macos-arm64.app.tar.gz'), Buffer.from('MAC-BYTES'));
+    writeFileSync(join(mirrorDir, 'retention-state.json'), JSON.stringify({ supersededAt: {} }));
+    writeFileSync(
+      join(mirrorDir, 'mobile-latest.json'),
+      JSON.stringify({
+        version: '0.1.11',
+        tag: 'v0.1.11',
+        android: {
+          fileName: 'NebulaLoom-v0.1.11-android.apk',
+          url: 'https://github.com/nebulaloom/nebulaloom/releases/download/v0.1.11/NebulaLoom-v0.1.11-android.apk',
+        },
+      })
+    );
+
+    const server = await createNebulaLoomServer({
+      coreVersion: '0.1.11',
+      clientUpdateBaseUrl: 'https://openloom.tytalk.cn/updates',
+      updateCdnBaseUrl: 'https://cdn.tytalk.cn/nebulaloom/updates',
+      clientUpdateDir: mirrorDir,
+      autoEnablePlugins: [],
+      useWorkerThreadsForUntrusted: false,
+    });
+    servers.push(server);
+
+    // 1. /api/health advertises CDN primary + ordered [CDN, origin /updates]
+    const health = (await (await server.app.request('/api/health')).json()) as {
+      clientUpdateBaseUrl: string;
+      clientUpdateCdnBaseUrl: string;
+      clientUpdateMirrorBaseUrl: string;
+      clientUpdateBaseUrls: string[];
+    };
+    expect(health.clientUpdateBaseUrl).toBe('https://cdn.tytalk.cn/nebulaloom/updates');
+    expect(health.clientUpdateCdnBaseUrl).toBe('https://cdn.tytalk.cn/nebulaloom/updates');
+    expect(health.clientUpdateMirrorBaseUrl).toBe('https://openloom.tytalk.cn/updates');
+    expect(health.clientUpdateBaseUrls).toEqual([
+      'https://cdn.tytalk.cn/nebulaloom/updates',
+      'https://openloom.tytalk.cn/updates',
+    ]);
+
+    // 2. Default manifest points to CDN; ?source=origin points back to self-hosted /updates
+    const cdnManifest = (await (await server.app.request('/updates/mobile-latest.json')).json()) as {
+      releaseUrl: string;
+      android: { url: string };
+    };
+    expect(cdnManifest.android.url).toBe(
+      'https://cdn.tytalk.cn/nebulaloom/updates/NebulaLoom-v0.1.11-android.apk'
+    );
+    expect(cdnManifest.releaseUrl).toBe('https://cdn.tytalk.cn/nebulaloom/updates/');
+
+    const originManifestRes = await server.app.request('/updates/mobile-latest.json?source=origin');
+    expect(originManifestRes.headers.get('cache-control')).toBe('no-cache, max-age=0, must-revalidate');
+    const originManifest = (await originManifestRes.json()) as {
+      releaseUrl: string;
+      android: { url: string };
+    };
+    expect(originManifest.android.url).toBe(
+      'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.11-android.apk'
+    );
+
+    // 3. Private retention-state.json is never publicly exposed
+    expect((await server.app.request('/updates/retention-state.json')).status).toBe(404);
+
+    // 4. Desktop updater endpoint order: CDN -> origin /updates?source=origin -> GitHub
+    setServerClientUpdateSources(health);
+    expect(resolveDesktopUpdaterEndpoints()).toEqual([
+      'https://cdn.tytalk.cn/nebulaloom/updates/latest.json',
+      'https://openloom.tytalk.cn/updates/latest.json?source=origin',
+      'https://github.com/nebulaloom/nebulaloom/releases/latest/download/latest.json',
+    ]);
+
+    // 5. Client 3-tier failover: CDN fails -> falls back to origin /updates?source=origin (never touches GitHub)
+    const visitedTier2: string[] = [];
+    const cdnDownFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      visitedTier2.push(url);
+      if (url.startsWith('https://cdn.tytalk.cn/')) {
+        throw new TypeError('Failed to fetch CDN');
+      }
+      if (url === 'https://openloom.tytalk.cn/updates/mobile-latest.json?source=origin') {
+        return new Response(JSON.stringify(originManifest), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fallback URL: ${url}`);
+    };
+    const tier2Result = await checkLatestClientRelease({
+      clientUpdateBaseUrls: health.clientUpdateBaseUrls,
+      currentVersion: '0.1.10',
+      fetchFn: cdnDownFetch,
+    });
+    expect(tier2Result.source).toBe('mirror');
+    expect(tier2Result.androidApk?.url).toBe(
+      'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.11-android.apk'
+    );
+    expect(visitedTier2).toContain('https://cdn.tytalk.cn/nebulaloom/updates/mobile-latest.json');
+    expect(visitedTier2).toContain(
+      'https://openloom.tytalk.cn/updates/mobile-latest.json?source=origin'
+    );
+    expect(visitedTier2.some((u) => u.includes('github.com'))).toBe(false);
+
+    // 6. Client 3-tier failover: CDN + origin both down -> falls back to GitHub REST API
+    const bothDownFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('api.github.com')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.1.11',
+            html_url: 'https://github.com/nebulaloom/nebulaloom/releases/tag/v0.1.11',
+            assets: [
+              {
+                name: 'NebulaLoom-v0.1.11-android.apk',
+                browser_download_url:
+                  'https://github.com/nebulaloom/nebulaloom/releases/download/v0.1.11/NebulaLoom-v0.1.11-android.apk',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new TypeError('Network unreachable');
+    };
+    const tier3Result = await checkLatestClientRelease({
+      clientUpdateBaseUrls: health.clientUpdateBaseUrls,
+      currentVersion: '0.1.10',
+      fetchFn: bothDownFetch,
+    });
+    expect(tier3Result.source).toBe('github');
+    expect(tier3Result.latestVersion).toBe('0.1.11');
+  });
+
+  it('enforces N=2 version retention (immediate prune on 3rd version & optional 30-day grace window)', () => {
+    const mirrorDir = mkdtempSync(join(tmpdir(), 'nebulaloom-prune-'));
+    tmpDirs.push(mirrorDir);
+
+    const writeVersionArtifacts = (ver: string) => {
+      writeFileSync(join(mirrorDir, `NebulaLoom-v${ver}-android.apk`), `apk-${ver}`);
+      writeFileSync(join(mirrorDir, `NebulaLoom-v${ver}-macos-arm64.dmg`), `dmg-${ver}`);
+      writeFileSync(join(mirrorDir, `NebulaLoom-v${ver}-macos-arm64.app.tar.gz`), `tar-${ver}`);
+      writeFileSync(join(mirrorDir, `NebulaLoom-v${ver}-macos-arm64.app.tar.gz.sig`), `sig-${ver}`);
+    };
+
+    // Publish 1st (0.1.10), 2nd (0.1.11), and 3rd (0.1.12) versions
+    writeVersionArtifacts('0.1.10');
+    writeVersionArtifacts('0.1.11');
+    writeVersionArtifacts('0.1.12');
+    writeFileSync(
+      join(mirrorDir, 'mobile-latest.json'),
+      JSON.stringify({
+        version: '0.1.12',
+        tag: 'v0.1.12',
+        android: {
+          fileName: 'NebulaLoom-v0.1.12-android.apk',
+          url: 'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.12-android.apk',
+        },
+      })
+    );
+    writeFileSync(
+      join(mirrorDir, 'latest.json'),
+      JSON.stringify({
+        version: '0.1.12',
+        platforms: {
+          'darwin-aarch64': {
+            url: 'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.12-macos-arm64.app.tar.gz',
+            signature: 'sig',
+          },
+        },
+      })
+    );
+
+    // Part A: 30-day grace period behavior
+    const day0 = Date.UTC(2026, 11, 11, 0, 0, 0);
+    const graceDay0 = pruneUpdateMirrorDir({
+      dir: mirrorDir,
+      keepVersions: 2,
+      graceDays: 30,
+      nowMs: day0,
+    });
+    expect(graceDay0.keptVersions).toEqual(['0.1.12', '0.1.11']);
+    expect(graceDay0.deletedVersions).toEqual([]);
+    expect(graceDay0.gracePending).toHaveLength(1);
+    expect(graceDay0.gracePending[0]!.version).toBe('0.1.10');
+    expect(existsSync(join(mirrorDir, 'NebulaLoom-v0.1.10-android.apk'))).toBe(true);
+
+    // Day 15: still within 30-day grace window
+    const graceDay15 = pruneUpdateMirrorDir({
+      dir: mirrorDir,
+      keepVersions: 2,
+      graceDays: 30,
+      nowMs: day0 + 15 * 86_400_000,
+    });
+    expect(graceDay15.deletedVersions).toEqual([]);
+    expect(existsSync(join(mirrorDir, 'NebulaLoom-v0.1.10-android.apk'))).toBe(true);
+
+    // Day 31: grace window expired -> v0.1.10 automatically purged!
+    const graceDay31 = pruneUpdateMirrorDir({
+      dir: mirrorDir,
+      keepVersions: 2,
+      graceDays: 30,
+      nowMs: day0 + 31 * 86_400_000,
+    });
+    expect(graceDay31.keptVersions).toEqual(['0.1.12', '0.1.11']);
+    expect(graceDay31.deletedVersions).toEqual(['0.1.10']);
+    expect(graceDay31.deletedFiles).toHaveLength(4);
+    expect(existsSync(join(mirrorDir, 'NebulaLoom-v0.1.10-android.apk'))).toBe(false);
+
+    // Part B: Publish 4th version (0.1.13) with immediate N=2 prune (graceDays=0)
+    writeVersionArtifacts('0.1.13');
+    writeFileSync(
+      join(mirrorDir, 'mobile-latest.json'),
+      JSON.stringify({ version: '0.1.13', tag: 'v0.1.13' })
+    );
+    const immediate = pruneUpdateMirrorDir({
+      dir: mirrorDir,
+      keepVersions: 2,
+      graceDays: 0,
+    });
+    expect(immediate.latestVersion).toBe('0.1.13');
+    expect(immediate.keptVersions).toEqual(['0.1.13', '0.1.12']);
+    expect(immediate.deletedVersions).toEqual(['0.1.11']);
+    expect(immediate.deletedFiles).toHaveLength(4);
+    const remaining = readdirSync(mirrorDir);
+    expect(remaining.some((f) => f.includes('v0.1.11'))).toBe(false);
+    expect(remaining.some((f) => f.includes('v0.1.12'))).toBe(true);
+    expect(remaining.some((f) => f.includes('v0.1.13'))).toBe(true);
+    expect(remaining).toContain('latest.json');
+    expect(remaining).toContain('mobile-latest.json');
   });
 });

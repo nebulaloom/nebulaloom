@@ -109,6 +109,7 @@ async function main() {
     webDistDir,
     autoEnablePlugins,
     corsOrigins,
+    updateCdnBaseUrl: process.env.NEBULALOOM_UPDATE_CDN_BASE,
     clientUpdateDir: process.env.NEBULALOOM_CLIENT_UPDATE_DIR,
   });
 

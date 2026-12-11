@@ -33,45 +33,99 @@ const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/nebulaloom/nebul
 const GITHUB_MOBILE_MANIFEST_URL =
   'https://github.com/nebulaloom/nebulaloom/releases/latest/download/mobile-latest.json';
 
+export interface ServerClientUpdateSources {
+  clientUpdateBaseUrl?: string | null;
+  clientUpdateCdnBaseUrl?: string | null;
+  clientUpdateMirrorBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[] | null;
+}
+
 let activeServerClientUpdateBaseUrl: string | null = null;
+let activeServerClientUpdateCdnBaseUrl: string | null = null;
+let activeServerClientUpdateBaseUrls: string[] = [];
 
 function normalizeHttpBaseUrl(url: string | null | undefined): string | null {
   const cleaned = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
   return /^https?:\/\//i.test(cleaned) ? cleaned : null;
 }
 
-export function setServerClientUpdateBaseUrl(url: string | null | undefined): void {
-  const normalized = normalizeHttpBaseUrl(url);
-  activeServerClientUpdateBaseUrl = normalized;
-  // Also persist onto the active server profile so pre-login / cold-start checks know the mirror immediately
+function normalizeHttpBaseUrlList(urls: Array<string | null | undefined>): string[] {
+  const out: string[] = [];
+  for (const raw of urls) {
+    const n = normalizeHttpBaseUrl(raw);
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+export function setServerClientUpdateSources(
+  sources: ServerClientUpdateSources | null | undefined
+): void {
+  const cdn = normalizeHttpBaseUrl(sources?.clientUpdateCdnBaseUrl);
+  const mirror = normalizeHttpBaseUrl(sources?.clientUpdateMirrorBaseUrl);
+  const primary = normalizeHttpBaseUrl(sources?.clientUpdateBaseUrl);
+  const ordered = normalizeHttpBaseUrlList([
+    cdn,
+    ...(Array.isArray(sources?.clientUpdateBaseUrls) ? sources!.clientUpdateBaseUrls! : []),
+    primary,
+    mirror,
+  ]);
+  activeServerClientUpdateCdnBaseUrl = cdn;
+  activeServerClientUpdateBaseUrls = ordered;
+  activeServerClientUpdateBaseUrl = ordered[0] ?? null;
+
+  // Also persist onto the active server profile so pre-login / cold-start checks know CDN + mirror immediately
   const activeProfile = getActiveServerProfile();
-  if (activeProfile && activeProfile.clientUpdateBaseUrl !== normalized) {
-    try {
-      saveServerProfile({
-        id: activeProfile.id,
-        url: activeProfile.url,
-        clientUpdateBaseUrl: normalized,
-      });
-    } catch {
-      // ignore storage errors
+  if (activeProfile) {
+    const prevUrls = activeProfile.clientUpdateBaseUrls ?? [];
+    const urlsChanged =
+      prevUrls.length !== ordered.length || prevUrls.some((u, i) => u !== ordered[i]);
+    if (activeProfile.clientUpdateBaseUrl !== activeServerClientUpdateBaseUrl || urlsChanged) {
+      try {
+        saveServerProfile({
+          id: activeProfile.id,
+          url: activeProfile.url,
+          clientUpdateBaseUrl: activeServerClientUpdateBaseUrl,
+          clientUpdateBaseUrls: ordered,
+        });
+      } catch {
+        // ignore storage errors
+      }
     }
   }
 }
 
-export function getServerClientUpdateBaseUrl(): string | null {
-  if (activeServerClientUpdateBaseUrl) return activeServerClientUpdateBaseUrl;
-  const fromProfile = normalizeHttpBaseUrl(getActiveServerProfile()?.clientUpdateBaseUrl);
-  if (fromProfile) {
-    activeServerClientUpdateBaseUrl = fromProfile;
-    return fromProfile;
+export function setServerClientUpdateBaseUrl(url: string | null | undefined): void {
+  const normalized = normalizeHttpBaseUrl(url);
+  setServerClientUpdateSources(
+    normalized ? { clientUpdateBaseUrl: normalized, clientUpdateBaseUrls: [normalized] } : null
+  );
+}
+
+export function getServerClientUpdateBaseUrls(): string[] {
+  if (activeServerClientUpdateBaseUrls.length > 0) {
+    return [...activeServerClientUpdateBaseUrls];
   }
-  return null;
+  const profile = getActiveServerProfile();
+  const fromProfile = normalizeHttpBaseUrlList([
+    ...(profile?.clientUpdateBaseUrls ?? []),
+    profile?.clientUpdateBaseUrl,
+  ]);
+  if (fromProfile.length > 0) {
+    activeServerClientUpdateBaseUrls = fromProfile;
+    activeServerClientUpdateBaseUrl = fromProfile[0] ?? null;
+    return [...fromProfile];
+  }
+  return activeServerClientUpdateBaseUrl ? [activeServerClientUpdateBaseUrl] : [];
+}
+
+export function getServerClientUpdateBaseUrl(): string | null {
+  return getServerClientUpdateBaseUrls()[0] ?? null;
 }
 
 /**
  * Returns the best reachable manual download URL: prefers the connected server's
- * self-hosted update mirror (e.g. `https://openloom.tytalk.cn/updates/`) over
- * GitHub Releases so users in restricted networks always get a working link.
+ * configured CDN or self-hosted update mirror over GitHub Releases.
  */
 export function getPreferredManualDownloadUrl(overrideBaseUrl?: string | null): string {
   const base = normalizeHttpBaseUrl(overrideBaseUrl) ?? getServerClientUpdateBaseUrl();
@@ -80,16 +134,31 @@ export function getPreferredManualDownloadUrl(overrideBaseUrl?: string | null): 
 
 /**
  * Builds the ordered Tauri Desktop updater manifest endpoint list:
- * 1. Connected server's advertised `clientUpdateBaseUrl/latest.json` (primary)
- * 2. GitHub Releases `latest.json` (fallback only)
+ * 1. Switchable CDN (`NEBULALOOM_UPDATE_CDN_BASE/latest.json`) when configured
+ * 2. Connected server's self-hosted `/updates/latest.json` (`?source=origin` when falling back from CDN)
+ * 3. GitHub Releases `latest.json` (fallback only)
  */
-export function resolveDesktopUpdaterEndpoints(overrideBaseUrl?: string | null): string[] {
+export function resolveDesktopUpdaterEndpoints(
+  override?: string | string[] | null
+): string[] {
   const endpoints: string[] = [];
-  const customBase = normalizeHttpBaseUrl(overrideBaseUrl) ?? getServerClientUpdateBaseUrl();
-  if (customBase) {
-    const mirrorEndpoint = customBase.endsWith('.json') ? customBase : `${customBase}/latest.json`;
-    endpoints.push(mirrorEndpoint);
-  }
+  const serverBases = Array.isArray(override)
+    ? normalizeHttpBaseUrlList(override)
+    : override !== undefined
+      ? normalizeHttpBaseUrlList([override])
+      : getServerClientUpdateBaseUrls();
+
+  serverBases.forEach((base, idx) => {
+    const manifestUrl = base.endsWith('.json') ? base : `${base}/latest.json`;
+    // When falling back from a primary CDN (idx > 0) to self-hosted origin /updates,
+    // request `?source=origin` so binary URLs inside latest.json point directly to origin instead of the failed CDN.
+    const finalUrl =
+      idx > 0 && !manifestUrl.includes('?') ? `${manifestUrl}?source=origin` : manifestUrl;
+    if (!endpoints.includes(finalUrl)) {
+      endpoints.push(finalUrl);
+    }
+  });
+
   if (!endpoints.includes(GITHUB_DESKTOP_MANIFEST_URL)) {
     endpoints.push(GITHUB_DESKTOP_MANIFEST_URL);
   }
@@ -390,7 +459,7 @@ export interface ClientUpdateCheckResult {
   releaseNotes?: string;
   publishedAt?: string;
   androidApk?: AndroidApkAsset;
-  source?: 'mirror' | 'github';
+  source?: 'cdn' | 'mirror' | 'github';
 }
 
 async function fetchWithTimeout(
@@ -424,15 +493,15 @@ async function fetchWithTimeout(
 }
 
 /**
- * Discovers `clientUpdateBaseUrl` from the currently selected server's `/api/health`
- * if bootstrap hasn't populated it yet (e.g. user taps "Check Update" on the login screen).
+ * Discovers ordered update mirror base URLs (`[CDN, /updates]`) from the currently
+ * selected server's `/api/health` if bootstrap hasn't populated them yet.
  */
-export async function discoverServerClientUpdateBaseUrl(
+export async function discoverServerClientUpdateBaseUrls(
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 3_000
-): Promise<string | null> {
-  const existing = getServerClientUpdateBaseUrl();
-  if (existing) return existing;
+): Promise<string[]> {
+  const existing = getServerClientUpdateBaseUrls();
+  if (existing.length > 0) return existing;
 
   const activeServer = getActiveServerUrl();
   const originFallback =
@@ -440,7 +509,7 @@ export async function discoverServerClientUpdateBaseUrl(
       ? window.location.origin
       : '';
   const targetBase = activeServer || originFallback;
-  if (!targetBase) return null;
+  if (!targetBase) return [];
 
   try {
     const res = await fetchWithTimeout(
@@ -449,17 +518,22 @@ export async function discoverServerClientUpdateBaseUrl(
       { headers: { Accept: 'application/json' } },
       timeoutMs
     );
-    if (!res.ok) return null;
-    const json = (await res.json()) as { clientUpdateBaseUrl?: string | null };
-    const discovered = normalizeHttpBaseUrl(json?.clientUpdateBaseUrl);
-    if (discovered) {
-      setServerClientUpdateBaseUrl(discovered);
-      return discovered;
-    }
+    if (!res.ok) return [];
+    const json = (await res.json()) as ServerClientUpdateSources;
+    setServerClientUpdateSources(json);
+    return getServerClientUpdateBaseUrls();
   } catch {
     // ignore discovery failure; fall through to configured fallbacks
   }
-  return null;
+  return [];
+}
+
+export async function discoverServerClientUpdateBaseUrl(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 3_000
+): Promise<string | null> {
+  const urls = await discoverServerClientUpdateBaseUrls(fetchImpl, timeoutMs);
+  return urls[0] ?? null;
 }
 
 function parseManifestResult(
@@ -472,7 +546,7 @@ function parseManifestResult(
     android?: AndroidApkAsset;
   },
   fallbackReleaseUrl: string,
-  source: 'mirror' | 'github',
+  source: 'cdn' | 'mirror' | 'github',
   currentVersion: string
 ): ClientUpdateCheckResult {
   const latestVersion = String(m.version || m.tag || currentVersion)
@@ -494,6 +568,7 @@ function parseManifestResult(
 
 export async function checkLatestClientRelease(options?: {
   clientUpdateBaseUrl?: string | null;
+  clientUpdateBaseUrls?: string[] | null;
   currentVersion?: string;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
@@ -504,13 +579,27 @@ export async function checkLatestClientRelease(options?: {
   const perRequestTimeoutMs = Math.max(1_500, options?.timeoutMs ?? 6_000);
   const allowGitHubFallback = options?.allowGitHubFallback ?? true;
 
-  let customBase =
-    normalizeHttpBaseUrl(options?.clientUpdateBaseUrl) ?? getServerClientUpdateBaseUrl();
-  if (!customBase && options?.clientUpdateBaseUrl === undefined) {
-    customBase = await discoverServerClientUpdateBaseUrl(fetchImpl, Math.min(3_000, perRequestTimeoutMs));
+  let serverBases: string[] = [];
+  if (Array.isArray(options?.clientUpdateBaseUrls)) {
+    serverBases = normalizeHttpBaseUrlList([
+      ...options.clientUpdateBaseUrls,
+      options.clientUpdateBaseUrl,
+    ]);
+  } else if (options?.clientUpdateBaseUrl !== undefined) {
+    serverBases = normalizeHttpBaseUrlList([options.clientUpdateBaseUrl]);
+  } else {
+    serverBases = getServerClientUpdateBaseUrls();
+    if (serverBases.length === 0) {
+      serverBases = await discoverServerClientUpdateBaseUrls(
+        fetchImpl,
+        Math.min(3_000, perRequestTimeoutMs)
+      );
+    }
   }
 
-  const manualDownloadUrl = customBase ? `${customBase}/` : GITHUB_RELEASES_URL;
+  const primaryBase = serverBases[0] ?? null;
+  const fallbackManualBase = serverBases[serverBases.length - 1] ?? primaryBase;
+  const manualDownloadUrl = fallbackManualBase ? `${fallbackManualBase}/` : GITHUB_RELEASES_URL;
 
   const nativeUpdater =
     typeof window !== 'undefined'
@@ -535,14 +624,24 @@ export async function checkLatestClientRelease(options?: {
 
   let lastError: unknown = null;
 
-  // 1. Primary: Connected server's self-hosted update mirror (`NEBULALOOM_CLIENT_UPDATE_BASE_URL`)
-  if (customBase) {
+  // 1. Ordered Server Update Sources:
+  //    Tier 1: Switchable CDN (`NEBULALOOM_UPDATE_CDN_BASE`) when configured
+  //    Tier 2: Connected server's self-hosted `/updates` mirror (uses `?source=origin` when falling back from CDN)
+  for (let idx = 0; idx < serverBases.length; idx++) {
+    const base = serverBases[idx]!;
+    const isOriginFallback = idx > 0;
+    const isCdnSource =
+      !isOriginFallback &&
+      (serverBases.length > 1 || Boolean(activeServerClientUpdateCdnBaseUrl && base === activeServerClientUpdateCdnBaseUrl));
+    const sourceKind: 'cdn' | 'mirror' = isCdnSource ? 'cdn' : 'mirror';
+    const querySuffix = isOriginFallback ? '?source=origin' : '';
+
     for (const manifestFile of ['mobile-latest.json', 'latest.json']) {
-      const mirrorUrl = `${customBase}/${manifestFile}`;
+      const manifestUrl = `${base}/${manifestFile}${querySuffix}`;
       try {
         const mirrorRes = await fetchWithTimeout(
           fetchImpl,
-          mirrorUrl,
+          manifestUrl,
           { headers: { Accept: 'application/json' }, cache: 'no-store' },
           perRequestTimeoutMs
         );
@@ -555,7 +654,7 @@ export async function checkLatestClientRelease(options?: {
             releaseUrl?: string;
             android?: AndroidApkAsset;
           };
-          return parseManifestResult(m, `${customBase}/`, 'mirror', currentVersion);
+          return parseManifestResult(m, `${base}/`, sourceKind, currentVersion);
         }
         lastError = new Error(`Mirror HTTP ${mirrorRes.status}`);
       } catch (err) {
@@ -563,7 +662,7 @@ export async function checkLatestClientRelease(options?: {
         // On Android native WebView, also retry via Java native HTTP if WebView fetch failed
         if (typeof nativeFetchJson === 'function') {
           try {
-            const raw = await nativeFetchJson({ url: mirrorUrl, timeoutMs: perRequestTimeoutMs });
+            const raw = await nativeFetchJson({ url: manifestUrl, timeoutMs: perRequestTimeoutMs });
             if (raw?.body) {
               const m = JSON.parse(raw.body) as {
                 version?: string;
@@ -573,7 +672,7 @@ export async function checkLatestClientRelease(options?: {
                 releaseUrl?: string;
                 android?: AndroidApkAsset;
               };
-              return parseManifestResult(m, `${customBase}/`, 'mirror', currentVersion);
+              return parseManifestResult(m, `${base}/`, sourceKind, currentVersion);
             }
           } catch (nativeErr) {
             lastError = nativeErr;
@@ -592,7 +691,7 @@ export async function checkLatestClientRelease(options?: {
     );
   }
 
-  // 2. Fallback A: GitHub Releases REST API (`api.github.com` is often reachable even when `github.com` is blocked)
+  // 2. Tier 3 Fallback A: GitHub Releases REST API (`api.github.com` is often reachable even when `github.com` is blocked)
   try {
     const res = await fetchWithTimeout(
       fetchImpl,
@@ -618,7 +717,9 @@ export async function checkLatestClientRelease(options?: {
         latestVersion,
         latestTag,
         hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-        releaseUrl: customBase ? `${customBase}/` : data.html_url || `${GITHUB_RELEASES_URL}/tag/${latestTag}`,
+        releaseUrl: fallbackManualBase
+          ? `${fallbackManualBase}/`
+          : data.html_url || `${GITHUB_RELEASES_URL}/tag/${latestTag}`,
         releaseNotes: data.body,
         publishedAt: data.published_at,
         androidApk: apk?.browser_download_url
@@ -636,7 +737,7 @@ export async function checkLatestClientRelease(options?: {
     lastError = err;
   }
 
-  // 3. Fallback B (Android native): static `mobile-latest.json` on GitHub Releases (with bounded timeout)
+  // 3. Tier 3 Fallback B (Android native): static `mobile-latest.json` on GitHub Releases (with bounded timeout)
   if (typeof nativeFetchJson === 'function') {
     try {
       const raw = await nativeFetchJson({
@@ -654,7 +755,7 @@ export async function checkLatestClientRelease(options?: {
         const tag = m.tag?.trim() || `v${String(m.version || currentVersion).trim().replace(/^v/i, '')}`;
         return parseManifestResult(
           m,
-          customBase ? `${customBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
+          fallbackManualBase ? `${fallbackManualBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
           'github',
           currentVersion
         );
