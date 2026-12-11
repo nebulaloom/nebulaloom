@@ -241,4 +241,96 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     expect(ue.messageZh).toBe('检查更新超时（暂时无法连接更新源），可手动下载');
     expect(ue.manualDownloadUrl).toBe('https://openloom.tytalk.cn/updates/');
   });
+
+  it('distinguishes up-to-date, available, and unreachable states in desktop-updater without leaking AbortError', async () => {
+    const { checkForClientUpdates } = await import('../apps/web/src/lib/desktop-updater.ts');
+    const origFetch = globalThis.fetch;
+
+    try {
+      setServerClientUpdateBaseUrl('https://openloom.tytalk.cn/updates');
+
+      // State 1: up-to-date (0.1.11 == 0.1.11)
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://openloom.tytalk.cn/updates/mobile-latest.json') {
+          return new Response(
+            JSON.stringify({
+              version: '0.1.11',
+              tag: 'v0.1.11',
+              releaseUrl: 'https://openloom.tytalk.cn/updates/',
+              android: {
+                fileName: 'NebulaLoom-v0.1.11-android.apk',
+                url: 'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.11-android.apk',
+                size: 8183276,
+                sha256: '0bacac050d5b90f808bf038c72e4a4980817fcb7c8b6e692cb504ebf7f0262a6',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const s1 = await checkForClientUpdates();
+      expect(s1.status).toBe('up-to-date');
+      expect(s1.latestVersion).toBe('0.1.11');
+      expect(s1.updateSource).toBe('mirror');
+      expect(s1.error).toBeUndefined();
+
+      // State 2: available (newer 0.1.12 on mirror)
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://openloom.tytalk.cn/updates/mobile-latest.json') {
+          return new Response(
+            JSON.stringify({
+              version: '0.1.12',
+              tag: 'v0.1.12',
+              notes: '- 新增镜像热更新测试',
+              releaseUrl: 'https://openloom.tytalk.cn/updates/',
+              android: {
+                fileName: 'NebulaLoom-v0.1.12-android.apk',
+                url: 'https://openloom.tytalk.cn/updates/NebulaLoom-v0.1.12-android.apk',
+                size: 8200000,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const s2 = await checkForClientUpdates();
+      expect(s2.status).toBe('available');
+      expect(s2.latestVersion).toBe('0.1.12');
+      expect(s2.releaseUrl).toBe('https://openloom.tytalk.cn/updates/');
+
+      // State 3a: unreachable due to AbortError ("signal is aborted without reason")
+      globalThis.fetch = (async () => {
+        throw new DOMException('signal is aborted without reason', 'AbortError');
+      }) as typeof fetch;
+
+      const s3 = await checkForClientUpdates();
+      expect(s3.status).toBe('unreachable');
+      expect(s3.errorKind).toBe('timeout');
+      expect(s3.error).toMatch(
+        /检查更新超时（暂时无法连接更新源），可手动下载|Update check timed out \(update source temporarily unreachable\)/
+      );
+      expect(s3.error).not.toMatch(/signal is aborted/i);
+      expect(s3.releaseUrl).toBe('https://openloom.tytalk.cn/updates/');
+
+      // State 3b: unreachable due to network offline / Failed to fetch
+      globalThis.fetch = (async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch;
+
+      const s4 = await checkForClientUpdates();
+      expect(s4.status).toBe('unreachable');
+      expect(s4.errorKind).toBe('unreachable');
+      expect(s4.error).toMatch(/网络不可达|Network unreachable/i);
+      expect(s4.error).not.toMatch(/Failed to fetch/i);
+      expect(s4.releaseUrl).toBe('https://openloom.tytalk.cn/updates/');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
