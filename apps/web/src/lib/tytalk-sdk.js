@@ -57,26 +57,47 @@ function applyLowLatencyReceiverHints(receiver) {
 }
 
 /**
- * Video/screen receivers retain a 220ms jitter buffer so WebRTC NACK gets 2-3 RTT chances
- * to retransmit lost/reordered RTP packets on Wi-Fi/5G/cross-ISP links instead of feeding
- * broken P-frames into the decoder (which causes square macroblock corruption / "花屏").
+ * Video/screen receivers retain a 100ms jitter buffer so WebRTC NACK gets ~2 RTT chances
+ * to retransmit lost/reordered RTP packets without adding 220ms+ of dead lag that causes
+ * screen-share audio desync.
  */
 function applyVideoReceiverHints(receiver) {
   if (!receiver) return;
   if ('playoutDelayHint' in receiver) {
-    try { receiver.playoutDelayHint = 0.22; } catch {}
+    try { receiver.playoutDelayHint = 0.1; } catch {}
   }
   if ('jitterBufferTarget' in receiver) {
-    try { receiver.jitterBufferTarget = 220; } catch {}
+    try { receiver.jitterBufferTarget = 100; } catch {}
+  }
+}
+
+function setReceiverPlayoutDelay(receiver, delayMs) {
+  if (!receiver || !Number.isFinite(delayMs)) return;
+  const clamped = Math.max(0, Math.min(500, Math.round(delayMs)));
+  if ('playoutDelayHint' in receiver) {
+    try { receiver.playoutDelayHint = Math.round(clamped) / 1000; } catch {}
+  }
+  if ('jitterBufferTarget' in receiver) {
+    try { receiver.jitterBufferTarget = clamped; } catch {}
+  }
+}
+
+function isMobileRuntime() {
+  try {
+    const ua = (globalThis.navigator && globalThis.navigator.userAgent) || '';
+    return /android|iphone|ipad|mobile/i.test(ua);
+  } catch {
+    return false;
   }
 }
 
 /**
- * Reorders video codecs on screen-share PeerConnection to prefer VP9 first (Screen Content Coding
- * for ultra-sharp desktop text, software libvpx avoiding Android Qualcomm/MediaTek H.264 MediaCodec
- * macroblock corruption), followed by VP8 and H.264 as seamless fallback.
+ * Selects optimal screen-share codec order:
+ *  - Mobile (Android/iOS): VP8 first (3x lighter CPU than software VP9, avoids Android H.264 MediaCodec花屏)
+ *  - Desktop video mode: H.264 first (hardware VideoToolbox/GPU encode <15ms latency, smooth 24fps)
+ *  - Desktop document mode / recv slot 0: VP9 first (Screen Content Coding for razor-sharp desktop text)
  */
-function preferScreenShareCodecs(pc, direction = 'send') {
+function preferScreenShareCodecs(pc, direction = 'send', mode = 'document') {
   try {
     if (!pc || typeof pc.getTransceivers !== 'function') return;
     const capProvider = direction === 'recv' ? globalThis.RTCRtpReceiver : globalThis.RTCRtpSender;
@@ -96,8 +117,15 @@ function preferScreenShareCodecs(pc, direction = 'send') {
       else if (mime === 'video/h264') h264.push(c);
       else others.push(c);
     }
-    if (vp9.length === 0 && vp8.length === 0) return;
-    const ordered = [...vp9, ...vp8, ...h264, ...others];
+    if (vp9.length === 0 && vp8.length === 0 && h264.length === 0) return;
+    let ordered;
+    if (direction === 'send' && isMobileRuntime()) {
+      ordered = [...vp8, ...h264, ...vp9, ...others];
+    } else if (direction === 'send' && mode === 'video') {
+      ordered = [...h264, ...vp8, ...vp9, ...others];
+    } else {
+      ordered = [...vp9, ...vp8, ...h264, ...others];
+    }
     const transceivers = pc.getTransceivers() || [];
     for (let i = 0; i < transceivers.length; i++) {
       const tr = transceivers[i];
@@ -254,6 +282,9 @@ export class TytalkRoom extends EventTarget {
     this._screenAudioLevel = 0.5;
     this._remoteMusicVolume = 1.0;
     this._remoteAudioBySlot = new Map();
+    this._remoteAudioReceivers = new Map();
+    this._prevVidStats = { jbDelay: 0, jbCount: 0, decodeTime: 0, framesDecoded: 0 };
+    this._syncedMusicDelayMs = 0;
     this.listenNodeId = '';
     this.publishNodeId = '';
     this.mySlot = -1;
@@ -445,6 +476,7 @@ export class TytalkRoom extends EventTarget {
     }
     this._audioEls = [];
     this._remoteAudioBySlot.clear();
+    this._remoteAudioReceivers.clear();
     this._remoteAnalysers.clear();
 
     const pc = new this._RTCPeerConnection({
@@ -463,9 +495,11 @@ export class TytalkRoom extends EventTarget {
           this.grants = msg.grants || [];
           if (msg.room_epoch) this.roomEpoch = msg.room_epoch;
           this._applyRemoteAudioVolumes();
+          this._syncScreenAudioPlayoutDelay();
           this._emit('slots', { grants: this.grants, roomEpoch: this.roomEpoch });
         } else if (msg.type === 'video_tracks') {
           this.videoTracks = msg.video_tracks || [];
+          this._syncScreenAudioPlayoutDelay();
           this._emit('videoTracks', { tracks: this.videoTracks });
         } else if (msg.type === 'publish_grant_revoked') {
           if (this.uid && msg.target_uid === this.uid) {
@@ -513,7 +547,11 @@ export class TytalkRoom extends EventTarget {
     let trackIdx = 0;
     pc.ontrack = (ev) => {
       const idx = parseSlotIndex(ev.track, 'slot_', trackIdx++);
+      if (ev.receiver) {
+        this._remoteAudioReceivers.set(idx, ev.receiver);
+      }
       applyLowLatencyReceiverHints(ev.receiver);
+      this._syncScreenAudioPlayoutDelay();
       // CRITICAL: Wrap each slot track in its own single-track MediaStream!
       // Passing a shared multi-track ev.streams[0] into N <audio> elements causes
       // N× overlapped playback (+18dB clipping distortion, 8× noise, broken AEC).
@@ -540,6 +578,7 @@ export class TytalkRoom extends EventTarget {
     this.roomEpoch = resp.room_epoch || 0;
     this.grants = resp.grants || [];
     this._applyRemoteAudioVolumes();
+    this._syncScreenAudioPlayoutDelay();
 
     await pc.setRemoteDescription({ type: 'answer', sdp: resp.answer_sdp });
     return resp;
@@ -913,6 +952,7 @@ export class TytalkRoom extends EventTarget {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'video_tracks') {
           this.videoTracks = msg.video_tracks || [];
+          this._syncScreenAudioPlayoutDelay();
           this._emit('videoTracks', { tracks: this.videoTracks });
         }
       } catch {}
@@ -946,6 +986,7 @@ export class TytalkRoom extends EventTarget {
     await pc.setRemoteDescription({ type: 'answer', sdp: resp.answer_sdp });
     if (Array.isArray(resp.video_tracks)) {
       this.videoTracks = resp.video_tracks;
+      this._syncScreenAudioPlayoutDelay();
       this._emit('videoTracks', { tracks: this.videoTracks });
     }
     this._emit('videoSubscribed', { nodeId: resp.node_id, slotCount: resp.slot_count });
@@ -1113,9 +1154,10 @@ export class TytalkRoom extends EventTarget {
               frameRate: { ideal: 24, max: 30 },
             }
           : {
-              // Preserve MacBook Retina 16:10 / 2K text clarity instead of non-integer 1080p downscaling.
-              width: { ideal: 2560, max: 2560 },
-              height: { ideal: 1600, max: 1600 },
+              // 1920x1200 ideal keeps MacBook Retina 16:10 text razor-sharp while cutting software VP9
+              // pixel count 44% vs 2560x1600 to prevent laptop CPU stutter.
+              width: { ideal: 1920, max: 2560 },
+              height: { ideal: 1200, max: 1600 },
               frameRate: { ideal: 15, max: 30 },
             };
       const audioConstraints = wantAudio
@@ -1159,7 +1201,7 @@ export class TytalkRoom extends EventTarget {
       }
       vTrack.onended = () => { this.stopScreenShare().catch(() => {}); };
       pc.addTrack(vTrack, stream);
-      preferScreenShareCodecs(pc, 'send');
+      preferScreenShareCodecs(pc, 'send', mode);
     }
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1170,6 +1212,7 @@ export class TytalkRoom extends EventTarget {
       resp = await this._api('/api/v1/media/video/publish', 'POST', {
         offer_sdp: pc.localDescription.sdp,
         source_kind: 'screen',
+        screen_mode: mode,
         force: !!opts.force,
       });
     } catch (err) {
@@ -1361,9 +1404,48 @@ export class TytalkRoom extends EventTarget {
     return { rttMs, icePath };
   }
 
+  /**
+   * Dynamically aligns shared screen-audio (`source_kind === 'music'`) playout delay to live
+   * screen video jitter-buffer + decode latency so video & audio stay lip-synced, while keeping
+   * human voice (`mic`) slots at 0ms ultra-low latency.
+   */
+  _syncScreenAudioPlayoutDelay(measuredVideoPipelineMs = null) {
+    if (!this._remoteAudioReceivers || this._remoteAudioReceivers.size === 0) return;
+    const musicSlots = new Set();
+    for (const g of this.grants || []) {
+      if (g && g.source_kind === 'music' && Number.isInteger(g.slot)) {
+        musicSlots.add(g.slot);
+      }
+    }
+    const hasRemoteScreen = (this.videoTracks || []).some(
+      (t) => t && (t.source_kind === 'screen' || t.slot === 0) && (!this.uid || t.uid !== this.uid),
+    );
+    let musicTargetMs = 60;
+    if (hasRemoteScreen) {
+      const rawTarget = typeof measuredVideoPipelineMs === 'number' && Number.isFinite(measuredVideoPipelineMs) && measuredVideoPipelineMs > 0
+        ? Math.max(100, Math.min(420, measuredVideoPipelineMs + 80))
+        : (this._syncedMusicDelayMs > 0 ? this._syncedMusicDelayMs : 180);
+      this._syncedMusicDelayMs = this._syncedMusicDelayMs > 0
+        ? Math.round(this._syncedMusicDelayMs * 0.7 + rawTarget * 0.3)
+        : Math.round(rawTarget);
+      musicTargetMs = this._syncedMusicDelayMs;
+    } else {
+      this._syncedMusicDelayMs = 0;
+    }
+    for (const [slotIdx, receiver] of this._remoteAudioReceivers.entries()) {
+      if (!receiver) continue;
+      if (musicSlots.has(slotIdx)) {
+        setReceiverPlayoutDelay(receiver, musicTargetMs);
+      } else {
+        setReceiverPlayoutDelay(receiver, 0);
+      }
+    }
+  }
+
   _startStatsPoller() {
     if (this._statsTimer) clearInterval(this._statsTimer);
     this._prevJb = { delay: 0, count: 0 };
+    this._prevVidStats = { jbDelay: 0, jbCount: 0, decodeTime: 0, framesDecoded: 0 };
     this._statsWindow = [];
     this._statsTimer = setInterval(async () => {
       let rxPackets = 0;
@@ -1399,18 +1481,49 @@ export class TytalkRoom extends EventTarget {
           });
         } catch {}
       }
+      let videoPipelineMs = null;
       if (this.videoSubPC && typeof this.videoSubPC.getStats === 'function') {
         try {
           const stats = await this.videoSubPC.getStats();
+          let bestFrames = -1;
+          let vJbDelay = 0;
+          let vJbCount = 0;
+          let vDecTime = 0;
+          let vFrames = 0;
           stats.forEach((r) => {
             if (r.type === 'inbound-rtp' && r.kind === 'video') {
               rxPackets += r.packetsReceived || 0;
               packetsLost += Math.max(0, r.packetsLost || 0);
               rxBytes += r.bytesReceived || 0;
+              const frames = r.framesDecoded || 0;
+              if (frames > bestFrames && (r.packetsReceived || 0) > 0) {
+                bestFrames = frames;
+                vJbDelay = typeof r.jitterBufferDelay === 'number' ? r.jitterBufferDelay : 0;
+                vJbCount = typeof r.jitterBufferEmittedCount === 'number' ? r.jitterBufferEmittedCount : 0;
+                vDecTime = typeof r.totalDecodeTime === 'number' ? r.totalDecodeTime : 0;
+                vFrames = frames;
+              }
             }
           });
+          if (bestFrames >= 0) {
+            const dJbCount = vJbCount - this._prevVidStats.jbCount;
+            const dJbDelay = vJbDelay - this._prevVidStats.jbDelay;
+            const dFrames = vFrames - this._prevVidStats.framesDecoded;
+            const dDec = vDecTime - this._prevVidStats.decodeTime;
+            const jbMs = dJbCount > 0 && dJbDelay >= 0
+              ? (dJbDelay / dJbCount) * 1000
+              : (vJbCount > 0 ? (vJbDelay / vJbCount) * 1000 : 0);
+            const decMs = dFrames > 0 && dDec >= 0
+              ? (dDec / dFrames) * 1000
+              : (vFrames > 0 ? (vDecTime / vFrames) * 1000 : 0);
+            if (jbMs > 0 || decMs > 0) {
+              videoPipelineMs = Math.round(jbMs + decMs);
+            }
+            this._prevVidStats = { jbDelay: vJbDelay, jbCount: vJbCount, decodeTime: vDecTime, framesDecoded: vFrames };
+          }
         } catch {}
       }
+      this._syncScreenAudioPlayoutDelay(videoPipelineMs);
       for (const txPc of [this.publishPC, this.cameraPC, this.screenPC, this.musicPC]) {
         if (!txPc || typeof txPc.getStats !== 'function') continue;
         try {
@@ -1549,6 +1662,7 @@ export class TytalkRoom extends EventTarget {
     }
     this._audioEls = [];
     this._remoteAudioBySlot.clear();
+    this._remoteAudioReceivers.clear();
     this._remoteAnalysers.clear();
     this._remoteVideoStreams.clear();
     if (this._audioCtx) {

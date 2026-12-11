@@ -301,13 +301,13 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       await room.join();
       await room.subscribeVideo({ videoSlots: 2 });
 
-      // 1. Audio receivers keep ultra-low 0ms latency; Video receivers keep 220ms anti-pixelation jitter buffer!
+      // 1. Audio mic receivers keep ultra-low 0ms latency; Video receivers keep 100ms NACK jitter buffer!
       const listenPC = FakeRTCPeerConnection.instances[0]!;
       const videoSubPC = FakeRTCPeerConnection.instances[1]!;
       expect(listenPC.receivers[0]!.jitterBufferTarget).toBe(0);
       expect(listenPC.receivers[0]!.playoutDelayHint).toBe(0);
-      expect(videoSubPC.receivers[0]!.jitterBufferTarget).toBe(220);
-      expect(videoSubPC.receivers[0]!.playoutDelayHint).toBe(0.22);
+      expect(videoSubPC.receivers[0]!.jitterBufferTarget).toBe(100);
+      expect(videoSubPC.receivers[0]!.playoutDelayHint).toBe(0.1);
 
       // 1b. Viewer-side remote music volume ONLY scales the music slot without touching mic slots
       const fakeMicEl = { volume: 1, muted: false };
@@ -336,6 +336,18 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       room.setRemoteMusicVolume(0);
       expect(fakeMusicEl.muted).toBe(true);
       expect(fakeMicEl.muted).toBe(false);
+
+      // 1c. Dynamic screen-audio lip-sync: aligns music slot receiver to active video latency, keeps mic at 0ms!
+      videoSubPC.dataChannel!.onmessage?.({
+        data: JSON.stringify({
+          type: 'video_tracks',
+          video_tracks: [{ slot: 0, uid: 'bob-2', source_kind: 'screen' }],
+        }),
+      });
+      (room as unknown as { _syncScreenAudioPlayoutDelay: (ms?: number) => void })._syncScreenAudioPlayoutDelay(140);
+      expect(listenPC.receivers[0]!.jitterBufferTarget).toBe(0);
+      expect(listenPC.receivers[1]!.jitterBufferTarget).toBeGreaterThanOrEqual(180);
+      expect(listenPC.receivers[1]!.playoutDelayHint).toBeGreaterThanOrEqual(0.18);
 
       // 2. Start screen share in 'video' mode with separate system audio stream
       const screenVideoTrack = new FakeTrack('scr_vid', 'video');

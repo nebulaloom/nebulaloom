@@ -44,9 +44,11 @@ export function createPcmAudioStream(
   gainNode.connect(dest);
   const outChannels = Math.max(1, Math.min(2, channels));
 
-  // Ring buffer holding up to 400ms of interleaved float samples; trims if backlog > 240ms to keep A/V in sync
-  const ringCapacitySamples = Math.floor(sampleRate * outChannels * 0.4);
-  const maxBacklogSamples = Math.floor(sampleRate * outChannels * 0.24);
+  // Tight ring buffer (240ms max capacity; trims back to 45ms when backlog exceeds 110ms)
+  // so shared screen audio never builds up 200ms+ of A/V sync drift during brief JS bridge stalls.
+  const ringCapacitySamples = Math.floor(sampleRate * outChannels * 0.24);
+  const maxBacklogSamples = Math.floor(sampleRate * outChannels * 0.11);
+  const targetBacklogSamples = Math.floor(sampleRate * outChannels * 0.045);
   const ring = new Float32Array(ringCapacitySamples);
   let readPos = 0;
   let writePos = 0;
@@ -119,9 +121,9 @@ export function createPcmAudioStream(
       const view = new DataView(bytes.buffer);
       const totalInt16 = byteLen / 2;
 
-      // Drop oldest backlog if audio fell >240ms behind video
+      // Drop oldest backlog if audio fell >110ms behind live capture timeline
       if (available > maxBacklogSamples) {
-        const drop = available - Math.floor(maxBacklogSamples / 2);
+        const drop = available - targetBacklogSamples;
         const alignedDrop = drop - (drop % outChannels);
         readPos = (readPos + alignedDrop) % ringCapacitySamples;
         available -= alignedDrop;

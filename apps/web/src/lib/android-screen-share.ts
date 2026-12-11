@@ -105,8 +105,8 @@ export async function startAndroidNativeScreenShare(opts?: {
 
   const started = await plugin.startCapture({
     maxDimension: mode === 'video' ? 960 : 1280,
-    fps: mode === 'video' ? 20 : 14,
-    quality: mode === 'video' ? 88 : 92,
+    fps: mode === 'video' ? 22 : 15,
+    quality: mode === 'video' ? 78 : 86,
     shareAudio: wantAudio,
   });
 
@@ -176,7 +176,9 @@ export async function startAndroidNativeScreenShare(opts?: {
 
   let closed = false;
   let decoding = false;
-  let lastImg: HTMLImageElement | null = null;
+  let lastImg: CanvasImageSource | null = null;
+  let lastImgW = 0;
+  let lastImgH = 0;
   let lastFramePaintedAt = 0;
   let frameHandle: { remove: () => Promise<void> } | null = null;
   let audioHandle: { remove: () => Promise<void> } | null = null;
@@ -186,7 +188,7 @@ export async function startAndroidNativeScreenShare(opts?: {
   const keepaliveTimer = window.setInterval(() => {
     if (closed || decoding) return;
     if (Date.now() - lastFramePaintedAt < 1500) return;
-    if (lastImg && lastImg.complete && lastImg.naturalWidth > 0) {
+    if (lastImg && lastImgW > 0 && lastImgH > 0) {
       ctx.drawImage(lastImg, 0, 0, canvas.width, canvas.height);
       pushCanvasFrame();
     }
@@ -211,6 +213,10 @@ export async function startAndroidNativeScreenShare(opts?: {
       await Promise.resolve(stopHandle.remove?.()).catch(() => {});
       stopHandle = null;
     }
+    if (lastImg && typeof (lastImg as ImageBitmap).close === 'function') {
+      try { (lastImg as ImageBitmap).close(); } catch {}
+      lastImg = null;
+    }
     if (pcmAudio) {
       if (activeAndroidPcmAudio === pcmAudio) {
         activeAndroidPcmAudio = null;
@@ -233,27 +239,55 @@ export async function startAndroidNativeScreenShare(opts?: {
   const cleanupFn = () => cleanup(false);
   activeCleanup = cleanupFn;
 
+  const paintDecoded = (src: CanvasImageSource, natW: number, natH: number, hintW: number, hintH: number) => {
+    decoding = false;
+    if (closed) {
+      if (typeof (src as ImageBitmap).close === 'function') {
+        try { (src as ImageBitmap).close(); } catch {}
+      }
+      return;
+    }
+    const w = align16(hintW || natW);
+    const h = align16(hintH || natH);
+    if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+    pushCanvasFrame();
+    if (lastImg && lastImg !== src && typeof (lastImg as ImageBitmap).close === 'function') {
+      try { (lastImg as ImageBitmap).close(); } catch {}
+    }
+    lastImg = src;
+    lastImgW = natW;
+    lastImgH = natH;
+    lastFramePaintedAt = Date.now();
+  };
+
   if (typeof plugin.addListener === 'function') {
     frameHandle = await plugin.addListener('screenFrame', (ev) => {
       if (closed || decoding) return;
       const b64 = typeof ev.data === 'string' ? ev.data : '';
       if (!b64) return;
       decoding = true;
-      const img = new Image();
-      img.onload = () => {
-        decoding = false;
-        if (closed) return;
-        const w = align16(Number(ev.width) || img.naturalWidth);
-        const h = align16(Number(ev.height) || img.naturalHeight);
-        if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
-          canvas.width = w;
-          canvas.height = h;
+      const hintW = Number(ev.width) || 0;
+      const hintH = Number(ev.height) || 0;
+      // Decode JPEG off the JS main thread via createImageBitmap so audio ScriptProcessorNode never stutters.
+      if (typeof globalThis.createImageBitmap === 'function' && typeof Blob === 'function') {
+        try {
+          const bin = window.atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          void globalThis.createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
+            .then((bmp) => paintDecoded(bmp, bmp.width, bmp.height, hintW, hintH))
+            .catch(() => { decoding = false; });
+          return;
+        } catch {
+          // fallback to Image element below
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        pushCanvasFrame();
-        lastImg = img;
-        lastFramePaintedAt = Date.now();
-      };
+      }
+      const img = new Image();
+      img.onload = () => paintDecoded(img, img.naturalWidth, img.naturalHeight, hintW, hintH);
       img.onerror = () => {
         decoding = false;
       };
