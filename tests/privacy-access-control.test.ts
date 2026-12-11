@@ -273,11 +273,18 @@ describe('Cross-Member Privacy & Data-Scoping Access Control', () => {
   it('Redacts OpenClaw bridge logs, hides them from non-managers, and isolates private DM telemetry', async () => {
     const { bundle, admin, alice, bob } = await setupMultiUserWorkspace();
 
-    // Admin creates an OpenClaw bot and attaches a live stream
+    // Admin creates a workspace-shared OpenClaw bot allowing Alice to DM
     const createdBot = await bundle.kernel.invokeAction<{ bot: { id: string; name: string } }>(
       'official.openclaw',
       'create_bot',
-      { name: '龙虾助手', handle: 'lobster', description: 'AI Bot' },
+      {
+        name: '龙虾助手',
+        handle: 'lobster',
+        description: 'AI Bot',
+        visibility: 'workspace',
+        dmPolicy: 'allowlist',
+        dmAllowUserIds: [alice.principal.id],
+      },
       admin
     );
     const botId = createdBot.bot.id;
@@ -514,5 +521,228 @@ describe('Cross-Member Privacy & Data-Scoping Access Control', () => {
     );
     expect(adminInteg.canManage).toBe(true);
     expect(adminInteg.logs.some((l) => l.id === 'dlog_priv_1')).toBe(true);
+  });
+
+  it('Supports multi-bot personal OpenClaw ownership, private/shared visibility, DM allowlist/disabled enforcement, and group @mention collaboration', async () => {
+    const { bundle, alice, bob, charlie } = await setupMultiUserWorkspace();
+
+    // 1. Regular member Alice (non-admin) connects TWO OpenClaw bots of her own!
+    const alicePrivate = await bundle.kernel.invokeAction<{
+      bot: { id: string; visibility: string; dmPolicy: string; isOwner: boolean; canEdit: boolean };
+    }>(
+      'official.openclaw',
+      'create_bot',
+      {
+        name: 'Alice 私人龙虾',
+        handle: 'alice-private',
+        description: '仅自己使用',
+      },
+      alice.principal
+    );
+    expect(alicePrivate.bot.visibility).toBe('private');
+    expect(alicePrivate.bot.dmPolicy).toBe('owner_only');
+    expect(alicePrivate.bot.isOwner).toBe(true);
+    expect(alicePrivate.bot.canEdit).toBe(true);
+
+    const aliceShared = await bundle.kernel.invokeAction<{
+      bot: { id: string; visibility: string; dmPolicy: string };
+    }>(
+      'official.openclaw',
+      'create_bot',
+      {
+        name: 'Alice 协作龙虾',
+        handle: 'alice-shared',
+        description: '共享给 Bob，仅群内 @使用，默认禁其他人单聊',
+        visibility: 'shared',
+        sharedUserIds: [bob.principal.id],
+        dmPolicy: 'owner_only',
+      },
+      alice.principal
+    );
+    expect(aliceShared.bot.visibility).toBe('shared');
+    expect(aliceShared.bot.dmPolicy).toBe('owner_only');
+
+    const openclawCap = bundle.kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1')!;
+    const privateFrames: Array<Record<string, unknown>> = [];
+    const sharedFrames: Array<Record<string, unknown>> = [];
+    const detachPrivate = openclawCap.attachChannelStream(alicePrivate.bot.id, (f) =>
+      privateFrames.push(f)
+    );
+    const detachShared = openclawCap.attachChannelStream(aliceShared.bot.id, (f) =>
+      sharedFrames.push(f)
+    );
+
+    try {
+      // 2. Private bot is completely invisible to Bob & Charlie in list_bots and IM list_candidates
+      const bobBots = await bundle.kernel.invokeAction<{
+        bots: Array<{ id: string; canEdit: boolean; canDirectChat: boolean; tokenPreview: string }>;
+        canCreate: boolean;
+      }>('official.openclaw', 'list_bots', {}, bob.principal);
+      expect(bobBots.canCreate).toBe(true);
+      expect(bobBots.bots.map((b) => b.id)).not.toContain(alicePrivate.bot.id);
+      const bobSharedView = bobBots.bots.find((b) => b.id === aliceShared.bot.id);
+      expect(bobSharedView).toBeDefined();
+      expect(bobSharedView?.canEdit).toBe(false);
+      expect(bobSharedView?.canDirectChat).toBe(false);
+      expect(bobSharedView?.tokenPreview).toBe('••••••');
+
+      const charlieBots = await bundle.kernel.invokeAction<{
+        bots: Array<{ id: string }>;
+      }>('official.openclaw', 'list_bots', {}, charlie.principal);
+      expect(charlieBots.bots.map((b) => b.id)).not.toContain(alicePrivate.bot.id);
+      expect(charlieBots.bots.map((b) => b.id)).not.toContain(aliceShared.bot.id);
+
+      const bobCandidates = await bundle.kernel.invokeAction<{
+        users: Array<{ id: string; isBot?: boolean; canDirectChat?: boolean }>;
+      }>('official.im', 'list_candidates', {}, bob.principal);
+      expect(bobCandidates.users.some((u) => u.id === alicePrivate.bot.id)).toBe(false);
+      const bobSharedCand = bobCandidates.users.find((u) => u.id === aliceShared.bot.id);
+      expect(bobSharedCand?.canDirectChat).toBe(false);
+
+      // 3. Bob CANNOT DM Alice's private bot OR Alice's owner_only shared bot, and CANNOT edit/delete it
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.im',
+          'create_direct',
+          { targetUserId: alicePrivate.bot.id },
+          bob.principal
+        )
+      ).rejects.toThrow(/未对你共享|仅限/);
+
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.im',
+          'create_direct',
+          { targetUserId: aliceShared.bot.id },
+          bob.principal
+        )
+      ).rejects.toThrow(/仅限创建者本人单聊/);
+
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.openclaw',
+          'open_dm',
+          { botId: aliceShared.bot.id },
+          bob.principal
+        )
+      ).rejects.toThrow(/仅限创建者本人单聊/);
+
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.openclaw',
+          'update_bot',
+          { botId: aliceShared.bot.id, dmPolicy: 'all' },
+          bob.principal
+        )
+      ).rejects.toThrow(/仅该机器人的所有者/);
+
+      // Bob CANNOT pull Alice's unshared private bot into a group
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.im',
+          'create_group',
+          { name: '偷拉群', memberIds: [alicePrivate.bot.id] },
+          bob.principal
+        )
+      ).rejects.toThrow(/私有|尚未对你共享/);
+
+      // Bob CANNOT @mention Alice's private bot in chn_general
+      await bundle.kernel.invokeAction(
+        'official.im',
+        'send_message',
+        { channelId: 'chn_general', text: '@alice-private 帮我查下数据' },
+        bob.principal
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      expect(privateFrames.length).toBe(0);
+
+      // 4. Inside a shared group containing Alice's bot, Bob CAN @mention it even though Bob CANNOT DM it!
+      const collabGroup = await bundle.kernel.invokeAction<{ channel: { id: string } }>(
+        'official.im',
+        'create_group',
+        { name: 'Alice-Bob 协作群', memberIds: [bob.principal.id, aliceShared.bot.id] },
+        alice.principal
+      );
+      await bundle.kernel.invokeAction(
+        'official.im',
+        'send_message',
+        { channelId: collabGroup.channel.id, text: '@alice-shared 总结一下本周需求' },
+        bob.principal
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        sharedFrames.some(
+          (f) =>
+            f.type === 'message' &&
+            f.chatType === 'group' &&
+            f.channelId === collabGroup.channel.id &&
+            f.senderId === bob.principal.id
+        )
+      ).toBe(true);
+
+      // 5. Alice grants Bob DM allowlist permission -> Bob CAN now DM Alice's bot!
+      await bundle.kernel.invokeAction(
+        'official.openclaw',
+        'update_bot',
+        {
+          botId: aliceShared.bot.id,
+          dmPolicy: 'allowlist',
+          dmAllowUserIds: [bob.principal.id],
+        },
+        alice.principal
+      );
+      const bobDm = await bundle.kernel.invokeAction<{ channel: { id: string } }>(
+        'official.im',
+        'create_direct',
+        { targetUserId: aliceShared.bot.id },
+        bob.principal
+      );
+      await bundle.kernel.invokeAction(
+        'official.im',
+        'send_message',
+        { channelId: bobDm.channel.id, text: '单聊测试消息' },
+        bob.principal
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        sharedFrames.some(
+          (f) =>
+            f.type === 'message' &&
+            f.chatType === 'direct' &&
+            f.channelId === bobDm.channel.id &&
+            f.senderId === bob.principal.id
+        )
+      ).toBe(true);
+
+      // 6. Alice revokes DM permission (`disabled`) -> even Bob's PRE-EXISTING DM channel is immediately blocked!
+      await bundle.kernel.invokeAction(
+        'official.openclaw',
+        'update_bot',
+        { botId: aliceShared.bot.id, dmPolicy: 'disabled' },
+        alice.principal
+      );
+      await expect(
+        bundle.kernel.invokeAction(
+          'official.im',
+          'send_message',
+          { channelId: bobDm.channel.id, text: '被收回权限后再发单聊' },
+          bob.principal
+        )
+      ).rejects.toThrow(/已关闭单聊权限/);
+
+      // Yet @mention in their shared group STILL works!
+      const countBefore = sharedFrames.length;
+      await bundle.kernel.invokeAction(
+        'official.im',
+        'send_message',
+        { channelId: collabGroup.channel.id, text: '@alice-shared 群里继续干活' },
+        bob.principal
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      expect(sharedFrames.length).toBeGreaterThan(countBefore);
+    } finally {
+      detachPrivate();
+      detachShared();
+    }
   });
 });

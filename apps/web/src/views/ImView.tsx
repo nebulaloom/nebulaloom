@@ -88,6 +88,9 @@ interface CandidateUser {
   botProvider?: string;
   online?: boolean;
   description?: string;
+  canDirectChat?: boolean;
+  canAddToGroup?: boolean;
+  dmPolicy?: string;
 }
 
 interface Channel {
@@ -2284,7 +2287,9 @@ export function ImView({
             />
             {colleagues.length > 0 && (
               <div className="max-h-32 overflow-y-auto space-y-1 rounded-lg bg-slate-950/80 p-1.5 border border-slate-800">
-                {colleagues.map((u) => {
+                {colleagues
+                  .filter((u) => !u.isBot || u.canAddToGroup !== false)
+                  .map((u) => {
                   const checked = selectedNewMembers.includes(u.id);
                   return (
                     <label
@@ -2329,12 +2334,30 @@ export function ImView({
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                 {l(`组织通讯录 · 点击发起 1对1 单聊 (${filteredColleagues.length})`, `Directory · Click to DM (${filteredColleagues.length})`)}
               </div>
-              {filteredColleagues.map((u) => (
+              {filteredColleagues.map((u) => {
+                const dmRestricted = Boolean(u.isBot && u.canDirectChat === false);
+                return (
                 <button
                   key={u.id}
                   type="button"
-                  onClick={() => void handleStartDirect(u.id)}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800/80 text-left transition cursor-pointer group"
+                  onClick={() => {
+                    if (dmRestricted) {
+                      onToast(
+                        l(
+                          `机器人「${u.displayName}」未对你开放单聊权限，可在所在群聊中 @它 对话`,
+                          `Bot "${u.displayName}" does not allow 1-on-1 DM for you. Mention it in a shared group chat instead.`
+                        ),
+                        'info'
+                      );
+                      return;
+                    }
+                    void handleStartDirect(u.id);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition group ${
+                    dmRestricted
+                      ? 'opacity-75 hover:bg-slate-800/40 cursor-not-allowed'
+                      : 'hover:bg-slate-800/80 cursor-pointer'
+                  }`}
                 >
                   <div
                     className={`keep-white w-9 h-9 rounded-xl bg-gradient-to-br ${
@@ -2356,11 +2379,18 @@ export function ImView({
                       @{u.username} · {u.isBot ? (u.online ? l('在线', 'Online') : l('等待连接', 'Offline')) : u.roles.map((r) => localizeText(r)).join(', ')}
                     </div>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-400 border border-emerald-500/30 opacity-85 group-hover:opacity-100 shrink-0">
-                    {l('发消息', 'Chat')}
-                  </span>
+                  {dmRestricted ? (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-amber-300 border border-amber-500/30 shrink-0">
+                      {l('仅群聊 @', 'Group @only')}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-400 border border-emerald-500/30 opacity-85 group-hover:opacity-100 shrink-0">
+                      {l('发消息', 'Chat')}
+                    </span>
+                  )}
                 </button>
-              ))}
+                );
+              })}
               {filteredColleagues.length === 0 && (
                 <div className="text-center py-8 px-3 space-y-2">
                   <div className="text-xs text-slate-500">
@@ -2471,7 +2501,8 @@ export function ImView({
               })}
 
               {/* Quick Colleagues Strip under All / DM tab so 1-on-1 DM is ALWAYS 1 click away! */}
-              {(sidebarTab === 'all' || sidebarTab === 'direct') && filteredColleagues.length > 0 && (
+              {(sidebarTab === 'all' || sidebarTab === 'direct') &&
+                filteredColleagues.some((u) => !u.isBot || u.canDirectChat !== false) && (
                 <div className="pt-3 mt-2 border-t border-slate-800/80 space-y-1">
                   <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center justify-between">
                     <span>{l('快捷发起单聊', 'Quick 1-on-1 DM')}</span>
@@ -2483,7 +2514,10 @@ export function ImView({
                       {l('全部', 'All')}
                     </button>
                   </div>
-                  {filteredColleagues.slice(0, 6).map((u) => (
+                  {filteredColleagues
+                    .filter((u) => !u.isBot || u.canDirectChat !== false)
+                    .slice(0, 6)
+                    .map((u) => (
                     <button
                       key={u.id}
                       type="button"
@@ -2766,7 +2800,11 @@ export function ImView({
                   <div className="text-[11px] text-slate-400">{l('邀请同事加入本群', 'Invite Colleagues')}</div>
                   <div className="space-y-1 max-h-40 overflow-y-auto">
                     {candidates
-                      .filter((c) => !activeChannel.memberIds.includes(c.id))
+                      .filter(
+                        (c) =>
+                          !activeChannel.memberIds.includes(c.id) &&
+                          (!c.isBot || c.canAddToGroup !== false)
+                      )
                       .map((c) => (
                         <div
                           key={c.id}

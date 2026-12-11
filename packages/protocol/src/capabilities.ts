@@ -58,6 +58,10 @@ export interface MessagingCapabilityV1 {
   }): Promise<{ channelId: string; markedCount: number; messageIds: string[] }>;
 }
 
+export type ChatBotVisibility = 'private' | 'shared' | 'workspace';
+
+export type ChatBotDmPolicy = 'owner_only' | 'managers' | 'allowlist' | 'all' | 'disabled';
+
 export interface ChatBotDescriptor {
   id: string;
   handle: string;
@@ -66,6 +70,9 @@ export interface ChatBotDescriptor {
   provider: string;
   online: boolean;
   groupTriggerMode: 'mention' | 'all';
+  ownerId?: string;
+  visibility?: ChatBotVisibility;
+  dmPolicy?: ChatBotDmPolicy;
 }
 
 export interface ChatBotInboundMessage {
@@ -98,6 +105,24 @@ export interface ChatBotInboundMessage {
 export interface ChatBotDirectoryCapabilityV1 {
   listBots(workspaceId: string): Promise<ChatBotDescriptor[]>;
   getBotById(botId: string): Promise<ChatBotDescriptor | null>;
+  canUserAccessBot?(
+    botId: string,
+    principal: {
+      id: string;
+      workspaceId: string;
+      roles: string[];
+      permissions: string[];
+    }
+  ): Promise<{ allowed: boolean; reason?: string }>;
+  canUserDirectChat?(
+    botId: string,
+    principal: {
+      id: string;
+      workspaceId: string;
+      roles: string[];
+      permissions: string[];
+    }
+  ): Promise<{ allowed: boolean; reason?: string }>;
   onChatMessage(event: ChatBotInboundMessage): Promise<void> | void;
 }
 

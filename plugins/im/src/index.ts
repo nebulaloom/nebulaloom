@@ -925,16 +925,65 @@ export const imPlugin = definePlugin({
     ctx.actions.register('list_candidates', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'im.chat.read');
       const dir = ctx.identity.getDirectoryProvider();
-      const [users, departments, bots] = await Promise.all([
+      const chatBotCap = getChatBotCap();
+      const [users, departments, bots, userChannels] = await Promise.all([
         dir.listUsers(principal.workspaceId),
         dir.listDepartments(principal.workspaceId).catch(() => []),
-        getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
+        chatBotCap?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
           Promise.resolve([] as ChatBotDescriptor[]),
+        messagingCapability.listChannelsForUser(principal.id, principal.workspaceId).catch(() => []),
       ]);
       const deptNameById = new Map<string, string>();
       for (const d of departments) {
         deptNameById.set(d.id, d.name);
       }
+      const groupBotIds = new Set<string>();
+      for (const ch of userChannels) {
+        if (ch.type === 'group') {
+          for (const mid of ch.memberIds) groupBotIds.add(mid);
+        }
+      }
+
+      const visibleBots: Array<{
+        id: string;
+        username: string;
+        displayName: string;
+        departmentId: null;
+        roles: string[];
+        isBot: true;
+        botProvider: string;
+        online: boolean;
+        description?: string;
+        canDirectChat: boolean;
+        canAddToGroup: boolean;
+        dmPolicy?: string;
+      }> = [];
+
+      for (const b of bots) {
+        const accessRes = chatBotCap?.canUserAccessBot
+          ? await chatBotCap.canUserAccessBot(b.id, principal).catch(() => ({ allowed: true }))
+          : { allowed: true };
+        const inSharedGroup = groupBotIds.has(b.id);
+        if (!accessRes.allowed && !inSharedGroup) continue;
+        const dmRes = chatBotCap?.canUserDirectChat
+          ? await chatBotCap.canUserDirectChat(b.id, principal).catch(() => ({ allowed: true }))
+          : { allowed: true };
+        visibleBots.push({
+          id: b.id,
+          username: b.handle,
+          displayName: b.name,
+          departmentId: null,
+          roles: ['bot'],
+          isBot: true,
+          botProvider: b.provider,
+          online: b.online,
+          description: b.description,
+          canDirectChat: dmRes.allowed,
+          canAddToGroup: accessRes.allowed,
+          dmPolicy: b.dmPolicy,
+        });
+      }
+
       return {
         users: [
           ...users
@@ -953,17 +1002,7 @@ export const imPlugin = definePlugin({
               status: u.status,
               isBot: false,
             })),
-          ...bots.map((b) => ({
-            id: b.id,
-            username: b.handle,
-            displayName: b.name,
-            departmentId: null,
-            roles: ['bot'],
-            isBot: true,
-            botProvider: b.provider,
-            online: b.online,
-            description: b.description,
-          })),
+          ...visibleBots,
         ],
       };
     });
@@ -994,6 +1033,21 @@ export const imPlugin = definePlugin({
       }
 
       const addedIds = toAdd.filter((id) => !currentMembers.includes(id));
+      const chatBotCap = getChatBotCap();
+      if (chatBotCap?.canUserAccessBot && addedIds.length > 0) {
+        const wsBots = await chatBotCap.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]);
+        const botIdSet = new Set(wsBots.map((b) => b.id));
+        for (const candidateId of addedIds) {
+          if (botIdSet.has(candidateId)) {
+            const check = await chatBotCap.canUserAccessBot(candidateId, principal);
+            if (!check.allowed) {
+              const err = new Error(check.reason ?? '无权将他人未共享的私人机器人拉入群聊');
+              err.name = 'PermissionDeniedError';
+              throw err;
+            }
+          }
+        }
+      }
       const nextMembers = Array.from(new Set([...currentMembers, ...toAdd]));
       await ctx.db.query('UPDATE channels SET members_json = $1 WHERE id = $2', [
         JSON.stringify(nextMembers),
@@ -1063,6 +1117,21 @@ export const imPlugin = definePlugin({
       const name = String(payload.name ?? '').trim();
       if (!name) throw new Error('群聊名称不能为空');
       const rawMembers = Array.isArray(payload.memberIds) ? payload.memberIds.map(String) : [];
+      const chatBotCap = getChatBotCap();
+      if (chatBotCap?.canUserAccessBot && rawMembers.length > 0) {
+        const wsBots = await chatBotCap.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]);
+        const botIdSet = new Set(wsBots.map((b) => b.id));
+        for (const candidateId of rawMembers) {
+          if (botIdSet.has(candidateId)) {
+            const check = await chatBotCap.canUserAccessBot(candidateId, principal);
+            if (!check.allowed) {
+              const err = new Error(check.reason ?? '无权将他人未共享的私人机器人拉入新建群聊');
+              err.name = 'PermissionDeniedError';
+              throw err;
+            }
+          }
+        }
+      }
       const members = Array.from(new Set([principal.id, ...rawMembers]));
       const id = `chn_grp_${randomUUID().slice(0, 8)}`;
 
@@ -1081,7 +1150,7 @@ export const imPlugin = definePlugin({
       });
 
       const channel = { id, type: 'group' as const, name, memberIds: members };
-      ctx.events.publish('im.channel.created', channel);
+      ctx.events.publish('im.channel.created', channel, members, principal.workspaceId);
       return { channel };
     });
 
@@ -1102,6 +1171,14 @@ export const imPlugin = definePlugin({
         const err = new Error('目标成员不在当前团队空间内，无法发起团队内单聊');
         err.name = 'PermissionDeniedError';
         throw err;
+      }
+      if (targetBot) {
+        const dmCheck = await getChatBotCap()?.canUserDirectChat?.(targetBot.id, principal);
+        if (dmCheck && !dmCheck.allowed) {
+          const err = new Error(dmCheck.reason ?? '你无权与该 OpenClaw 机器人发起单聊，请在群聊中 @它 使用');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
       }
       const targetName = targetUser?.displayName ?? targetBot?.name ?? targetUserId;
       const peerUser = targetUser
@@ -1555,6 +1632,30 @@ export const imPlugin = definePlugin({
       const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
       const channelId = String(payload.channelId ?? defaultChId);
       await assertChannelAccess(channelId, principal);
+
+      // Enforce per-bot DM access control even for pre-existing DM channels
+      const chatBotCapPre = getChatBotCap();
+      if (chatBotCapPre?.canUserDirectChat && principal.id !== 'system') {
+        const dmRows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
+        const targetCh = dmRows[0];
+        if (targetCh && targetCh.type === 'direct') {
+          const dmMembers = JSON.parse(targetCh.members_json) as string[];
+          const peerId = dmMembers.find((id) => id !== principal.id);
+          if (peerId) {
+            const peerBot = await chatBotCapPre.getBotById(peerId).catch(() => null);
+            if (peerBot) {
+              const dmCheck = await chatBotCapPre.canUserDirectChat(peerBot.id, principal);
+              if (!dmCheck.allowed) {
+                const err = new Error(
+                  dmCheck.reason ?? '你已无权与该 OpenClaw 机器人单聊，请在群聊中 @它 使用'
+                );
+                err.name = 'PermissionDeniedError';
+                throw err;
+              }
+            }
+          }
+        }
+      }
 
       const rawText = String(payload.text ?? '').trim();
       const rawAtts = Array.isArray(payload.attachments) ? payload.attachments : [];

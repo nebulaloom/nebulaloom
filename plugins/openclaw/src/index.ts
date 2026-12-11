@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type {
   ChatBotDescriptor,
   ChatBotDirectoryCapabilityV1,
+  ChatBotDmPolicy,
   ChatBotInboundMessage,
+  ChatBotVisibility,
   InteractiveCard,
   MessagingCapabilityV1,
 } from '@nebulaloom/protocol';
@@ -25,6 +27,10 @@ interface OpenClawBotRow extends Record<string, unknown> {
   gateway_agent_id: string;
   gateway_protocol: 'auto' | 'openai-chat' | 'hooks-agent';
   allow_private_gateway: boolean;
+  visibility: ChatBotVisibility;
+  shared_user_ids_json: string;
+  dm_policy: ChatBotDmPolicy;
+  dm_allow_user_ids_json: string;
   enabled: boolean;
   message_count: number;
   last_seen_at: Date | string | null;
@@ -134,6 +140,41 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeVisibility(raw: unknown, fallback: ChatBotVisibility = 'private'): ChatBotVisibility {
+  if (raw === 'private' || raw === 'shared' || raw === 'workspace') return raw;
+  return fallback;
+}
+
+function normalizeDmPolicy(raw: unknown, fallback: ChatBotDmPolicy = 'owner_only'): ChatBotDmPolicy {
+  if (
+    raw === 'owner_only' ||
+    raw === 'managers' ||
+    raw === 'allowlist' ||
+    raw === 'all' ||
+    raw === 'disabled'
+  ) {
+    return raw;
+  }
+  return fallback;
+}
+
+function parseUserIdList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return Array.from(new Set(raw.map((v) => String(v ?? '').trim()).filter(Boolean)));
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean)));
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function isBotTriggeredInGroup(
   bot: OpenClawBotRow,
   event: ChatBotInboundMessage
@@ -155,11 +196,19 @@ function isBotTriggeredInGroup(
     event.replyToSenderId === bot.id;
 
   if (isExplicitMember) {
+    // Once a bot is explicitly invited into a group, group members can @mention it (or trigger on all messages)
     return bot.group_trigger_mode === 'all' || mentioned;
   }
   if (isWildcardGroup) {
-    // In all-hands wildcard channels, require explicit @mention or reply so bots stay quiet unless called
-    return mentioned;
+    if (!mentioned) return false;
+    // In all-hands wildcard channels, private/shared personal bots only answer authorized members unless shared workspace-wide
+    const vis = normalizeVisibility(bot.visibility, 'workspace');
+    if (vis === 'workspace') return true;
+    if (bot.created_by === event.senderId) return true;
+    if (vis === 'shared') {
+      return parseUserIdList(bot.shared_user_ids_json).includes(event.senderId);
+    }
+    return false;
   }
   return false;
 }
@@ -205,8 +254,14 @@ export const openclawPlugin = definePlugin({
           riskLevel: 'read',
         },
         {
+          key: 'openclaw.create',
+          name: '接入个人 OpenClaw 机器人并管理共享与单聊权限',
+          defaultRoles: ['owner', 'admin', 'manager', 'member'],
+          riskLevel: 'write',
+        },
+        {
           key: 'openclaw.manage',
-          name: '创建/配置/删除 OpenClaw 机器人与密钥',
+          name: '管理全组织共享 OpenClaw 机器人与密钥',
           defaultRoles: ['owner', 'admin'],
           riskLevel: 'critical',
         },
@@ -256,12 +311,20 @@ export const openclawPlugin = definePlugin({
         gateway_agent_id TEXT NOT NULL DEFAULT 'main',
         gateway_protocol TEXT NOT NULL DEFAULT 'auto',
         allow_private_gateway BOOLEAN NOT NULL DEFAULT TRUE,
+        visibility TEXT NOT NULL DEFAULT 'private',
+        shared_user_ids_json TEXT NOT NULL DEFAULT '[]',
+        dm_policy TEXT NOT NULL DEFAULT 'owner_only',
+        dm_allow_user_ids_json TEXT NOT NULL DEFAULT '[]',
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         message_count INTEGER NOT NULL DEFAULT 0,
         last_seen_at TIMESTAMPTZ,
         created_by TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'workspace';
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS shared_user_ids_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_policy TEXT NOT NULL DEFAULT 'managers';
+      ALTER TABLE openclaw_bots ADD COLUMN IF NOT EXISTS dm_allow_user_ids_json TEXT NOT NULL DEFAULT '[]';
       CREATE INDEX IF NOT EXISTS idx_openclaw_bots_ws ON openclaw_bots(workspace_id);
 
       CREATE TABLE IF NOT EXISTS openclaw_events (
@@ -362,7 +425,126 @@ export const openclawPlugin = definePlugin({
       provider: 'openclaw',
       online: isBotStreamOnline(b.id) || Boolean(b.gateway_url),
       groupTriggerMode: b.group_trigger_mode === 'all' ? 'all' : 'mention',
+      ownerId: b.created_by,
+      visibility: normalizeVisibility(b.visibility, 'workspace'),
+      dmPolicy: normalizeDmPolicy(b.dm_policy, 'managers'),
     });
+
+    type PrincipalLike = {
+      id: string;
+      workspaceId: string;
+      roles: string[];
+      permissions: string[];
+    };
+
+    const isWorkspaceBotAdmin = (principal: PrincipalLike): boolean =>
+      principal.permissions.includes('*') ||
+      principal.permissions.includes('openclaw.manage') ||
+      principal.roles.includes('owner') ||
+      principal.roles.includes('admin');
+
+    const canCreatePersonalBot = (principal: PrincipalLike): boolean =>
+      isWorkspaceBotAdmin(principal) || principal.permissions.includes('openclaw.create');
+
+    const canManageBot = (b: OpenClawBotRow, principal: PrincipalLike): boolean => {
+      if (b.workspace_id !== principal.workspaceId) return false;
+      if (b.created_by === principal.id) return true;
+      return normalizeVisibility(b.visibility, 'workspace') === 'workspace' && isWorkspaceBotAdmin(principal);
+    };
+
+    const canAccessBot = (b: OpenClawBotRow, principal: PrincipalLike): boolean => {
+      if (b.workspace_id !== principal.workspaceId) return false;
+      if (b.created_by === principal.id) return true;
+      const vis = normalizeVisibility(b.visibility, 'workspace');
+      if (vis === 'workspace') return true;
+      if (vis === 'shared') {
+        return parseUserIdList(b.shared_user_ids_json).includes(principal.id);
+      }
+      return false;
+    };
+
+    const evaluateDmAccess = (
+      b: OpenClawBotRow,
+      principal: PrincipalLike
+    ): { allowed: boolean; reason?: string } => {
+      if (b.workspace_id !== principal.workspaceId) {
+        return { allowed: false, reason: '该 OpenClaw 机器人不在当前团队空间内' };
+      }
+      if (!b.enabled) {
+        return { allowed: false, reason: '该 OpenClaw 机器人已停用，无法发起单聊' };
+      }
+      const policy = normalizeDmPolicy(b.dm_policy, 'managers');
+      if (policy === 'disabled') {
+        return {
+          allowed: false,
+          reason: '该 OpenClaw 机器人已关闭单聊权限，仅支持在群聊中 @它 对话',
+        };
+      }
+      if (b.created_by === principal.id) {
+        return { allowed: true };
+      }
+      if (!canAccessBot(b, principal)) {
+        return {
+          allowed: false,
+          reason: '该 OpenClaw 机器人未对你共享，无法发起单聊',
+        };
+      }
+      if (policy === 'owner_only') {
+        return {
+          allowed: false,
+          reason: '该 OpenClaw 机器人仅限创建者本人单聊；如需协作请在所在群聊中 @它 使用',
+        };
+      }
+      if (policy === 'managers') {
+        if (isWorkspaceBotAdmin(principal)) return { allowed: true };
+        return {
+          allowed: false,
+          reason: '该 OpenClaw 机器人仅限创建者与管理员单聊；普通成员请在群聊中 @它 使用，或联系管理员开通白名单',
+        };
+      }
+      if (policy === 'allowlist') {
+        const allowIds = parseUserIdList(b.dm_allow_user_ids_json);
+        if (
+          allowIds.includes(principal.id) ||
+          (normalizeVisibility(b.visibility, 'workspace') === 'workspace' && isWorkspaceBotAdmin(principal))
+        ) {
+          return { allowed: true };
+        }
+        return {
+          allowed: false,
+          reason: '你不在该 OpenClaw 机器人的单聊白名单内；请在群聊中 @它 使用，或联系机器人所有者开通单聊权限',
+        };
+      }
+      // policy === 'all' (already scoped by canAccessBot above)
+      return { allowed: true };
+    };
+
+    const evaluateDmAccessForSenderId = async (
+      b: OpenClawBotRow,
+      senderId: string
+    ): Promise<{ allowed: boolean; reason?: string }> => {
+      const dir = ctx.identity.getDirectoryProvider();
+      const user = await dir.getUserById(senderId).catch(() => null);
+      const roles = user?.roles ?? [];
+      const permissions =
+        roles.includes('owner') || roles.includes('admin') ? ['openclaw.manage'] : [];
+      return evaluateDmAccess(b, {
+        id: senderId,
+        workspaceId: b.workspace_id,
+        roles,
+        permissions,
+      });
+    };
+
+    const resolveBotEventTargets = (b: OpenClawBotRow): string[] | undefined => {
+      const vis = normalizeVisibility(b.visibility, 'workspace');
+      if (vis === 'workspace') return undefined;
+      const targets = new Set<string>([b.created_by]);
+      if (vis === 'shared') {
+        for (const uid of parseUserIdList(b.shared_user_ids_json)) targets.add(uid);
+      }
+      return Array.from(targets);
+    };
 
     const SAFE_BRIDGE_SUMMARY_RE =
       /^(已向频道|已转发|已投递至 OpenClaw Gateway|Gateway |OpenClaw Channel 未在线|HTTP \d{3}（)/;
@@ -383,9 +565,20 @@ export const openclawPlugin = definePlugin({
 
     const serializeBot = async (
       b: OpenClawBotRow,
-      accessibleChannelIds?: Set<string>
+      viewer?: PrincipalLike,
+      accessibleChannelIds?: Set<string>,
+      ownerNameMap?: Map<string, string>
     ) => {
-      const hasGatewayToken = Boolean(await ctx.secrets.get(`gw_token:${b.id}`).catch(() => null));
+      const canEdit = viewer ? canManageBot(b, viewer) : true;
+      const isOwner = viewer ? b.created_by === viewer.id : true;
+      const dmCheck = viewer ? evaluateDmAccess(b, viewer) : { allowed: true };
+      const visibility = normalizeVisibility(b.visibility, 'workspace');
+      const dmPolicy = normalizeDmPolicy(b.dm_policy, 'managers');
+      const sharedUserIds = parseUserIdList(b.shared_user_ids_json);
+      const dmAllowUserIds = parseUserIdList(b.dm_allow_user_ids_json);
+      const hasGatewayToken = canEdit
+        ? Boolean(await ctx.secrets.get(`gw_token:${b.id}`).catch(() => null))
+        : false;
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       const channels = messaging
         ? await messaging.listChannelsForUser(b.id, b.workspace_id).catch(() => [])
@@ -406,12 +599,24 @@ export const openclawPlugin = definePlugin({
         name: b.name,
         handle: b.handle,
         description: b.description,
-        tokenPreview: b.token_preview,
+        createdBy: b.created_by,
+        ownerName: ownerNameMap?.get(b.created_by) ?? b.created_by,
+        isOwner,
+        canEdit,
+        visibility,
+        sharedUserIds: canEdit ? sharedUserIds : [],
+        sharedCount: sharedUserIds.length,
+        dmPolicy,
+        dmAllowUserIds: canEdit ? dmAllowUserIds : [],
+        dmAllowCount: dmAllowUserIds.length,
+        canDirectChat: dmCheck.allowed,
+        dmDeniedReason: dmCheck.allowed ? null : (dmCheck.reason ?? null),
+        tokenPreview: canEdit ? b.token_preview : '••••••',
         groupTriggerMode: b.group_trigger_mode === 'all' ? 'all' : 'mention',
-        gatewayUrl: b.gateway_url ?? '',
-        gatewayAgentId: b.gateway_agent_id || 'main',
-        gatewayProtocol: b.gateway_protocol || 'auto',
-        allowPrivateGateway: Boolean(b.allow_private_gateway),
+        gatewayUrl: canEdit ? (b.gateway_url ?? '') : '',
+        gatewayAgentId: canEdit ? (b.gateway_agent_id || 'main') : 'main',
+        gatewayProtocol: canEdit ? (b.gateway_protocol || 'auto') : 'auto',
+        allowPrivateGateway: canEdit ? Boolean(b.allow_private_gateway) : true,
         hasGatewayToken,
         enabled: Boolean(b.enabled),
         streamConnections: streamCount,
@@ -712,6 +917,32 @@ export const openclawPlugin = definePlugin({
         return rows[0] ? toDescriptor(rows[0]) : null;
       },
 
+      canUserAccessBot: async (botId, principal) => {
+        const rows = await ctx.db.query<OpenClawBotRow>(
+          'SELECT * FROM openclaw_bots WHERE id = $1',
+          [botId]
+        );
+        const bot = rows[0];
+        if (!bot || !bot.enabled) {
+          return { allowed: false, reason: '该 OpenClaw 机器人不存在或已停用' };
+        }
+        return canAccessBot(bot, principal)
+          ? { allowed: true }
+          : { allowed: false, reason: '该 OpenClaw 机器人为他人私有接入，尚未对你共享' };
+      },
+
+      canUserDirectChat: async (botId, principal) => {
+        const rows = await ctx.db.query<OpenClawBotRow>(
+          'SELECT * FROM openclaw_bots WHERE id = $1',
+          [botId]
+        );
+        const bot = rows[0];
+        if (!bot) {
+          return { allowed: false, reason: '该 OpenClaw 机器人不存在' };
+        }
+        return evaluateDmAccess(bot, principal);
+      },
+
       onChatMessage: async (event: ChatBotInboundMessage) => {
         // Never trigger on bot's own messages (prevents infinite loops)
         if (event.senderId.startsWith('bot_ocl_')) return;
@@ -723,10 +954,15 @@ export const openclawPlugin = definePlugin({
         if (bots.length === 0) return;
 
         for (const bot of bots) {
-          const matched =
-            event.channelType === 'direct'
-              ? event.memberIds.includes(bot.id)
-              : isBotTriggeredInGroup(bot, event);
+          let matched = false;
+          if (event.channelType === 'direct') {
+            if (event.memberIds.includes(bot.id)) {
+              const dmCheck = await evaluateDmAccessForSenderId(bot, event.senderId);
+              matched = dmCheck.allowed;
+            }
+          } else {
+            matched = isBotTriggeredInGroup(bot, event);
+          }
           if (!matched) continue;
 
           const cleanText =
@@ -974,67 +1210,95 @@ export const openclawPlugin = definePlugin({
 
     ctx.actions.register('list_bots', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'openclaw.read');
-      const canManage =
-        principal.permissions.includes('*') ||
-        ctx.security.checkPermission(principal, 'openclaw.manage').allowed;
+      const canManage = isWorkspaceBotAdmin(principal);
+      const canCreate = canCreatePersonalBot(principal);
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
-      const viewerChannels = messaging
-        ? await messaging.listChannelsForUser(principal.id, principal.workspaceId).catch(() => [])
-        : [];
-      const accessibleChannelIds = new Set(viewerChannels.map((c) => c.id));
-
-      const [botRows, eventRows] = await Promise.all([
+      const dir = ctx.identity.getDirectoryProvider();
+      const [viewerChannels, wsUsers, allBotRows] = await Promise.all([
+        messaging
+          ? messaging.listChannelsForUser(principal.id, principal.workspaceId).catch(() => [])
+          : Promise.resolve([]),
+        dir.listUsers(principal.workspaceId).catch(() => []),
         ctx.db.query<OpenClawBotRow>(
           'SELECT * FROM openclaw_bots WHERE workspace_id = $1 ORDER BY created_at DESC',
           [principal.workspaceId]
         ),
-        canManage
-          ? ctx.db.query<OpenClawEventRow>(
+      ]);
+      const accessibleChannelIds = new Set(viewerChannels.map((c) => c.id));
+      const ownerNameMap = new Map<string, string>();
+      for (const u of wsUsers) {
+        ownerNameMap.set(u.id, u.displayName || u.username);
+      }
+
+      const visibleBotRows = allBotRows.filter((b) => canAccessBot(b, principal));
+      const manageableBotIds = new Set(
+        visibleBotRows.filter((b) => canManageBot(b, principal)).map((b) => b.id)
+      );
+
+      const eventRows =
+        manageableBotIds.size > 0
+          ? await ctx.db.query<OpenClawEventRow>(
               'SELECT * FROM openclaw_events WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 80',
               [principal.workspaceId]
             )
-          : Promise.resolve([] as OpenClawEventRow[]),
-      ]);
+          : [];
+
       const bots = await Promise.all(
-        botRows.map((b) => serializeBot(b, accessibleChannelIds))
+        visibleBotRows.map((b) => serializeBot(b, principal, accessibleChannelIds, ownerNameMap))
       );
+
       // Privacy rule:
-      //  - Non-managers never see bridge event logs (`events: []`).
-      //  - Managers only see telemetry for channels they are a member of (never other users' private DMs/groups),
+      //  - Only bot owners / workspace-bot managers see bridge telemetry for bots they manage.
+      //  - Even then, events are filtered to channels the viewer belongs to (never other members' private DMs),
       //    and all legacy summaries containing message content are redacted on read.
-      const events = canManage
-        ? eventRows
-            .filter((e) => !e.channel_id || accessibleChannelIds.has(e.channel_id))
-            .slice(0, 30)
-            .map((e) => ({
-              id: e.id,
-              botId: e.bot_id,
-              botName: e.bot_name,
-              direction: e.direction,
-              channelId: e.channel_id,
-              ok: Boolean(e.ok),
-              statusCode: Number(e.status_code),
-              latencyMs: Number(e.latency_ms),
-              summary: sanitizeBridgeSummary(e),
-              createdAt:
-                typeof e.created_at === 'string' ? e.created_at : e.created_at.toISOString(),
-            }))
-        : [];
+      const events = eventRows
+        .filter(
+          (e) =>
+            manageableBotIds.has(e.bot_id) &&
+            (!e.channel_id || accessibleChannelIds.has(e.channel_id))
+        )
+        .slice(0, 30)
+        .map((e) => ({
+          id: e.id,
+          botId: e.bot_id,
+          botName: e.bot_name,
+          direction: e.direction,
+          channelId: e.channel_id,
+          ok: Boolean(e.ok),
+          statusCode: Number(e.status_code),
+          latencyMs: Number(e.latency_ms),
+          summary: sanitizeBridgeSummary(e),
+          createdAt: typeof e.created_at === 'string' ? e.created_at : e.created_at.toISOString(),
+        }));
+
       return {
         bots,
         events,
         canManage,
+        canCreate,
       };
     });
 
     ctx.actions.register('create_bot', async (payload, { principal }) => {
-      ctx.security.assertPermission(principal, 'openclaw.manage');
+      if (!canCreatePersonalBot(principal)) {
+        ctx.security.assertPermission(principal, 'openclaw.create');
+      }
       const name = String(payload.name ?? '').trim();
       if (!name) throw new Error('机器人名称不能为空');
       const handle = slugifyHandle(String(payload.handle ?? name));
       const description = String(payload.description ?? '').trim();
       const groupTriggerMode: 'mention' | 'all' =
         payload.groupTriggerMode === 'all' ? 'all' : 'mention';
+      const visibility = normalizeVisibility(payload.visibility, 'private');
+      const sharedUserIds =
+        visibility === 'shared'
+          ? parseUserIdList(payload.sharedUserIds).filter((uid) => uid !== principal.id)
+          : [];
+      const dmPolicy = normalizeDmPolicy(payload.dmPolicy, 'owner_only');
+      const dmAllowUserIds =
+        dmPolicy === 'allowlist'
+          ? parseUserIdList(payload.dmAllowUserIds).filter((uid) => uid !== principal.id)
+          : [];
       const allowPrivateGateway = payload.allowPrivateGateway !== false;
       const rawGatewayUrl = String(payload.gatewayUrl ?? '').trim();
       const gatewayUrl = rawGatewayUrl
@@ -1054,8 +1318,8 @@ export const openclawPlugin = definePlugin({
 
       const rows = await ctx.db.query<OpenClawBotRow>(
         `INSERT INTO openclaw_bots
-         (id, workspace_id, name, handle, description, token_hash, token_preview, group_trigger_mode, gateway_url, gateway_agent_id, gateway_protocol, allow_private_gateway, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         (id, workspace_id, name, handle, description, token_hash, token_preview, group_trigger_mode, gateway_url, gateway_agent_id, gateway_protocol, allow_private_gateway, visibility, shared_user_ids_json, dm_policy, dm_allow_user_ids_json, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          RETURNING *`,
         [
           id,
@@ -1070,6 +1334,10 @@ export const openclawPlugin = definePlugin({
           gatewayAgentId,
           gatewayProtocol,
           allowPrivateGateway,
+          visibility,
+          JSON.stringify(sharedUserIds),
+          dmPolicy,
+          JSON.stringify(dmAllowUserIds),
           principal.id,
         ]
       );
@@ -1077,13 +1345,18 @@ export const openclawPlugin = definePlugin({
         await ctx.secrets.set(`gw_token:${id}`, gatewayToken);
       }
 
-      // Optionally join initial groups right away
+      // Optionally join initial groups right away (only groups the creator belongs to)
       const initialGroupIds = Array.isArray(payload.groupIds)
         ? payload.groupIds.map(String).filter(Boolean)
         : [];
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (messaging?.addMembersToChannel && initialGroupIds.length > 0) {
+        const myChannels = await messaging
+          .listChannelsForUser(principal.id, principal.workspaceId)
+          .catch(() => []);
+        const myChannelSet = new Set(myChannels.map((c) => c.id));
         for (const gid of initialGroupIds) {
+          if (!myChannelSet.has(gid)) continue;
           await messaging
             .addMembersToChannel({
               channelId: gid,
@@ -1099,16 +1372,30 @@ export const openclawPlugin = definePlugin({
         action: 'openclaw.bot.create',
         resource: id,
         decision: 'allow',
-        metadata: { name, handle, groupTriggerMode, hasGatewayUrl: Boolean(gatewayUrl) },
+        metadata: {
+          name,
+          handle,
+          groupTriggerMode,
+          visibility,
+          dmPolicy,
+          hasGatewayUrl: Boolean(gatewayUrl),
+        },
       });
 
-      const bot = await serializeBot(rows[0]!);
-      ctx.events.publish('openclaw.bot.changed', { action: 'create', botId: id });
+      const createdRow = rows[0]!;
+      const ownerNameMap = new Map([[principal.id, principal.displayName]]);
+      const bot = await serializeBot(createdRow, principal, undefined, ownerNameMap);
+      ctx.events.publish(
+        'openclaw.bot.changed',
+        { action: 'create', botId: id },
+        resolveBotEventTargets(createdRow),
+        principal.workspaceId
+      );
       return { bot, botToken: rawToken };
     });
 
     ctx.actions.register('update_bot', async (payload, { principal }) => {
-      ctx.security.assertPermission(principal, 'openclaw.manage');
+      ctx.security.assertPermission(principal, 'openclaw.read');
       const botId = String(payload.botId ?? '').trim();
       const existingRows = await ctx.db.query<OpenClawBotRow>(
         'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
@@ -1116,6 +1403,11 @@ export const openclawPlugin = definePlugin({
       );
       const cur = existingRows[0];
       if (!cur) throw new Error('OpenClaw 机器人不存在');
+      if (!canManageBot(cur, principal)) {
+        const err = new Error('仅该机器人的所有者或全员共享机器人管理员可修改配置');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
 
       const name = payload.name !== undefined ? String(payload.name).trim() || cur.name : cur.name;
       const handle =
@@ -1128,6 +1420,22 @@ export const openclawPlugin = definePlugin({
           : payload.groupTriggerMode === 'mention'
             ? 'mention'
             : cur.group_trigger_mode;
+      const visibility =
+        payload.visibility !== undefined
+          ? normalizeVisibility(payload.visibility, normalizeVisibility(cur.visibility, 'private'))
+          : normalizeVisibility(cur.visibility, 'workspace');
+      const sharedUserIds =
+        payload.sharedUserIds !== undefined
+          ? parseUserIdList(payload.sharedUserIds).filter((uid) => uid !== cur.created_by)
+          : parseUserIdList(cur.shared_user_ids_json);
+      const dmPolicy =
+        payload.dmPolicy !== undefined
+          ? normalizeDmPolicy(payload.dmPolicy, normalizeDmPolicy(cur.dm_policy, 'owner_only'))
+          : normalizeDmPolicy(cur.dm_policy, 'managers');
+      const dmAllowUserIds =
+        payload.dmAllowUserIds !== undefined
+          ? parseUserIdList(payload.dmAllowUserIds).filter((uid) => uid !== cur.created_by)
+          : parseUserIdList(cur.dm_allow_user_ids_json);
       const allowPrivateGateway =
         typeof payload.allowPrivateGateway === 'boolean'
           ? payload.allowPrivateGateway
@@ -1153,8 +1461,9 @@ export const openclawPlugin = definePlugin({
         `UPDATE openclaw_bots
          SET name = $1, handle = $2, description = $3, group_trigger_mode = $4,
              gateway_url = $5, gateway_agent_id = $6, gateway_protocol = $7,
-             allow_private_gateway = $8, enabled = $9
-         WHERE id = $10 RETURNING *`,
+             allow_private_gateway = $8, enabled = $9,
+             visibility = $10, shared_user_ids_json = $11, dm_policy = $12, dm_allow_user_ids_json = $13
+         WHERE id = $14 RETURNING *`,
         [
           name,
           handle,
@@ -1165,6 +1474,10 @@ export const openclawPlugin = definePlugin({
           gatewayProtocol,
           allowPrivateGateway,
           enabled,
+          visibility,
+          JSON.stringify(sharedUserIds),
+          dmPolicy,
+          JSON.stringify(dmAllowUserIds),
           botId,
         ]
       );
@@ -1176,16 +1489,46 @@ export const openclawPlugin = definePlugin({
         action: 'openclaw.bot.update',
         resource: botId,
         decision: 'allow',
-        metadata: { name, groupTriggerMode, enabled, hasGatewayUrl: Boolean(gatewayUrl) },
+        metadata: {
+          name,
+          groupTriggerMode,
+          visibility,
+          dmPolicy,
+          enabled,
+          hasGatewayUrl: Boolean(gatewayUrl),
+        },
       });
-      const bot = await serializeBot(updatedRows[0]!);
-      ctx.events.publish('openclaw.bot.changed', { action: 'update', botId });
+      const updated = updatedRows[0]!;
+      const bot = await serializeBot(updated, principal);
+      const prevTargets = resolveBotEventTargets(cur);
+      const nextTargets = resolveBotEventTargets(updated);
+      const combinedTargets =
+        prevTargets === undefined || nextTargets === undefined
+          ? undefined
+          : Array.from(new Set([...prevTargets, ...nextTargets]));
+      ctx.events.publish(
+        'openclaw.bot.changed',
+        { action: 'update', botId },
+        combinedTargets,
+        principal.workspaceId
+      );
       return { bot };
     });
 
     ctx.actions.register('rotate_token', async (payload, { principal }) => {
-      ctx.security.assertPermission(principal, 'openclaw.manage');
+      ctx.security.assertPermission(principal, 'openclaw.read');
       const botId = String(payload.botId ?? '').trim();
+      const existing = await ctx.db.query<OpenClawBotRow>(
+        'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
+        [botId, principal.workspaceId]
+      );
+      const cur = existing[0];
+      if (!cur) throw new Error('OpenClaw 机器人不存在');
+      if (!canManageBot(cur, principal)) {
+        const err = new Error('仅该机器人的所有者或管理员可重置 Token');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       const rawToken = `ocl_${generateSecureToken(24)}`;
       const tokenHash = sha256Hex(rawToken);
       const tokenPreview = `${rawToken.slice(0, 10)}…${rawToken.slice(-4)}`;
@@ -1201,12 +1544,23 @@ export const openclawPlugin = definePlugin({
         resource: botId,
         decision: 'allow',
       });
-      return { bot: await serializeBot(rows[0]), botToken: rawToken };
+      return { bot: await serializeBot(rows[0], principal), botToken: rawToken };
     });
 
     ctx.actions.register('delete_bot', async (payload, { principal }) => {
-      ctx.security.assertPermission(principal, 'openclaw.manage');
+      ctx.security.assertPermission(principal, 'openclaw.read');
       const botId = String(payload.botId ?? '').trim();
+      const existing = await ctx.db.query<OpenClawBotRow>(
+        'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
+        [botId, principal.workspaceId]
+      );
+      const cur = existing[0];
+      if (!cur) return { ok: true };
+      if (!canManageBot(cur, principal)) {
+        const err = new Error('仅该机器人的所有者或管理员可删除此机器人');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       await ctx.db.query('DELETE FROM openclaw_bots WHERE id = $1 AND workspace_id = $2', [
         botId,
         principal.workspaceId,
@@ -1219,7 +1573,12 @@ export const openclawPlugin = definePlugin({
         resource: botId,
         decision: 'allow',
       });
-      ctx.events.publish('openclaw.bot.changed', { action: 'delete', botId });
+      ctx.events.publish(
+        'openclaw.bot.changed',
+        { action: 'delete', botId },
+        resolveBotEventTargets(cur),
+        principal.workspaceId
+      );
       return { ok: true };
     });
 
@@ -1232,10 +1591,24 @@ export const openclawPlugin = definePlugin({
         'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
         [botId, principal.workspaceId]
       );
-      if (!rows[0]) throw new Error('OpenClaw 机器人不存在');
+      const bot = rows[0];
+      if (!bot) throw new Error('OpenClaw 机器人不存在');
+      if (!canAccessBot(bot, principal)) {
+        const err = new Error('该 OpenClaw 机器人未对你共享，无法拉入群聊');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (!messaging?.addMembersToChannel) {
         throw new Error('official.im 插件未启用');
+      }
+      const myChannels = await messaging
+        .listChannelsForUser(principal.id, principal.workspaceId)
+        .catch(() => []);
+      if (!myChannels.some((c) => c.id === channelId)) {
+        const err = new Error('你不在该群聊中，无权将机器人拉入此群');
+        err.name = 'PermissionDeniedError';
+        throw err;
       }
       const channel = await messaging.addMembersToChannel({
         channelId,
@@ -1250,9 +1623,25 @@ export const openclawPlugin = definePlugin({
       const botId = String(payload.botId ?? '').trim();
       const channelId = String(payload.channelId ?? '').trim();
       if (!botId || !channelId) throw new Error('缺少 botId 或 channelId');
+      const rows = await ctx.db.query<OpenClawBotRow>(
+        'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
+        [botId, principal.workspaceId]
+      );
+      const bot = rows[0];
+      if (!bot) throw new Error('OpenClaw 机器人不存在');
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (!messaging?.removeMemberFromChannel) {
         throw new Error('official.im 插件未启用');
+      }
+      if (!canManageBot(bot, principal)) {
+        const myChannels = await messaging
+          .listChannelsForUser(principal.id, principal.workspaceId)
+          .catch(() => []);
+        if (!myChannels.some((c) => c.id === channelId)) {
+          const err = new Error('无权将机器人移出你未加入的群聊');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
       }
       const channel = await messaging.removeMemberFromChannel({
         channelId,
@@ -1269,7 +1658,14 @@ export const openclawPlugin = definePlugin({
         'SELECT * FROM openclaw_bots WHERE id = $1 AND workspace_id = $2',
         [botId, principal.workspaceId]
       );
-      if (!rows[0]) throw new Error('OpenClaw 机器人不存在');
+      const bot = rows[0];
+      if (!bot) throw new Error('OpenClaw 机器人不存在');
+      const dmCheck = evaluateDmAccess(bot, principal);
+      if (!dmCheck.allowed) {
+        const err = new Error(dmCheck.reason ?? '无权与该 OpenClaw 机器人单聊');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (!messaging?.createDirectChannel) {
         throw new Error('official.im 插件未启用');

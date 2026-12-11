@@ -72,12 +72,14 @@ describe('OpenClaw Channel & Conversational Bot Plugin (DM + Group + WS Stream +
         (await loginAlice.json()) as { session: { token: string } }
       ).session.token;
 
-      // 2. Admin creates an OpenClaw bot
+      // 2. Admin creates an OpenClaw bot shared workspace-wide with open DM for this E2E flow
       const created = await invokeAs(running.url, adminToken, 'official.openclaw', 'create_bot', {
         name: 'OpenClaw 研发助手',
         handle: 'openclaw-dev',
         description: '接入本机 OpenClaw Agent 的协同机器人',
         groupTriggerMode: 'mention',
+        visibility: 'workspace',
+        dmPolicy: 'all',
       });
       expect(created.status).toBe(200);
       const { bot, botToken } = created.json.result as {
