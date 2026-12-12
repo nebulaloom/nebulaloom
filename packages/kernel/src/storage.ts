@@ -438,15 +438,114 @@ export class BlobStorageService {
     return this.maxWorkspaceStorageBytes;
   }
 
-  async getWorkspaceStorageUsage(workspaceId: string): Promise<WorkspaceStorageUsage> {
-    const rows = await this.db.coreQuery<{ used_bytes: string | number; file_count: string | number }>(
-      `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes, COUNT(*)::int AS file_count
-       FROM core_storage_blobs WHERE workspace_id = $1`,
+  get maxFileSizeBytes(): number {
+    return this.maxFileBytes;
+  }
+
+  async getEffectiveWorkspaceLimitBytes(
+    workspaceId: string
+  ): Promise<{ limitBytes: number; overrideMb: number | null }> {
+    const rows = await this.db.coreQuery<{ max_storage_mb: number | null }>(
+      `SELECT max_storage_mb FROM core_workspace_quotas WHERE workspace_id = $1`,
       [workspaceId]
     );
+    const raw = rows[0]?.max_storage_mb;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return { limitBytes: Math.floor(raw * 1024 * 1024), overrideMb: Math.floor(raw) };
+    }
+    return { limitBytes: this.maxWorkspaceStorageBytes, overrideMb: null };
+  }
+
+  async setWorkspaceStorageQuotaMb(
+    workspaceId: string,
+    maxStorageMb: number | null,
+    updatedBy: string
+  ): Promise<{ workspaceId: string; maxStorageMbOverride: number | null; effectiveLimitBytes: number }> {
+    const normalized =
+      typeof maxStorageMb === 'number' && Number.isFinite(maxStorageMb) && maxStorageMb > 0
+        ? Math.min(1024 * 1024, Math.floor(maxStorageMb))
+        : null;
+    if (normalized === null) {
+      await this.db.coreQuery(`DELETE FROM core_workspace_quotas WHERE workspace_id = $1`, [
+        workspaceId,
+      ]);
+    } else {
+      await this.db.coreQuery(
+        `INSERT INTO core_workspace_quotas (workspace_id, max_storage_mb, updated_by, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (workspace_id) DO UPDATE SET
+           max_storage_mb = EXCLUDED.max_storage_mb,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [workspaceId, normalized, updatedBy]
+      );
+    }
+    const eff = await this.getEffectiveWorkspaceLimitBytes(workspaceId);
+    return {
+      workspaceId,
+      maxStorageMbOverride: eff.overrideMb,
+      effectiveLimitBytes: eff.limitBytes,
+    };
+  }
+
+  /**
+   * Zero-content aggregate storage summary across workspaces for Platform Ops Console.
+   * NEVER reads filenames, storage keys, or binary payloads.
+   */
+  async getAllWorkspacesStorageSummary(): Promise<{
+    totalBytes: number;
+    totalFiles: number;
+    byWorkspace: Map<string, { usedBytes: number; fileCount: number }>;
+    overridesMb: Map<string, number | null>;
+  }> {
+    const [usageRows, quotaRows] = await Promise.all([
+      this.db.coreQuery<{
+        workspace_id: string;
+        used_bytes: string | number;
+        file_count: string | number;
+      }>(
+        `SELECT workspace_id,
+                COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes,
+                COUNT(*)::int AS file_count
+         FROM core_storage_blobs
+         GROUP BY workspace_id`
+      ),
+      this.db.coreQuery<{ workspace_id: string; max_storage_mb: number | null }>(
+        `SELECT workspace_id, max_storage_mb FROM core_workspace_quotas`
+      ),
+    ]);
+    let totalBytes = 0;
+    let totalFiles = 0;
+    const byWorkspace = new Map<string, { usedBytes: number; fileCount: number }>();
+    for (const r of usageRows) {
+      const usedBytes = Number(r.used_bytes ?? 0);
+      const fileCount = Number(r.file_count ?? 0);
+      totalBytes += usedBytes;
+      totalFiles += fileCount;
+      byWorkspace.set(r.workspace_id, { usedBytes, fileCount });
+    }
+    const overridesMb = new Map<string, number | null>();
+    for (const q of quotaRows) {
+      overridesMb.set(
+        q.workspace_id,
+        typeof q.max_storage_mb === 'number' && q.max_storage_mb > 0 ? q.max_storage_mb : null
+      );
+    }
+    return { totalBytes, totalFiles, byWorkspace, overridesMb };
+  }
+
+  async getWorkspaceStorageUsage(workspaceId: string): Promise<WorkspaceStorageUsage> {
+    const [rows, eff] = await Promise.all([
+      this.db.coreQuery<{ used_bytes: string | number; file_count: string | number }>(
+        `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes, COUNT(*)::int AS file_count
+         FROM core_storage_blobs WHERE workspace_id = $1`,
+        [workspaceId]
+      ),
+      this.getEffectiveWorkspaceLimitBytes(workspaceId),
+    ]);
     const usedBytes = Number(rows[0]?.used_bytes ?? 0);
     const fileCount = Number(rows[0]?.file_count ?? 0);
-    const limitBytes = this.maxWorkspaceStorageBytes;
+    const limitBytes = eff.limitBytes;
     return {
       workspaceId,
       usedBytes,
@@ -505,17 +604,15 @@ export class BlobStorageService {
         `File exceeds storage quota (${input.data.length} bytes > max ${this.maxFileBytes} bytes)`
       );
     }
-    if (this.maxWorkspaceStorageBytes > 0) {
-      const usage = await this.getWorkspaceStorageUsage(input.principal.workspaceId);
-      if (usage.usedBytes + input.data.length > this.maxWorkspaceStorageBytes) {
-        const usedMb = (usage.usedBytes / (1024 * 1024)).toFixed(1);
-        const limitMb = (this.maxWorkspaceStorageBytes / (1024 * 1024)).toFixed(1);
-        const err = new Error(
-          `当前组织存储空间已达配额上限（已用 ${usedMb} MB / 上限 ${limitMb} MB），请清理旧文件或联系管理员扩容`
-        );
-        err.name = 'QuotaExceededError';
-        throw err;
-      }
+    const usage = await this.getWorkspaceStorageUsage(input.principal.workspaceId);
+    if (usage.limitBytes > 0 && usage.usedBytes + input.data.length > usage.limitBytes) {
+      const usedMb = (usage.usedBytes / (1024 * 1024)).toFixed(1);
+      const limitMb = (usage.limitBytes / (1024 * 1024)).toFixed(1);
+      const err = new Error(
+        `当前组织存储空间已达配额上限（已用 ${usedMb} MB / 上限 ${limitMb} MB），请清理旧文件或联系管理员扩容`
+      );
+      err.name = 'QuotaExceededError';
+      throw err;
     }
 
     const id = `blob_${randomUUID().slice(0, 12)}`;

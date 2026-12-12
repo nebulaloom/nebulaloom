@@ -21,6 +21,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_hub_config\b/i,
   /\bcore_model_configs\b/i,
   /\bcore_storage_blobs\b/i,
+  /\bcore_workspace_quotas\b/i,
   /\bcore_realtime_events\b/i,
   /\bcore_push_devices\b/i,
   /\bcore_instance_identity\b/i,
@@ -215,6 +216,13 @@ export class KernelDatabase {
 
       ALTER TABLE core_storage_blobs ADD COLUMN IF NOT EXISTS storage_backend TEXT NOT NULL DEFAULT 'db';
       ALTER TABLE core_storage_blobs ADD COLUMN IF NOT EXISTS storage_key TEXT;
+
+      CREATE TABLE IF NOT EXISTS core_workspace_quotas (
+        workspace_id TEXT PRIMARY KEY,
+        max_storage_mb INTEGER,
+        updated_by TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
       CREATE TABLE IF NOT EXISTS core_realtime_events (
         event_seq BIGINT PRIMARY KEY,

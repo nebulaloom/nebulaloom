@@ -118,6 +118,7 @@ export interface BootstrapData {
   publicSignupEnabled?: boolean;
   guestQuickTryEnabled?: boolean;
   deploymentMode?: 'self-hosted' | 'sandbox' | 'cloud-multi-tenant';
+  opsConsoleUrl?: string | null;
   publicLobby?: { id: string; name: string; joined: boolean } | null;
   demoBanner?: string | null;
   navItems: NavItem[];

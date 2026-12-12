@@ -59,6 +59,7 @@ import {
   startLocalAdminSocketServer,
   type LocalAdminSocketHandle,
 } from './password-recovery.js';
+import { registerPlatformOpsRoutes } from './ops-routes.js';
 import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
 export interface ServerBundle {
@@ -120,6 +121,10 @@ export interface CreateServerOptions {
   loginMaxFailures?: number;
   loginLockMinutes?: number;
   turnstileAdaptiveThreshold?: number;
+  /** Optional dedicated Platform Ops Console domain (e.g. ops.nebulaloom.com) */
+  opsDomain?: string;
+  /** When true + opsDomain is set, /api/ops/* rejects requests arriving on non-ops hosts */
+  opsStrictHost?: boolean;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -192,6 +197,14 @@ export async function createNebulaLoomServer(
     )
   );
   const clientUpdateDir = resolveClientUpdateDir(options.clientUpdateDir);
+  const opsDomain =
+    (options.opsDomain ?? process.env.NEBULALOOM_OPS_DOMAIN ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '') || null;
+  const opsStrictHost =
+    options.opsStrictHost ?? /^(1|true|yes|on)$/i.test((process.env.NEBULALOOM_OPS_STRICT_HOST ?? '').trim());
 
   const kernel = new NebulaLoomKernel({
     coreVersion: serverVersion,
@@ -331,6 +344,7 @@ export async function createNebulaLoomServer(
   ]);
   const extraCorsOrigins = [
     ...(options.corsOrigins ?? []),
+    ...(opsDomain ? [`https://${opsDomain}`, `http://${opsDomain}`] : []),
     ...(process.env.NEBULALOOM_CORS_ORIGINS ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -414,7 +428,7 @@ export async function createNebulaLoomServer(
     c.header('Referrer-Policy', 'no-referrer');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
     );
   });
 
@@ -687,6 +701,9 @@ export async function createNebulaLoomServer(
   };
 
   const bootedAt = Date.now();
+  let wsActiveCountProvider: () => number = () => 0;
+  let wsDisconnectUserHook: (userId: string, reason?: string) => void = () => {};
+  let wsDisconnectWorkspaceHook: (workspaceId: string, reason?: string) => void = () => {};
 
   // ==================== Health & Bootstrap ====================
 
@@ -2101,6 +2118,8 @@ export async function createNebulaLoomServer(
           ...item,
           installedLocally: installedIds.has(item.id),
         })),
+        opsConsoleUrl:
+          principal?.isServerAdmin === true && opsDomain ? `https://${opsDomain}` : null,
         devLicenseHelperAvailable: Boolean(kernel.devHubPrivateKeyPem),
       });
     } catch (err) {
@@ -2526,6 +2545,13 @@ export async function createNebulaLoomServer(
       authMode: kernel.getIdentityProvider().mode,
       turnstile: getTurnstilePublicConfig(),
     });
+  });
+
+  app.get('/api/auth/me', async (c) => {
+    const token = extractToken(c);
+    const preferredWs = extractPreferredWorkspaceId(c);
+    const principal = await kernel.resolvePrincipal(token, preferredWs);
+    return c.json({ ok: true, principal: principal ?? null });
   });
 
   app.post('/api/auth/login', async (c) => {
@@ -4267,6 +4293,25 @@ export async function createNebulaLoomServer(
     }
   });
 
+  // ==================== Platform Ops APIs (Zero-Content, Super-Admin Only) ====================
+
+  registerPlatformOpsRoutes(app, {
+    kernel,
+    serverVersion,
+    serverRegion,
+    bootedAt,
+    opsDomain,
+    opsStrictHost,
+    requirePrincipal,
+    handleError,
+    loadVaultAuthProtection,
+    getAdminAuthProtectionConfig,
+    getActiveWsCount: () => wsActiveCountProvider(),
+    disconnectUserSockets: (userId, reason) => wsDisconnectUserHook(userId, reason),
+    disconnectWorkspaceSockets: (workspaceId, reason) =>
+      wsDisconnectWorkspaceHook(workspaceId, reason),
+  });
+
   // ==================== Self-Hosted Client Update Mirror (/updates/*) ====================
 
   registerClientUpdateMirrorRoutes(app, {
@@ -4279,10 +4324,28 @@ export async function createNebulaLoomServer(
 
   const webDistDir = options.webDistDir ? resolve(options.webDistDir) : null;
   if (webDistDir && existsSync(join(webDistDir, 'index.html'))) {
+    const hasOpsHtml = existsSync(join(webDistDir, 'ops.html'));
+    const isOpsHostRequest = (c: { req: { header: (k: string) => string | undefined; path: string } }) => {
+      if (!hasOpsHtml) return false;
+      const reqHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '')
+        .split(',')[0]
+        ?.trim()
+        .toLowerCase()
+        .replace(/:\d+$/, '');
+      if (opsDomain && reqHost === opsDomain) return true;
+      if (reqHost && reqHost.startsWith('ops.')) return true;
+      return c.req.path === '/ops' || c.req.path.startsWith('/ops/');
+    };
+
     app.get('*', (c) => {
-      const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
+      const opsTarget = isOpsHostRequest(c);
+      const reqPath = c.req.path === '/' ? (opsTarget ? '/ops.html' : '/index.html') : c.req.path;
       const safePath = resolve(webDistDir, `.${reqPath}`);
-      if (safePath.startsWith(webDistDir) && existsSync(safePath)) {
+      if (
+        safePath.startsWith(webDistDir) &&
+        existsSync(safePath) &&
+        !(opsTarget && reqPath === '/index.html')
+      ) {
         const ext = extname(safePath);
         const content = readFileSync(safePath);
         const isHtml = ext === '.html';
@@ -4296,6 +4359,7 @@ export async function createNebulaLoomServer(
                 ? 'public, max-age=31536000, immutable'
                 : 'public, max-age=300',
             ...(isHtml ? { Pragma: 'no-cache' } : {}),
+            ...(opsTarget && isHtml ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
           },
         });
       }
@@ -4309,12 +4373,15 @@ export async function createNebulaLoomServer(
           },
         });
       }
-      const indexHtml = readFileSync(join(webDistDir, 'index.html'));
-      return new Response(indexHtml, {
+      const fallbackHtml = readFileSync(
+        join(webDistDir, opsTarget && hasOpsHtml ? 'ops.html' : 'index.html')
+      );
+      return new Response(fallbackHtml, {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           Pragma: 'no-cache',
+          ...(opsTarget ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
         },
       });
     });
@@ -4744,11 +4811,14 @@ export async function createNebulaLoomServer(
       }
     });
 
-    const disconnectUserSockets = (userId: string) => {
+    const disconnectUserSockets = (
+      userId: string,
+      reason = 'Password reset — please sign in again'
+    ) => {
       for (const [ws, meta] of clients.entries()) {
         if (meta.userId === userId) {
           try {
-            ws.close(4401, 'Password reset — please sign in again');
+            ws.close(4401, reason);
           } catch {
             ws.terminate();
           }
@@ -4756,6 +4826,26 @@ export async function createNebulaLoomServer(
         }
       }
     };
+
+    const disconnectWorkspaceSockets = (
+      workspaceId: string,
+      reason = 'Workspace status changed'
+    ) => {
+      for (const [ws, meta] of clients.entries()) {
+        if (meta.workspaceId === workspaceId) {
+          try {
+            ws.close(4403, reason);
+          } catch {
+            ws.terminate();
+          }
+          clients.delete(ws);
+        }
+      }
+    };
+
+    wsActiveCountProvider = () => clients.size;
+    wsDisconnectUserHook = disconnectUserSockets;
+    wsDisconnectWorkspaceHook = disconnectWorkspaceSockets;
 
     let localAdminSock: LocalAdminSocketHandle | null = null;
     if (options.enableLocalAdminSocket) {

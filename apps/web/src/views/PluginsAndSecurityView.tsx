@@ -961,6 +961,18 @@ export function PluginsAndSecurityView({
           >
             {l('安全防火墙与审计链', 'Firewall & Audit')}
           </button>
+          {isServerAdmin && bootstrap.opsConsoleUrl && (
+            <a
+              href={bootstrap.opsConsoleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition whitespace-nowrap"
+              title={l('打开独立平台多租户运营与运维控制台', 'Open standalone Platform Ops Console')}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{l('独立 Ops 运维台 ↗', 'Ops Console ↗')}</span>
+            </a>
+          )}
           </div>
         </div>
       </div>

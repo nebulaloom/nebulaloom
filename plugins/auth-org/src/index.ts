@@ -16,6 +16,9 @@ import {
   type IdentityProviderContract,
   type LocalPasswordResetInput,
   type LocalPasswordResetResult,
+  type OpsIdentityStats,
+  type OpsUserRecord,
+  type OpsWorkspaceRecord,
   type Principal,
   type PublicDemoConfig,
   type PublicRegisterInput,
@@ -56,7 +59,10 @@ interface WorkspaceRow extends Record<string, unknown> {
   description: string | null;
   owner_user_id: string;
   invite_code: string | null;
-  status: 'active' | 'archived';
+  status: 'active' | 'suspended' | 'archived';
+  suspended_reason?: string | null;
+  suspended_at?: Date | string | null;
+  max_members_override?: number | null;
   created_at: Date | string;
 }
 
@@ -301,6 +307,10 @@ export const authOrgPlugin = definePlugin({
 
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS leader_user_id TEXT;
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
+
+      ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
+      ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+      ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS max_members_override INTEGER;
 
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS active_workspace_id TEXT NOT NULL DEFAULT 'ws_default';
 
@@ -776,7 +786,15 @@ export const authOrgPlugin = definePlugin({
       if (actor?.isServerAdmin === true) return;
       if (workspaceId === PUBLIC_LOBBY_WS) return;
       const cfg = readPublicDemoConfig();
-      const limit = cfg.maxWorkspaceMembers ?? 0;
+      const wsQuotaRows = await ctx.db.query<{ max_members_override: number | null }>(
+        `SELECT max_members_override FROM workspaces WHERE id = $1`,
+        [workspaceId]
+      );
+      const override = wsQuotaRows[0]?.max_members_override;
+      const limit =
+        typeof override === 'number' && Number.isFinite(override) && override > 0
+          ? override
+          : (cfg.maxWorkspaceMembers ?? 0);
       if (limit <= 0) return;
       const rows = await ctx.db.query<{ cnt: number | string }>(
         `SELECT COUNT(*)::int AS cnt FROM workspace_memberships WHERE workspace_id = $1 AND status = 'active'`,
@@ -785,7 +803,7 @@ export const authOrgPlugin = definePlugin({
       const currentCount = Number(rows[0]?.cnt ?? 0);
       if (currentCount + additionalCount > limit) {
         throw new Error(
-          `公开体验团队最多支持 ${limit} 名成员（当前已满）。如需更大团队规模，欢迎使用 Docker 1 分钟私有化自部署或联系获取商业授权。`
+          `当前团队成员数已达上限（最多 ${limit} 人）。如需扩大成员配额，请联系平台管理员扩容或使用私有化部署。`
         );
       }
     };
@@ -1140,9 +1158,14 @@ export const authOrgPlugin = definePlugin({
           sess.active_workspace_id ?? '',
         ]);
         for (const wsId of candidateWsIds) {
-          const member = await loadMemberRow(wsId, sess.user_id);
-          if (member && member.status === 'active') {
-            return userRowToPrincipal(member);
+          const activeRows = await ctx.db.query<MembershipJoinedRow>(
+            `${MEMBER_SELECT}
+             JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.status = 'active' AND w.status = 'active'`,
+            [wsId, sess.user_id]
+          );
+          if (activeRows[0]) {
+            return userRowToPrincipal(activeRows[0]);
           }
         }
         // Fallback to any active workspace membership for this user
@@ -1656,6 +1679,495 @@ export const authOrgPlugin = definePlugin({
           ctx.events.publish('org.updated', { entity: 'user', action: 'join', id: actor.id }, undefined, lobby.id);
         }
         return { workspace, principal };
+      },
+      getOpsIdentityStats: async (): Promise<OpsIdentityStats> => {
+        const cfg = readPublicDemoConfig();
+        const maxUserWorkspaces = parseNonNegativeIntEnv(
+          process.env.NEBULALOOM_MAX_USER_WORKSPACES,
+          cfg.deploymentMode === 'cloud-multi-tenant' ? 5 : 3
+        );
+        const now = Date.now();
+        const iso24h = new Date(now - 24 * 3600_000).toISOString();
+        const iso7d = new Date(now - 7 * 24 * 3600_000).toISOString();
+        const iso30d = new Date(now - 30 * 24 * 3600_000).toISOString();
+
+        const [wsStatsRows, userStatsRows, sessRows, recentWsRows, recentUserRows] =
+          await Promise.all([
+            ctx.db.query<{
+              total: string;
+              active: string;
+              suspended: string;
+              archived: string;
+              new24h: string;
+              new7d: string;
+            }>(
+              `SELECT
+                 COUNT(*)::text AS total,
+                 COUNT(*) FILTER (WHERE status = 'active')::text AS active,
+                 COUNT(*) FILTER (WHERE status = 'suspended')::text AS suspended,
+                 COUNT(*) FILTER (WHERE status = 'archived')::text AS archived,
+                 COUNT(*) FILTER (WHERE created_at >= $1::timestamptz)::text AS new24h,
+                 COUNT(*) FILTER (WHERE created_at >= $2::timestamptz)::text AS new7d
+               FROM workspaces`,
+              [iso24h, iso7d]
+            ),
+            ctx.db.query<{
+              total: string;
+              active: string;
+              disabled: string;
+              guests: string;
+              server_admins: string;
+              new24h: string;
+              new7d: string;
+              active24h: string;
+              active7d: string;
+              active30d: string;
+            }>(
+              `SELECT
+                 COUNT(*)::text AS total,
+                 COUNT(*) FILTER (WHERE status = 'active')::text AS active,
+                 COUNT(*) FILTER (WHERE status = 'disabled')::text AS disabled,
+                 COUNT(*) FILTER (WHERE is_guest = TRUE)::text AS guests,
+                 COUNT(*) FILTER (WHERE is_server_admin = TRUE)::text AS server_admins,
+                 COUNT(*) FILTER (WHERE created_at >= $1::timestamptz)::text AS new24h,
+                 COUNT(*) FILTER (WHERE created_at >= $2::timestamptz)::text AS new7d,
+                 COUNT(*) FILTER (WHERE last_login_at >= $1::timestamptz)::text AS active24h,
+                 COUNT(*) FILTER (WHERE last_login_at >= $2::timestamptz)::text AS active7d,
+                 COUNT(*) FILTER (WHERE last_login_at >= $3::timestamptz)::text AS active30d
+               FROM users`,
+              [iso24h, iso7d, iso30d]
+            ),
+            ctx.db.query<{ cnt: string }>(
+              `SELECT COUNT(*)::text AS cnt FROM sessions WHERE expires_at > NOW()`
+            ),
+            ctx.db.query<{ created_at: Date | string }>(
+              `SELECT created_at FROM workspaces WHERE created_at >= $1::timestamptz`,
+              [iso7d]
+            ),
+            ctx.db.query<{ created_at: Date | string }>(
+              `SELECT created_at FROM users WHERE created_at >= $1::timestamptz`,
+              [iso7d]
+            ),
+          ]);
+
+        // Build deterministic 7-day UTC daily buckets (oldest -> today)
+        const bucketMap = new Map<string, { date: string; newUsers: number; newWorkspaces: number }>();
+        for (let i = 6; i >= 0; i--) {
+          const day = new Date(now - i * 24 * 3600_000).toISOString().slice(0, 10);
+          bucketMap.set(day, { date: day, newUsers: 0, newWorkspaces: 0 });
+        }
+        for (const r of recentUserRows) {
+          const day = new Date(r.created_at).toISOString().slice(0, 10);
+          const bucket = bucketMap.get(day);
+          if (bucket) bucket.newUsers += 1;
+        }
+        for (const r of recentWsRows) {
+          const day = new Date(r.created_at).toISOString().slice(0, 10);
+          const bucket = bucketMap.get(day);
+          if (bucket) bucket.newWorkspaces += 1;
+        }
+
+        const wsRow = wsStatsRows[0];
+        const uRow = userStatsRows[0];
+        return {
+          workspaces: {
+            total: Number(wsRow?.total ?? 0),
+            active: Number(wsRow?.active ?? 0),
+            suspended: Number(wsRow?.suspended ?? 0),
+            archived: Number(wsRow?.archived ?? 0),
+            new24h: Number(wsRow?.new24h ?? 0),
+            new7d: Number(wsRow?.new7d ?? 0),
+          },
+          users: {
+            total: Number(uRow?.total ?? 0),
+            active: Number(uRow?.active ?? 0),
+            disabled: Number(uRow?.disabled ?? 0),
+            guests: Number(uRow?.guests ?? 0),
+            serverAdmins: Number(uRow?.server_admins ?? 0),
+            new24h: Number(uRow?.new24h ?? 0),
+            new7d: Number(uRow?.new7d ?? 0),
+            active24h: Number(uRow?.active24h ?? 0),
+            active7d: Number(uRow?.active7d ?? 0),
+            active30d: Number(uRow?.active30d ?? 0),
+            activeSessions: Number(sessRows[0]?.cnt ?? 0),
+          },
+          dailyTrends: Array.from(bucketMap.values()),
+          defaults: {
+            deploymentMode: cfg.deploymentMode ?? 'self-hosted',
+            maxWorkspaceMembers: cfg.maxWorkspaceMembers ?? 0,
+            maxUserWorkspaces,
+            guestTtlHours: cfg.guestTtlHours ?? 0,
+          },
+        };
+      },
+      listOpsWorkspaces: async (input) => {
+        const cfg = readPublicDemoConfig();
+        const defaultMaxMembers = cfg.maxWorkspaceMembers ?? 0;
+        const q = String(input?.q ?? '').trim();
+        const statusFilter = input?.status ?? 'all';
+        const limit = Math.min(200, Math.max(1, Math.floor(Number(input?.limit ?? 50) || 50)));
+        const offset = Math.max(0, Math.floor(Number(input?.offset ?? 0) || 0));
+
+        const conditions: string[] = [];
+        const params: unknown[] = [];
+        if (statusFilter !== 'all') {
+          params.push(statusFilter);
+          conditions.push(`w.status = $${params.length}`);
+        }
+        if (q) {
+          params.push(`%${q}%`);
+          const p = `$${params.length}`;
+          conditions.push(
+            `(w.name ILIKE ${p} OR w.slug ILIKE ${p} OR w.id ILIKE ${p} OR COALESCE(u.username, '') ILIKE ${p} OR COALESCE(u.display_name, '') ILIKE ${p})`
+          );
+        }
+        const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+        const countRows = await ctx.db.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM workspaces w
+           LEFT JOIN users u ON u.id = w.owner_user_id
+           ${whereSql}`,
+          params
+        );
+        const total = Number(countRows[0]?.cnt ?? 0);
+
+        const listParams = [...params, limit, offset];
+        const rows = await ctx.db.query<
+          WorkspaceRow & {
+            owner_username: string | null;
+            owner_display_name: string | null;
+            owner_is_guest: boolean | null;
+            member_count: string;
+          }
+        >(
+          `SELECT
+             w.id,
+             w.slug,
+             w.name,
+             w.description,
+             w.owner_user_id,
+             w.status,
+             w.suspended_reason,
+             w.suspended_at,
+             w.max_members_override,
+             w.created_at,
+             u.username AS owner_username,
+             u.display_name AS owner_display_name,
+             u.is_guest AS owner_is_guest,
+             (SELECT COUNT(*)::text FROM workspace_memberships m WHERE m.workspace_id = w.id AND m.status = 'active') AS member_count
+           FROM workspaces w
+           LEFT JOIN users u ON u.id = w.owner_user_id
+           ${whereSql}
+           ORDER BY w.created_at DESC
+           LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+          listParams
+        );
+
+        const items: OpsWorkspaceRecord[] = rows.map((r) => {
+          const override =
+            typeof r.max_members_override === 'number' && r.max_members_override > 0
+              ? r.max_members_override
+              : null;
+          return {
+            id: r.id,
+            slug: r.slug,
+            name: r.name,
+            description: r.description || undefined,
+            ownerUserId: r.owner_user_id,
+            ownerUsername: r.owner_username ?? null,
+            ownerDisplayName: r.owner_display_name ?? null,
+            ownerIsGuest: Boolean(r.owner_is_guest),
+            status: (r.status === 'suspended' || r.status === 'archived'
+              ? r.status
+              : 'active') as 'active' | 'suspended' | 'archived',
+            suspendedReason: r.suspended_reason ?? null,
+            suspendedAt: r.suspended_at
+              ? typeof r.suspended_at === 'string'
+                ? r.suspended_at
+                : r.suspended_at.toISOString()
+              : null,
+            memberCount: Number(r.member_count ?? 0),
+            maxMembersOverride: override,
+            effectiveMaxMembers: override ?? defaultMaxMembers,
+            isDefaultWorkspace: r.id === DEFAULT_WS,
+            isPublicLobby: r.id === PUBLIC_LOBBY_WS,
+            createdAt:
+              typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+          };
+        });
+        return { items, total };
+      },
+      setOpsWorkspaceStatus: async (actor, input) => {
+        if (actor.isServerAdmin !== true) {
+          const err = new Error('仅平台超级管理员可变更组织空间状态');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const wsId = String(input.workspaceId ?? '').trim();
+        const nextStatus = input.status;
+        if (!wsId) throw new Error('workspaceId 不能为空');
+        if (nextStatus !== 'active' && nextStatus !== 'suspended' && nextStatus !== 'archived') {
+          throw new Error('无效的组织状态');
+        }
+        if (nextStatus !== 'active') {
+          if (wsId === DEFAULT_WS || wsId === PUBLIC_LOBBY_WS) {
+            const err = new Error('系统默认空间或公开大厅不允许冻结或归档');
+            err.name = 'PermissionDeniedError';
+            throw err;
+          }
+          if (wsId === actor.workspaceId) {
+            const err = new Error('不能冻结当前管理员正在使用的工作空间');
+            err.name = 'PermissionDeniedError';
+            throw err;
+          }
+        }
+        const existing = await ctx.db.query<{ id: string }>('SELECT id FROM workspaces WHERE id = $1', [
+          wsId,
+        ]);
+        if (existing.length === 0) {
+          const err = new Error('目标组织空间不存在');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        const reason = nextStatus === 'active' ? null : String(input.reason ?? '').trim().slice(0, 300) || null;
+        await ctx.db.query(
+          `UPDATE workspaces
+           SET status = $2,
+               suspended_reason = $3,
+               suspended_at = CASE WHEN $2 = 'active' THEN NULL ELSE NOW() END
+           WHERE id = $1`,
+          [wsId, nextStatus, reason]
+        );
+        const refreshed = await identityProvider.listOpsWorkspaces!({ q: wsId, limit: 20, offset: 0 });
+        const found = refreshed.items.find((w) => w.id === wsId);
+        if (!found) throw new Error('更新后无法加载目标组织');
+        return found;
+      },
+      setOpsWorkspaceMemberQuota: async (actor, input) => {
+        if (actor.isServerAdmin !== true) {
+          const err = new Error('仅平台超级管理员可调整组织成员配额');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const wsId = String(input.workspaceId ?? '').trim();
+        if (!wsId) throw new Error('workspaceId 不能为空');
+        const existing = await ctx.db.query<{ id: string }>('SELECT id FROM workspaces WHERE id = $1', [
+          wsId,
+        ]);
+        if (existing.length === 0) {
+          const err = new Error('目标组织空间不存在');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        const normalized =
+          typeof input.maxMembersOverride === 'number' &&
+          Number.isFinite(input.maxMembersOverride) &&
+          input.maxMembersOverride > 0
+            ? Math.min(100000, Math.floor(input.maxMembersOverride))
+            : null;
+        await ctx.db.query(
+          `UPDATE workspaces SET max_members_override = $2 WHERE id = $1`,
+          [wsId, normalized]
+        );
+        const refreshed = await identityProvider.listOpsWorkspaces!({ q: wsId, limit: 20, offset: 0 });
+        const found = refreshed.items.find((w) => w.id === wsId);
+        if (!found) throw new Error('更新后无法加载目标组织');
+        return found;
+      },
+      listOpsUsers: async (input) => {
+        const q = String(input?.q ?? '').trim();
+        const statusFilter = input?.status ?? 'all';
+        const typeFilter = input?.type ?? 'all';
+        const limit = Math.min(200, Math.max(1, Math.floor(Number(input?.limit ?? 50) || 50)));
+        const offset = Math.max(0, Math.floor(Number(input?.offset ?? 0) || 0));
+
+        const conditions: string[] = [];
+        const params: unknown[] = [];
+        if (statusFilter !== 'all') {
+          params.push(statusFilter);
+          conditions.push(`u.status = $${params.length}`);
+        }
+        if (typeFilter === 'guest') {
+          conditions.push(`u.is_guest = TRUE`);
+        } else if (typeFilter === 'admin') {
+          conditions.push(`u.is_server_admin = TRUE`);
+        } else if (typeFilter === 'regular') {
+          conditions.push(`u.is_guest = FALSE AND u.is_server_admin = FALSE`);
+        }
+        if (q) {
+          params.push(`%${q}%`);
+          const p = `$${params.length}`;
+          conditions.push(
+            `(u.username ILIKE ${p} OR u.display_name ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR u.id ILIKE ${p})`
+          );
+        }
+        const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+        const countRows = await ctx.db.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM users u ${whereSql}`,
+          params
+        );
+        const total = Number(countRows[0]?.cnt ?? 0);
+
+        const listParams = [...params, limit, offset];
+        const rows = await ctx.db.query<{
+          id: string;
+          username: string;
+          display_name: string;
+          email: string | null;
+          status: 'active' | 'disabled';
+          is_server_admin: boolean;
+          is_guest: boolean;
+          must_change_password: boolean;
+          last_login_at: Date | string | null;
+          created_at: Date | string;
+          workspace_count: string;
+          active_session_count: string;
+        }>(
+          `SELECT
+             u.id,
+             u.username,
+             u.display_name,
+             u.email,
+             u.status,
+             u.is_server_admin,
+             u.is_guest,
+             u.must_change_password,
+             u.last_login_at,
+             u.created_at,
+             (SELECT COUNT(*)::text FROM workspace_memberships m
+              JOIN workspaces w ON w.id = m.workspace_id
+              WHERE m.user_id = u.id AND m.status = 'active' AND w.status = 'active') AS workspace_count,
+             (SELECT COUNT(*)::text FROM sessions s
+              WHERE s.user_id = u.id AND s.expires_at > NOW()) AS active_session_count
+           FROM users u
+           ${whereSql}
+           ORDER BY u.created_at DESC
+           LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+          listParams
+        );
+
+        const items: OpsUserRecord[] = rows.map((r) => ({
+          id: r.id,
+          username: r.username,
+          displayName: r.display_name,
+          email: r.email ?? null,
+          status: r.status === 'disabled' ? 'disabled' : 'active',
+          isServerAdmin: Boolean(r.is_server_admin),
+          isGuest: Boolean(r.is_guest),
+          mustChangePassword: Boolean(r.must_change_password),
+          workspaceCount: Number(r.workspace_count ?? 0),
+          activeSessionCount: Number(r.active_session_count ?? 0),
+          lastLoginAt: r.last_login_at
+            ? typeof r.last_login_at === 'string'
+              ? r.last_login_at
+              : r.last_login_at.toISOString()
+            : null,
+          createdAt:
+            typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+        }));
+        return { items, total };
+      },
+      setOpsUserStatus: async (actor, input) => {
+        if (actor.isServerAdmin !== true) {
+          const err = new Error('仅平台超级管理员可启停账号');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const userId = String(input.userId ?? '').trim();
+        const nextStatus = input.status;
+        if (!userId) throw new Error('userId 不能为空');
+        if (nextStatus !== 'active' && nextStatus !== 'disabled') {
+          throw new Error('无效的账号状态');
+        }
+        if (nextStatus === 'disabled' && userId === actor.id) {
+          const err = new Error('不能停用当前登录的超级管理员账号自身');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const targetRows = await ctx.db.query<{
+          id: string;
+          username: string;
+          is_server_admin: boolean;
+          status: string;
+        }>(`SELECT id, username, is_server_admin, status FROM users WHERE id = $1`, [userId]);
+        const target = targetRows[0];
+        if (!target) {
+          const err = new Error('目标用户账号不存在');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        if (nextStatus === 'disabled' && target.is_server_admin) {
+          const remaining = await ctx.db.query<{ cnt: string }>(
+            `SELECT COUNT(*)::text AS cnt FROM users WHERE is_server_admin = TRUE AND status = 'active' AND id <> $1`,
+            [userId]
+          );
+          if (Number(remaining[0]?.cnt ?? 0) === 0) {
+            const err = new Error('平台至少需保留一位启用状态的超级管理员，无法停用最后一个超级管理员');
+            err.name = 'PermissionDeniedError';
+            throw err;
+          }
+        }
+
+        await ctx.db.query(`UPDATE users SET status = $2 WHERE id = $1`, [userId, nextStatus]);
+        let revokedSessionCount = 0;
+        if (nextStatus === 'disabled') {
+          const sessCountRows = await ctx.db.query<{ cnt: string }>(
+            `SELECT COUNT(*)::text AS cnt FROM sessions WHERE user_id = $1`,
+            [userId]
+          );
+          revokedSessionCount = Number(sessCountRows[0]?.cnt ?? 0);
+          await ctx.db.query(`DELETE FROM sessions WHERE user_id = $1`, [userId]);
+        }
+
+        const refreshed = await identityProvider.listOpsUsers!({ q: userId, limit: 20, offset: 0 });
+        const found = refreshed.items.find((u) => u.id === userId);
+        if (!found) throw new Error('更新后无法加载目标用户');
+        return { user: found, revokedSessionCount };
+      },
+      revokeOpsUserSessions: async (actor, input) => {
+        if (actor.isServerAdmin !== true) {
+          const err = new Error('仅平台超级管理员可强制撤销用户会话');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const userId = String(input.userId ?? '').trim();
+        if (!userId) throw new Error('userId 不能为空');
+        if (userId === actor.id) {
+          const err = new Error('如需退出当前会话，请直接使用右上角「退出登录」按钮');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const targetRows = await ctx.db.query<{ id: string; username: string }>(
+          `SELECT id, username FROM users WHERE id = $1`,
+          [userId]
+        );
+        const target = targetRows[0];
+        if (!target) {
+          const err = new Error('目标用户账号不存在');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        const sessCountRows = await ctx.db.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM sessions WHERE user_id = $1`,
+          [userId]
+        );
+        const revokedSessionCount = Number(sessCountRows[0]?.cnt ?? 0);
+        await ctx.db.query(`DELETE FROM sessions WHERE user_id = $1`, [userId]);
+        return {
+          userId: target.id,
+          username: target.username,
+          revokedSessionCount,
+        };
+      },
+      pruneStaleGuestsOps: async (actor) => {
+        if (actor.isServerAdmin !== true) {
+          const err = new Error('仅平台超级管理员可执行游客清理');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        return pruneStaleGuests(0);
       },
     };
 

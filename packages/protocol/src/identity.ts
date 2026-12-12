@@ -12,8 +12,81 @@ export interface WorkspaceSummary {
   roleKeys: string[];
   memberCount?: number;
   inviteCode?: string;
-  status?: 'active' | 'archived';
+  status?: 'active' | 'suspended' | 'archived';
   createdAt: string;
+}
+
+/** Zero-content tenant metadata record for Platform Ops Console (NEVER contains messages/docs/files). */
+export interface OpsWorkspaceRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  ownerUserId: string;
+  ownerUsername?: string | null;
+  ownerDisplayName?: string | null;
+  ownerIsGuest?: boolean;
+  status: 'active' | 'suspended' | 'archived';
+  suspendedReason?: string | null;
+  suspendedAt?: string | null;
+  memberCount: number;
+  maxMembersOverride: number | null;
+  effectiveMaxMembers: number;
+  isDefaultWorkspace: boolean;
+  isPublicLobby: boolean;
+  createdAt: string;
+}
+
+/** Zero-content account metadata record for Platform Ops Console (NEVER contains password hashes or DMs). */
+export interface OpsUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  email?: string | null;
+  status: 'active' | 'disabled';
+  isServerAdmin: boolean;
+  isGuest: boolean;
+  mustChangePassword: boolean;
+  workspaceCount: number;
+  activeSessionCount: number;
+  lastLoginAt?: string | null;
+  createdAt: string;
+}
+
+/** Aggregate platform identity KPIs & 7-day growth series for Ops Overview. */
+export interface OpsIdentityStats {
+  workspaces: {
+    total: number;
+    active: number;
+    suspended: number;
+    archived: number;
+    new24h: number;
+    new7d: number;
+  };
+  users: {
+    total: number;
+    active: number;
+    disabled: number;
+    guests: number;
+    serverAdmins: number;
+    new24h: number;
+    new7d: number;
+    active24h: number;
+    active7d: number;
+    active30d: number;
+    activeSessions: number;
+  };
+  dailyTrends: Array<{
+    date: string;
+    newUsers: number;
+    newWorkspaces: number;
+  }>;
+  defaults: {
+    deploymentMode: DeploymentMode;
+    maxWorkspaceMembers: number;
+    maxUserWorkspaces: number;
+    guestTtlHours: number;
+  };
 }
 
 export interface WorkspaceCreationPolicy {
@@ -207,6 +280,38 @@ export interface IdentityProviderContract {
   ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
   // ---- Server-local / Container-local Password Recovery (NEVER exposed via HTTP) ----
   resetPasswordLocal?(input: LocalPasswordResetInput): Promise<LocalPasswordResetResult>;
+  // ---- Zero-Content Platform Ops Metadata & Lifecycle Controls (Server Super-Admin ONLY) ----
+  getOpsIdentityStats?(): Promise<OpsIdentityStats>;
+  listOpsWorkspaces?(input?: {
+    q?: string;
+    status?: 'all' | 'active' | 'suspended' | 'archived';
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: OpsWorkspaceRecord[]; total: number }>;
+  setOpsWorkspaceStatus?(
+    actor: Principal,
+    input: { workspaceId: string; status: 'active' | 'suspended' | 'archived'; reason?: string }
+  ): Promise<OpsWorkspaceRecord>;
+  setOpsWorkspaceMemberQuota?(
+    actor: Principal,
+    input: { workspaceId: string; maxMembersOverride: number | null }
+  ): Promise<OpsWorkspaceRecord>;
+  listOpsUsers?(input?: {
+    q?: string;
+    status?: 'all' | 'active' | 'disabled';
+    type?: 'all' | 'regular' | 'guest' | 'admin';
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: OpsUserRecord[]; total: number }>;
+  setOpsUserStatus?(
+    actor: Principal,
+    input: { userId: string; status: 'active' | 'disabled'; reason?: string }
+  ): Promise<{ user: OpsUserRecord; revokedSessionCount: number }>;
+  revokeOpsUserSessions?(
+    actor: Principal,
+    input: { userId: string }
+  ): Promise<{ userId: string; username: string; revokedSessionCount: number }>;
+  pruneStaleGuestsOps?(actor: Principal): Promise<{ removedCount: number }>;
 }
 
 /** cap:directory/v1 — Implemented by built-in local mode or org directory plugins */
