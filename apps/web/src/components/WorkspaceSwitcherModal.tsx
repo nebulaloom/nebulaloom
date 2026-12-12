@@ -16,7 +16,7 @@ import {
   acceptUniversalOrgInviteApi,
   createWorkspaceApi,
   joinPublicLobbyApi,
-  launchFederatedOrgSsoApi,
+  openFederatedOrgSeamless,
   regenerateWorkspaceInviteCodeApi,
   removeFederatedJoinedOrgApi,
   switchWorkspaceApi,
@@ -255,7 +255,7 @@ export function WorkspaceSwitcherModal({
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              {l('邀请码加入', 'Join via Code')}
+              {l('加入 / 跨站接入', 'Join / Cross-Site')}
             </button>
           </div>
         )}
@@ -353,8 +353,10 @@ export function WorkspaceSwitcherModal({
                           onClick={async () => {
                             setBusyId(org.id);
                             try {
-                              const res = await launchFederatedOrgSsoApi(org.id);
-                              window.open(res.launchUrl, '_blank', 'noopener,noreferrer');
+                              const launched = await openFederatedOrgSeamless(org.id);
+                              if (launched.mode === 'in_app') {
+                                window.location.reload();
+                              }
                             } catch (err) {
                               onToast(err instanceof Error ? err.message : String(err), 'error');
                             } finally {
@@ -585,10 +587,18 @@ export function WorkspaceSwitcherModal({
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 {l(
-                  '同时支持本站邀请码与跨站联邦邀请码（nl-fed://域名/邀请码）。跨站加入无需重新注册账号，直接通过 Ed25519 联邦免密互联。',
-                  'Accepts both local invite codes and portable cross-site codes (nl-fed://domain/code) for zero-password federated joining.'
+                  '支持直接粘贴：本站邀请码（NL-XXXX-XXXX）、官方站/伙伴站的网页邀请链接（https://app.nebulaloom.com/?inviteCode=...）或跨站联邦码（nl-fed://域名/邀请码）。跨站加入无需重新注册账号，直接通过 Ed25519 联邦免密互联。',
+                  'Paste a local code, a web invite link (https://app.nebulaloom.com/?inviteCode=...), or a portable code (nl-fed://domain/code) for zero-password federated joining.'
                 )}
               </p>
+              {bootstrap.siteFederationEnabled === false && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                  {l(
+                    '提示：当前站点尚未开启跨站联邦。如需加入官方站或其他站点组织，请联系本站管理员在「组织与权限 → 跨站联邦接入」点一次「一键连接」即可全员生效。',
+                    'Note: Cross-site federation is currently OFF on this server. Ask your server admin to click 1-Click Connect in Org → Federation.'
+                  )}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"

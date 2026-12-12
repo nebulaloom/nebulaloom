@@ -670,6 +670,40 @@ describe('Three-Layer Identity, Email Activation, Google/GitHub OAuth & Cross-Si
       expect(bootOnAJson.principal.isExternal).toBe(true);
       expect(bootOnAJson.principal.homeServer).toBe('selfhosted.example');
 
+      // Native Desktop/Mobile App In-App SSO Exchange (POST /api/auth/federated-sso/exchange)
+      const ssoLaunchNative = await siteB.app.request(
+        `/api/federation/joined-orgs/${encodeURIComponent(joinJson.joinedOrg.id)}/sso-launch`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${adminTokenB}` },
+        }
+      );
+      expect(ssoLaunchNative.status).toBe(200);
+      const ssoNativeJson = (await ssoLaunchNative.json()) as {
+        ticket: string;
+        remoteDomain: string;
+        remoteBaseUrl: string;
+      };
+      expect(ssoNativeJson.ticket).toBeTruthy();
+      expect(ssoNativeJson.remoteDomain).toBe('official.example');
+      const nativeEx = await siteA.app.request('/api/auth/federated-sso/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ticket: ssoNativeJson.ticket }),
+      });
+      expect(nativeEx.status).toBe(200);
+      const nativeExJson = (await nativeEx.json()) as { ok: boolean; token: string; workspaceId: string };
+      expect(nativeExJson.ok).toBe(true);
+      expect(nativeExJson.token).toBeTruthy();
+      expect(nativeExJson.workspaceId).toBe(founderAJson.workspace.id);
+      // Replay of native ticket MUST fail with 401
+      const nativeReplay = await siteA.app.request('/api/auth/federated-sso/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ticket: ssoNativeJson.ticket }),
+      });
+      expect(nativeReplay.status).toBe(401);
+
       // Per-org policy check: closing external federation rejects new remote joins
       await siteA.app.request(`/api/workspaces/${founderAJson.workspace.id}/federation-policy`, {
         method: 'PUT',

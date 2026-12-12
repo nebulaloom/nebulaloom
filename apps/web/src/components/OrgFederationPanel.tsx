@@ -16,7 +16,7 @@ import {
 import {
   acceptUniversalOrgInviteApi,
   getWorkspaceFederationPolicyApi,
-  launchFederatedOrgSsoApi,
+  openFederatedOrgSeamless,
   quickConnectFederationApi,
   regenerateWorkspaceInviteCodeApi,
   updateWorkspaceFederationPolicyApi,
@@ -410,8 +410,10 @@ export function OrgFederationPanel({
                   type="button"
                   onClick={async () => {
                     try {
-                      const res = await launchFederatedOrgSsoApi(org.id);
-                      window.open(res.launchUrl, '_blank', 'noopener,noreferrer');
+                      const launched = await openFederatedOrgSeamless(org.id);
+                      if (launched.mode === 'in_app') {
+                        window.location.reload();
+                      }
                     } catch (err) {
                       onToast(err instanceof Error ? err.message : String(err), 'error');
                     }

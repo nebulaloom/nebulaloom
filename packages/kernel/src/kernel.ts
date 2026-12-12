@@ -1515,12 +1515,10 @@ export class NebulaLoomKernel {
     await this.vault.setSecret('core.instance', secretRef, pair.privateKeyPem);
     const publicDomain = (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
     const defaultOpenEnv = (process.env.NEBULALOOM_FEDERATION_DEFAULT_OPEN ?? '').trim().toLowerCase();
-    const modeEnv = (process.env.NEBULALOOM_DEPLOYMENT_MODE ?? '').trim().toLowerCase();
+    const isRealPublicDomain =
+      Boolean(publicDomain) && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(publicDomain);
     const defaultFederationEnabled =
-      Boolean(publicDomain) &&
-      (defaultOpenEnv === 'true' ||
-        defaultOpenEnv === '1' ||
-        ((modeEnv === 'cloud-multi-tenant' || modeEnv === 'cloud') && defaultOpenEnv !== 'false'));
+      isRealPublicDomain && defaultOpenEnv !== 'false' && defaultOpenEnv !== '0';
     await this.db.saveInstanceIdentity({
       publicDomain,
       publicKeyPem: pair.publicKeyPem,

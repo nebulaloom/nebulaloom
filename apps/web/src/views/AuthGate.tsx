@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Globe,
   KeyRound,
   Loader2,
   Mail,
@@ -76,6 +77,13 @@ export function AuthGate({
   const [orgMode, setOrgMode] = useState<SignupOrgMode>('create');
   const [orgName, setOrgName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [fedHomeDomain, setFedHomeDomain] = useState(() => {
+    try {
+      return window.localStorage.getItem('nebulaloom_last_fed_home_domain') || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Email activation state
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
@@ -718,15 +726,67 @@ export function AuthGate({
                     />
                   )}
                   {orgMode === 'join' && (
-                    <div className="relative">
-                      <KeyRound className="w-3.5 h-3.5 text-emerald-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        value={inviteCode}
-                        onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                        required={orgMode === 'join'}
-                        placeholder="NL-XXXX-XXXX"
-                        className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-8 pr-3 py-1.5 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-emerald-500"
-                      />
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          value={inviteCode}
+                          onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                          required={orgMode === 'join'}
+                          placeholder="NL-XXXX-XXXX"
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-8 pr-3 py-1.5 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      {inviteCode.trim() && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol) && (
+                        <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/25 p-2.5 space-y-2">
+                          <div className="text-[11px] font-medium text-cyan-200 flex items-center gap-1.5">
+                            <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                            <span>
+                              {l(
+                                '已有自建站账号？（无需重新注册，用自建站账号免密联邦加入）',
+                                'Already have a self-hosted NebulaLoom account? Join without re-signing up'
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={fedHomeDomain}
+                              onChange={(e) => setFedHomeDomain(e.target.value)}
+                              placeholder={l('输入你的站点域名，如 openloom.tytalk.cn', 'Your site domain, e.g. openloom.tytalk.cn')}
+                              className="flex-1 min-w-0 rounded-md bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-white focus:outline-none focus:border-cyan-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cleaned = fedHomeDomain
+                                  .trim()
+                                  .toLowerCase()
+                                  .replace(/^https?:\/\//, '')
+                                  .replace(/\/.*$/, '');
+                                if (!cleaned || !/^[a-z0-9.-]+(:\d+)?$/.test(cleaned)) {
+                                  setError(
+                                    l('请输入有效的自建站域名（例如 openloom.tytalk.cn）', 'Enter a valid site domain')
+                                  );
+                                  return;
+                                }
+                                try {
+                                  window.localStorage.setItem('nebulaloom_last_fed_home_domain', cleaned);
+                                } catch {
+                                  // ignore
+                                }
+                                const hostDomain = window.location.host;
+                                const portable = `nl-fed://${hostDomain}/${inviteCode.trim().toUpperCase()}`;
+                                const proto = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned) ? 'http' : 'https';
+                                window.location.href = `${proto}://${cleaned}/?autoFedJoin=${encodeURIComponent(portable)}`;
+                              }}
+                              className="shrink-0 px-2.5 py-1 rounded-md bg-cyan-600 hover:bg-cyan-500 text-[11px] font-semibold text-white cursor-pointer"
+                            >
+                              {l('免密授权 →', 'SSO Join →')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                   {orgMode === 'none' && (

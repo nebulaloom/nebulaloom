@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Globe,
   GripVertical,
   Home,
   LayoutGrid,
@@ -51,6 +52,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  acceptUniversalOrgInviteApi,
   apiRequest,
   connectRealtime,
   forceReconnectRealtime,
@@ -59,6 +61,7 @@ import {
   invokePluginAction,
   isNativeClient,
   joinPublicLobbyApi,
+  openFederatedOrgSeamless,
   resolveApiUrl,
   setActiveServerToken,
   stopRealtimeSyncEngine,
@@ -446,6 +449,25 @@ function AuthenticatedWorkspaceApp() {
   const [compatBannerDismissed, setCompatBannerDismissed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [pendingFedJoin, setPendingFedJoin] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const fromUrl = (qs.get('autoFedJoin') || '').trim();
+      if (fromUrl) {
+        window.sessionStorage.setItem('nebulaloom_pending_fed_join', fromUrl);
+        qs.delete('autoFedJoin');
+        const nextQuery = qs.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        return fromUrl;
+      }
+      return window.sessionStorage.getItem('nebulaloom_pending_fed_join');
+    } catch {
+      return null;
+    }
+  });
+  const [confirmingFedJoin, setConfirmingFedJoin] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [imUnreadTotal, setImUnreadTotal] = useState(0);
   const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
@@ -3670,6 +3692,81 @@ function AuthenticatedWorkspaceApp() {
           onRefreshBootstrap={() => void loadBootstrap()}
           onToast={showToast}
         />
+
+        {pendingFedJoin && bootstrap.principal && (
+          <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-slate-900 p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center gap-2.5 text-cyan-300 font-bold text-sm">
+                <Globe className="w-5 h-5 shrink-0" />
+                <span>{l('确认跨站免密加入外部组织', 'Confirm Cross-Site Federated Join')}</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {l(
+                  '您正使用当前账号通过 Ed25519 加密星云联邦免密加入以下受邀组织（无需重新注册账号与密码，您的原站点数据保持独立隔离）：',
+                  'Join this invited external organization using your current account via Ed25519 federation — no new password needed:'
+                )}
+              </p>
+              <div className="rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 font-mono text-xs text-emerald-300 break-all">
+                {pendingFedJoin}
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={confirmingFedJoin}
+                  onClick={() => {
+                    setPendingFedJoin(null);
+                    try {
+                      window.sessionStorage.removeItem('nebulaloom_pending_fed_join');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                >
+                  {l('取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={confirmingFedJoin}
+                  onClick={async () => {
+                    setConfirmingFedJoin(true);
+                    try {
+                      const res = await acceptUniversalOrgInviteApi(pendingFedJoin);
+                      setPendingFedJoin(null);
+                      try {
+                        window.sessionStorage.removeItem('nebulaloom_pending_fed_join');
+                      } catch {
+                        // ignore
+                      }
+                      await loadBootstrap();
+                      if (res.kind === 'federated' && res.joinedOrg?.id) {
+                        showToast(
+                          l(
+                            `已免密加入「${res.remoteWorkspace?.name || res.joinedOrg.remoteWorkspaceName}」，正在进入...`,
+                            `Joined "${res.remoteWorkspace?.name || res.joinedOrg.remoteWorkspaceName}", opening...`
+                          )
+                        );
+                        const launched = await openFederatedOrgSeamless(res.joinedOrg.id);
+                        if (launched.mode === 'in_app') {
+                          window.location.reload();
+                        }
+                      } else if (res.kind === 'local' && res.workspace) {
+                        handleWorkspaceSwitched(res.workspace.id, l(`已加入「${res.workspace.name}」`, `Joined "${res.workspace.name}"`));
+                      }
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), 'error');
+                    } finally {
+                      setConfirmingFedJoin(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                >
+                  {confirmingFedJoin ? l('正在验签加入...', 'Joining...') : l('确认免密加入并进入', 'Join & Open Now')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <NotificationDrawer
           open={notifOpen}

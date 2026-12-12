@@ -497,12 +497,58 @@ export function acceptUniversalOrgInviteApi(invite: string): Promise<{
 
 export function launchFederatedOrgSsoApi(joinedOrgId: string): Promise<{
   ok: boolean;
+  ticket?: string;
   launchUrl: string;
+  remoteDomain?: string;
+  remoteBaseUrl?: string;
+  remoteWorkspaceName?: string;
   expiresInSec: number;
 }> {
   return apiRequest(`/api/federation/joined-orgs/${encodeURIComponent(joinedOrgId)}/sso-launch`, {
     method: 'POST',
   });
+}
+
+/**
+ * Seamlessly opens a joined federated organization:
+ * - In Tauri Desktop / Capacitor Mobile App: exchanges the 60s Ed25519 ticket over HTTPS,
+ *   persists the remote site in the multi-server profile list, and switches right inside the App!
+ * - In Web browsers: opens the 1-click SSO redirect URL in a new tab (setting the remote HttpOnly cookie).
+ */
+export async function openFederatedOrgSeamless(joinedOrgId: string): Promise<{
+  mode: 'in_app' | 'browser_tab';
+  remoteDomain?: string;
+  remoteWorkspaceName?: string;
+}> {
+  const res = await launchFederatedOrgSsoApi(joinedOrgId);
+  if (isNativeClientRuntime() && res.ticket && res.remoteBaseUrl) {
+    const exRes = await fetch(`${res.remoteBaseUrl.replace(/\/+$/, '')}/api/auth/federated-sso/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: res.ticket }),
+    });
+    const exData = (await exRes.json().catch(() => ({}))) as { ok?: boolean; token?: string; error?: string };
+    if (!exRes.ok || !exData.token) {
+      throw new Error(exData.error || `跨站免密登录失败 (HTTP ${exRes.status})`);
+    }
+    const profile = saveServerProfile({
+      url: res.remoteBaseUrl,
+      name: res.remoteWorkspaceName || res.remoteDomain || res.remoteBaseUrl,
+      token: exData.token,
+    });
+    setActiveServerId(profile.id);
+    return {
+      mode: 'in_app',
+      remoteDomain: res.remoteDomain,
+      remoteWorkspaceName: res.remoteWorkspaceName,
+    };
+  }
+  window.open(res.launchUrl, '_blank', 'noopener,noreferrer');
+  return {
+    mode: 'browser_tab',
+    remoteDomain: res.remoteDomain,
+    remoteWorkspaceName: res.remoteWorkspaceName,
+  };
 }
 
 export function removeFederatedJoinedOrgApi(joinedOrgId: string): Promise<{ ok: boolean }> {

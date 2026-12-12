@@ -635,6 +635,27 @@ export function registerFederationConnectRoutes(
     }
   });
 
+  app.post('/api/auth/federated-sso/exchange', async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { ticket?: string };
+      const ticket = String(body.ticket ?? '').trim();
+      if (!ticket) {
+        return c.json({ error: '缺少跨站单点登录票据' }, 400);
+      }
+      const key = `fed_sso_ticket:${ticket}`;
+      const bucket = await kernel.ephemeral.hgetall<{ token: string; workspaceId: string }>(key);
+      const entry = bucket?.payload;
+      if (!entry?.token) {
+        return c.json({ error: '跨站单点登录票据无效或已过期，请重新点击免密进入' }, 401);
+      }
+      await kernel.ephemeral.del(key);
+      applySessionCookie(c, entry.token);
+      return c.json({ ok: true, token: entry.token, workspaceId: entry.workspaceId });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.post('/api/federation/joined-orgs/:id/sso-launch', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -646,15 +667,24 @@ export function registerFederationConnectRoutes(
       if (!target) {
         return c.json({ error: '未找到对应的已加入跨站组织' }, 404);
       }
-      const res = await sendSignedS2sPost<{ ok: boolean; launchUrl: string; expiresInSec: number }>(
-        target.remoteDomain,
-        '/api/federation/v1/sso-exchange',
-        {
-          workspaceId: target.remoteWorkspaceId,
-          username: principal.username,
-        }
-      );
-      return c.json({ ok: true, launchUrl: res.launchUrl, expiresInSec: res.expiresInSec });
+      const res = await sendSignedS2sPost<{
+        ok: boolean;
+        ticket: string;
+        launchUrl: string;
+        expiresInSec: number;
+      }>(target.remoteDomain, '/api/federation/v1/sso-exchange', {
+        workspaceId: target.remoteWorkspaceId,
+        username: principal.username,
+      });
+      return c.json({
+        ok: true,
+        ticket: res.ticket,
+        launchUrl: res.launchUrl,
+        remoteDomain: target.remoteDomain,
+        remoteBaseUrl: buildRemoteBaseUrl(target.remoteDomain),
+        remoteWorkspaceName: target.remoteWorkspaceName,
+        expiresInSec: res.expiresInSec,
+      });
     } catch (err) {
       return handleError(c, err);
     }
