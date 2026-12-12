@@ -220,12 +220,21 @@ export class OpsApiError extends Error {
 export async function opsFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
+    redirect: 'manual',
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
   });
+  // Cloudflare Zero Trust Access intercepts expired/missing edge sessions with 302 -> opaqueredirect
+  if (res.type === 'opaqueredirect' || res.status === 0) {
+    throw new OpsApiError(
+      'Cloudflare Zero Trust 边缘会话未建立或已过期，请点击刷新页面完成邮箱验证码校验',
+      401,
+      { code: 'ZeroTrustRedirect' }
+    );
+  }
   const text = await res.text();
   let data: Record<string, unknown> = {};
   try {

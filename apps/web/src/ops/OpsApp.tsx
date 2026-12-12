@@ -78,6 +78,8 @@ export function OpsApp() {
   const [wsStatusFilter, setWsStatusFilter] = useState<'all' | 'active' | 'suspended' | 'archived'>('all');
   const [wsSort, setWsSort] = useState<'created_desc' | 'members_desc' | 'storage_desc'>('created_desc');
   const [loadingWs, setLoadingWs] = useState(false);
+  const [wsError, setWsError] = useState<string | null>(null);
+  const [needsZeroTrustReload, setNeedsZeroTrustReload] = useState(false);
 
   // Modals for Workspace Quota & Status
   const [quotaModalWs, setQuotaModalWs] = useState<OpsWorkspaceItem | null>(null);
@@ -94,6 +96,7 @@ export function OpsApp() {
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
   const [userTypeFilter, setUserTypeFilter] = useState<'all' | 'regular' | 'guest' | 'admin'>('all');
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   // Audit state
@@ -148,6 +151,11 @@ export function OpsApp() {
       const data = await opsFetch<OpsOverviewData>('/api/ops/overview');
       setOverview(data);
     } catch (err) {
+      if (err instanceof OpsApiError && err.code === 'ZeroTrustRedirect') {
+        setNeedsZeroTrustReload(true);
+        setOverviewError(err.message);
+        return;
+      }
       if (err instanceof OpsApiError && err.status === 401) {
         setPrincipal(null);
         return;
@@ -160,6 +168,7 @@ export function OpsApp() {
 
   const loadWorkspaces = useCallback(async () => {
     setLoadingWs(true);
+    setWsError(null);
     try {
       const qs = new URLSearchParams();
       if (wsSearch.trim()) qs.set('q', wsSearch.trim());
@@ -172,7 +181,12 @@ export function OpsApp() {
       setWorkspaces(res.items);
       setWsTotal(res.total);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('加载组织列表失败', 'Failed to load workspaces'), 'err');
+      if (err instanceof OpsApiError && err.code === 'ZeroTrustRedirect') {
+        setNeedsZeroTrustReload(true);
+      }
+      const msg = err instanceof Error ? err.message : t('加载组织列表失败', 'Failed to load workspaces');
+      setWsError(msg);
+      showToast(msg, 'err');
     } finally {
       setLoadingWs(false);
     }
@@ -180,6 +194,7 @@ export function OpsApp() {
 
   const loadUsers = useCallback(async () => {
     setLoadingUsers(true);
+    setUsersError(null);
     try {
       const qs = new URLSearchParams();
       if (userSearch.trim()) qs.set('q', userSearch.trim());
@@ -192,7 +207,12 @@ export function OpsApp() {
       setUsers(res.items);
       setUsersTotal(res.total);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('加载用户列表失败', 'Failed to load users'), 'err');
+      if (err instanceof OpsApiError && err.code === 'ZeroTrustRedirect') {
+        setNeedsZeroTrustReload(true);
+      }
+      const msg = err instanceof Error ? err.message : t('加载用户列表失败', 'Failed to load users');
+      setUsersError(msg);
+      showToast(msg, 'err');
     } finally {
       setLoadingUsers(false);
     }
@@ -215,6 +235,9 @@ export function OpsApp() {
       setAuditTotal(res.total);
       setAuditChain(res.chainVerification);
     } catch (err) {
+      if (err instanceof OpsApiError && err.code === 'ZeroTrustRedirect') {
+        setNeedsZeroTrustReload(true);
+      }
       showToast(err instanceof Error ? err.message : t('加载审计链失败', 'Failed to load audit log'), 'err');
     } finally {
       setLoadingAudit(false);
@@ -699,7 +722,27 @@ export function OpsApp() {
           </div>
         )}
 
-        {overviewError && (
+        {needsZeroTrustReload && (
+          <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                {t(
+                  'Cloudflare Zero Trust 边缘认证刚开启或已过期，接口请求已被边缘重定向拦截。请刷新页面完成邮箱一次性验证码校验即可恢复。',
+                  'Cloudflare Zero Trust edge session expired or was just enabled. Reload this page to complete edge verification.'
+                )}
+              </span>
+            </div>
+            <button
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
+            >
+              {t('立即刷新并验证', 'Reload & Verify')}
+            </button>
+          </div>
+        )}
+
+        {overviewError && !needsZeroTrustReload && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-2">
             <span>{overviewError}</span>
             <button
@@ -1194,7 +1237,11 @@ export function OpsApp() {
                   {workspaces.length === 0 && !loadingWs && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                        {t('未找到匹配的组织空间', 'No matching workspaces found')}
+                        {wsError ? (
+                          <span className="text-rose-300">{wsError}</span>
+                        ) : (
+                          t('未找到匹配的组织空间', 'No matching workspaces found')
+                        )}
                       </td>
                     </tr>
                   )}
@@ -1364,7 +1411,11 @@ export function OpsApp() {
                   {users.length === 0 && !loadingUsers && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                        {t('未找到匹配的用户账号', 'No matching users found')}
+                        {usersError ? (
+                          <span className="text-rose-300">{usersError}</span>
+                        ) : (
+                          t('未找到匹配的用户账号', 'No matching users found')
+                        )}
                       </td>
                     </tr>
                   )}
