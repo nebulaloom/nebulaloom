@@ -214,6 +214,23 @@ describe('Phase 0 & Phase 1: Ed25519 HTTP Signing, Instance Identity & Multi-Wor
       expect(betaPrincipal.workspaceId).toBe(betaWs.id);
       expect(betaPrincipal.roles).toContain('admin');
 
+      // Inbox is a read-only projection: no message bodies, impersonation, or session changes.
+      const inboxPath = '/api/inbox/unread';
+      expect((await req(inboxPath)).status).toBe(401);
+      const inbox = await req(inboxPath, {token: aliceToken});
+      expect(inbox.status).toBe(200);
+      expect(inbox.json.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        workspaceId: 'ws_default', channelId: 'chn_general', unreadCount: expect.any(Number),
+      })]));
+      expect(JSON.stringify(inbox.json)).not.toContain('绝密消息');
+      expect(JSON.stringify(inbox.json)).not.toContain(betaWs.inviteCode);
+      expect((await req('/api/workspaces',{token:aliceToken})).json.activeWorkspaceId).toBe(betaWs.id);
+      await req('/api/plugins/official.im/actions/send_message',{method:'POST',token:aliceToken,
+        body:{channelId:`chn_general_${betaWs.id}`,text:'Beta only'}});
+      const bobInbox = await req(inboxPath+'?workspaceId='+betaWs.id,{token:bobToken});
+      expect(bobInbox.status).toBe(200);
+      expect(JSON.stringify(bobInbox.json)).not.toContain(betaWs.id);
+
       // 6. Strict Multi-Workspace Isolation Verification inside Team Beta
       // 6a. IM: Team Beta has its OWN general channel; ws_default's chn_general is NOT visible AND 403-blocked!
       const betaChannels = await req('/api/plugins/official.im/actions/list_channels', {

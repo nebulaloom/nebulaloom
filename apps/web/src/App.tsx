@@ -121,6 +121,7 @@ import { useCategorizedNavigation } from './lib/nav-preferences';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
 import { notificationTarget, mentionsMe } from './lib/inbox';
+import { TeamInbox } from './components/TeamInbox';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
 import { NebulaLoomLogo } from './components/NebulaLoomLogo';
 import { LocaleSelector } from './components/LocaleSelector';
@@ -1756,7 +1757,7 @@ function AuthenticatedWorkspaceApp() {
             <button
               type="button"
               onClick={() => setNotifOpen(true)}
-              title={l('通知', 'Inbox')}
+              title={l('消息中心', 'Inbox')}
               className="relative p-1.5 rounded-lg bg-slate-800/80 text-slate-300 cursor-pointer"
             >
               <Bell className="w-4 h-4" />
@@ -3210,7 +3211,7 @@ function AuthenticatedWorkspaceApp() {
             <button
               type="button"
               onClick={() => setNotifOpen(true)}
-              title={l('实时通知中心', 'Notifications')}
+              title={l('消息中心', 'Inbox')}
               className="relative p-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-slate-300 cursor-pointer"
             >
               <Bell className="w-3.5 h-3.5 text-indigo-400" />
@@ -3739,6 +3740,18 @@ function AuthenticatedWorkspaceApp() {
 
         <NotificationDrawer
           open={notifOpen}
+          teamInbox={bootstrap.authMode === 'multi-user' && bootstrap.principal && bootstrap.workspaces?.length > 0 ? (
+            <TeamInbox key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}`}
+              bootstrap={bootstrap} inCall={Boolean(activeP2pSession || activeTytalkSession)}
+              enter={(route, workspaceId) => {
+                if (workspaceId) {
+                  handleWorkspaceSwitched(workspaceId);
+                  setBootstrap(null);
+                }
+                navigateTo(route);
+                setNotifOpen(false);
+              }} />
+          ) : null}
           items={notifications}
           onClose={() => setNotifOpen(false)}
           onMarkAllRead={() =>

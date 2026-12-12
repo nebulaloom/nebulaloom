@@ -173,7 +173,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.1.0';
+    return '1.2.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -2174,6 +2174,31 @@ export async function createNebulaLoomServer(
   });
 
   // ==================== Multi-Workspace Management APIs ====================
+
+  app.get('/api/inbox/unread', async (c) => {
+    try {
+      c.header('Cache-Control', 'private, no-store');
+      const actor = await requirePrincipal(c);
+      const token = extractToken(c);
+      const idp = kernel.getIdentityProvider();
+      const teams = idp.listUserWorkspaces ? await idp.listUserWorkspaces(actor.id) : [];
+      type Channel = { channelId: string; name: string; type: string; unreadCount: number; latest: string };
+      const items: (Channel & { workspaceId: string; workspaceName: string })[] = [];
+      let partial = false;
+      for (const team of teams) {
+        try {
+          const member = await kernel.resolvePrincipal(token, team.id);
+          // resolveSession can fall back to another workspace after membership revocation.
+          if (!member || member.id !== actor.id || member.workspaceId !== team.id || member.mustChangePassword ||
+              !kernel.isPluginEnabledForWorkspace(team.id, 'official.im')) continue;
+          const channels = await kernel.invokeAction<Channel[]>('official.im', 'unread_channels', {}, member);
+          for (const channel of channels) items.push({...channel, workspaceId: team.id, workspaceName: team.name});
+        } catch { partial = true; }
+      }
+      items.sort((a,b) => b.latest.localeCompare(a.latest));
+      return c.json({ok: true, userId: actor.id, items, partial});
+    } catch (err) { return handleError(c, err); }
+  });
 
   app.get('/api/workspaces', async (c) => {
     try {

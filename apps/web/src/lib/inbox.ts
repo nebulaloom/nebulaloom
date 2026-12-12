@@ -21,3 +21,21 @@ export function mentionsMe(values: unknown, self: {id: string; username: string;
   const names = new Set([self.id, self.username, self.displayName].filter(Boolean).map(name => name.toLowerCase()));
   return values.some(value => typeof value === 'string' && names.has(value.toLowerCase()));
 }
+
+export interface TeamUnread {
+  workspaceId: string;
+  workspaceName: string;
+  channelId: string;
+  name: string;
+  type: 'direct' | 'group';
+  unreadCount: number;
+  latest: string;
+}
+
+export function visibleUnread<T extends Pick<TeamUnread, 'workspaceId'|'channelId'|'unreadCount'>>(
+  response: { userId: string; items: T[] }, userId: string, memberships: string[]
+): T[] {
+  if (!userId || response.userId !== userId || !Array.isArray(response.items)) return [];
+  const allowed = new Set(memberships);
+  return response.items.filter(item => allowed.has(item.workspaceId) && item.channelId && item.unreadCount > 0);
+}

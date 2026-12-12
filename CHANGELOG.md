@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.2.0] - 2026-12-12
+
+- 消息中心汇总本站各团队的未读会话，支持按团队筛选并直接进入会话。仅返回会话名称和未读统计，不拉取其他团队消息正文。
+- 支持全部、未读、@我、应用分类。通话期间不会因点击外部团队未读中断通话。
+
 ## [v1.1.0] - 2026-12-12
 
 - 新增扫一扫与个人、团队名片，支持摄像头、图片和粘贴，核实后再申请或加入。

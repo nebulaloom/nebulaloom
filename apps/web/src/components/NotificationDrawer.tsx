@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { filterInbox, type InboxFilter } from '../lib/inbox';
 import { Bell, CheckCheck, Trash2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -17,6 +17,7 @@ export interface NotificationItem {
 export function NotificationDrawer({
   open,
   items,
+  teamInbox,
   onClose,
   onMarkAllRead,
   onClear,
@@ -24,6 +25,7 @@ export function NotificationDrawer({
 }: {
   open: boolean;
   items: NotificationItem[];
+  teamInbox?: ReactNode;
   onClose: () => void;
   onMarkAllRead: () => void;
   onClear: () => void;
@@ -50,19 +52,19 @@ export function NotificationDrawer({
         <div className="h-14 px-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <Bell className="w-4 h-4 text-indigo-400" />
-            {l('实时通知中心', 'Notifications')}
+            {l('消息中心', 'Inbox')}
           </div>
           <div className="flex items-center gap-1">
             <button
               onClick={onMarkAllRead}
-              title={l('全部标为已读', 'Mark all read')}
+              title={l('标记当前团队通知已读', 'Mark current team notifications read')}
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
             >
               <CheckCheck className="w-4 h-4" />
             </button>
             <button
               onClick={onClear}
-              title={l('清空通知', 'Clear all')}
+              title={l('清空当前团队通知', 'Clear current team notifications')}
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
@@ -83,6 +85,8 @@ export function NotificationDrawer({
           </button>)}
         </div>
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          {(filter === 'all' || filter === 'unread') && teamInbox}
+          <p className="text-xs font-medium text-slate-400">{l('当前团队动态','Activity in this team')}</p>
           {visible.length === 0 ? (
             <div className="text-center py-12 text-xs text-slate-500">
               {l(

@@ -19,3 +19,10 @@ it('matches explicit IM mentions by username or display name, not substrings',()
  expect(inbox.mentionsMe(['leela'],self)).toBe(false);
  expect(inbox.mentionsMe(undefined,self)).toBe(false);
 });
+it('scopes unread summaries to active memberships and the current user',()=>{
+ const a={workspaceId:'a',channelId:'c',unreadCount:2}; const b={...a,workspaceId:'b'};
+ const response={userId:'lee',items:[a,b]};
+ expect(inbox.visibleUnread(response,'lee',['a'])).toEqual([a]);
+ expect(inbox.visibleUnread(response,'other',['a','b'])).toEqual([]);
+ expect(inbox.visibleUnread({...response,items:[a,{...b,unreadCount:0}]},'lee',['a','b'])).toEqual([a]);
+});

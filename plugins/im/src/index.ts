@@ -1005,6 +1005,23 @@ export const imPlugin = definePlugin({
       return { settings };
     });
 
+    // The inbox projects only routing metadata. Never fetch messages for another workspace.
+    ctx.actions.register('unread_channels', async (_payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const rows = await ctx.db.query<{ id: string; name: string; type: string; cnt: number; latest: string | Date }>(
+        `SELECT c.id, c.name, c.type, COUNT(*)::int AS cnt, MAX(m.created_at) AS latest
+         FROM channels c JOIN messages m ON m.channel_id = c.id
+         WHERE c.workspace_id = $1
+           AND (c.members_json::jsonb @> jsonb_build_array($2::text) OR c.members_json::jsonb @> '["*"]'::jsonb)
+           AND m.sender_id <> $2 AND m.sender_id <> 'system' AND NOT COALESCE(m.recalled, FALSE)
+           AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2)
+         GROUP BY c.id, c.name, c.type ORDER BY latest DESC, c.id`,
+        [principal.workspaceId, principal.id]
+      );
+      return rows.map(row => ({channelId: row.id, name: row.name, type: row.type,
+        unreadCount: Number(row.cnt), latest: new Date(row.latest).toISOString()}));
+    });
+
     ctx.actions.register('list_channels', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'im.chat.read');
       const wsGeneralId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
