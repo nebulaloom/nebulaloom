@@ -357,6 +357,25 @@ describe('Phase B: Cross-Org Global Contacts, External IM & Controlled Doc Shari
           (d) => d.id === docId
         )
       ).toBeUndefined();
+      const doc = async (title:string) => ((await invoke(bundle,alice.token,'official.docs','create_doc',{title})).body.result as any).doc.id;
+      const second=await doc('Specifications');
+      const project={docId,docIds:[docId,second],projectName:'Partner QA',granteeHandle:bobCard.handle,accessLevel:'view',expiresInHours:24};
+      const grantProject=(args:Record<string,unknown>)=>invoke(bundle,alice.token,'official.docs','grant_project_access',args);
+      expect((await grantProject({...project,docIds:[docId,'unknown']})).status).not.toBe(200);
+      expect((await invoke(bundle,bob.token,'official.docs','get_doc',{docId})).status).toBe(403);
+      const saved=await grantProject(project);expect(saved.status).toBe(200);
+      const projectId=(saved.body.result as any).project.id;
+      const third=await doc('Not shared');
+      const read=(id:string)=>invoke(bundle,bob.token,'official.docs','get_doc',{docId:id});
+      expect((await read(second)).status).toBe(200);expect((await read(third)).status).toBe(403);
+      expect((await invoke(bundle,bob.token,'official.docs','update_doc',{docId:second,contentMd:'wrong'})).status).toBe(403);
+      const shared=await invoke(bundle,bob.token,'official.docs','list_shared_with_me_external');
+      expect((shared.body.result as any).docs).toHaveLength(2);
+      expect((await invoke(bundle,bob.token,'official.docs','revoke_project_access',{projectId})).status).not.toBe(200);
+      await invoke(bundle,alice.token,'official.docs','grant_external_access',{docId,granteeHandle:bobCard.handle,accessLevel:'edit'});
+      expect((await invoke(bundle,alice.token,'official.docs','revoke_project_access',{projectId})).status).toBe(200);
+      expect((await read(second)).status).toBe(403);expect((await read(docId)).status).toBe(200);
+      expect((await invoke(bundle,bob.token,'official.docs','update_doc',{docId,contentMd:'direct access'})).status).toBe(200);
     } finally {
       ctx.restoreEnv();
     }

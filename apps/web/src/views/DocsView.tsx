@@ -182,6 +182,7 @@ export function DocsView({
       docType: DocType;
       originWorkspaceId: string;
       accessLevel: 'view' | 'edit';
+      projectName?: string;
       grantedByName: string;
       updatedAt: string;
     }>
@@ -1347,7 +1348,7 @@ export function DocsView({
                         </span>
                       </div>
                       <div className="text-[10px] text-slate-500 truncate">
-                        {l('外部共享 · ', 'External · ')}
+                        {ed.projectName ? `${ed.projectName} · ` : l('外部共享 · ', 'External · ')}
                         {ed.grantedByName}
                       </div>
                     </div>
@@ -2145,6 +2146,7 @@ export function DocsView({
           docId={activeDoc.id}
           docTitle={dirty ? editTitle : localizeText(activeDoc.title)}
           docVersion={activeDoc.version}
+          projectDocs={docs.filter(d=>d.spaceId===activeDoc.spaceId && d.canManageShare)}
           currentUserId={currentUserId}
           onClose={() => setShowShareModal(false)}
           onShareSettingsChanged={(nextScope, publicToken) => {

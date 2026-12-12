@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.7.0] - 2026-12-13
+
+- 知识空间管理员可为本站跨组织好友建立限时项目资料授权，明确勾选最多 100 份文档，默认只读，支持整组撤销。
+- 项目授权独立于单文档授权，不自动开放子文档或后续新增资料。
+
 ## [v1.6.0] - 2026-12-13
 
 - 消息中心可按需并行查看其他已登录 HTTPS 站点的未读会话；站点身份分开，切换前确认。仅在打开面板并勾选时刷新。

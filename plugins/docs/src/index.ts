@@ -367,6 +367,15 @@ export const docsPlugin = definePlugin({
         PRIMARY KEY (doc_id, principal_id)
       );
 
+      CREATE TABLE IF NOT EXISTS doc_project_grants (
+        id TEXT PRIMARY KEY, origin_workspace_id TEXT NOT NULL, space_id TEXT NOT NULL,
+        project_name TEXT NOT NULL, doc_ids JSONB NOT NULL, grantee_user_id TEXT NOT NULL,
+        grantee_handle TEXT NOT NULL, access_level TEXT NOT NULL, granted_by TEXT NOT NULL,
+        granted_by_name TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL, revoked BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_doc_project_recipient ON doc_project_grants(grantee_user_id,expires_at);
+      CREATE INDEX IF NOT EXISTS idx_doc_project_owner ON doc_project_grants(origin_workspace_id,space_id);
       CREATE TABLE IF NOT EXISTS doc_external_grants (
         id TEXT PRIMARY KEY,
         doc_id TEXT NOT NULL,
@@ -1258,10 +1267,54 @@ export const docsPlugin = definePlugin({
       updated_at: Date | string;
     }
 
+    type ProjectGrant = Record<string, unknown> & {id:string; project_name:string; grantee_handle:string;
+      grantee_user_id:string; access_level:string; expires_at:string|Date; doc_ids:string[]};
+    const projectInfo=(row:ProjectGrant)=>({id:row.id,name:row.project_name,handle:row.grantee_handle,
+      accessLevel:row.access_level,expiresAt:row.expires_at,docIds:row.doc_ids});
+    ctx.actions.register('grant_project_access',async (payload,{principal})=>{
+      ctx.security.assertPermission(principal,'docs.manage');
+      const name=String(payload.projectName??'').trim();
+      const ids=Array.isArray(payload.docIds)?[...new Set(payload.docIds.map(String))]:[];
+      const expiry=expiryFor(payload.expiresInHours);
+      if(!name || name.length>80 || !expiry || !ids.includes(String(payload.docId)) || ids.length>100 ||
+        !['view','edit'].includes(String(payload.accessLevel))) throw new Error('请确认项目名称、文档和授权时长');
+      const contacts=ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      const contact=await contacts?.getContactByPeer(principal.id,String(payload.granteeHandle??''));
+      if(contact?.status!=='accepted' || !contact.peerUserId || contact.isRemote) throw new Error('请选择本站已通过的外部好友');
+      const [saved]=await ctx.db.query<ProjectGrant>(
+        `INSERT INTO doc_project_grants (id,origin_workspace_id,space_id,project_name,doc_ids,grantee_user_id,
+          grantee_handle,access_level,granted_by,granted_by_name,expires_at)
+         SELECT $1,$2,MIN(space_id),$3,$4::jsonb,$5,$6,$7,$8,$9,$10 FROM documents
+         WHERE workspace_id=$2 AND id IN (SELECT jsonb_array_elements_text($4::jsonb))
+         HAVING COUNT(*)=jsonb_array_length($4::jsonb) AND COUNT(DISTINCT space_id)=1 RETURNING *`,
+        [`project_${randomUUID()}`,principal.workspaceId,name,JSON.stringify(ids),contact.peerUserId,
+         contact.peerHandle,payload.accessLevel,principal.id,principal.displayName,expiry]);
+      if(!saved) throw new Error('只能选择当前团队同一知识空间内的文档');
+      await ctx.security.audit({principal,action:'docs.project.grant',resource:saved.id,decision:'allow',metadata:{count:ids.length,access:payload.accessLevel,expiry}});
+      ctx.events.publish('docs.external_share.granted',{projectId:saved.id},[contact.peerUserId],GLOBAL_WORKSPACE_ID);
+      return {project:projectInfo(saved)};
+    });
+    ctx.actions.register('list_project_access',async (payload,{principal})=>{
+      ctx.security.assertPermission(principal,'docs.manage');
+      const rows=await ctx.db.query<ProjectGrant>(`SELECT * FROM doc_project_grants WHERE origin_workspace_id=$1
+        AND NOT revoked AND expires_at>NOW() AND space_id=(SELECT space_id FROM documents WHERE id=$2 AND workspace_id=$1)
+        ORDER BY updated_at DESC`,[principal.workspaceId,String(payload.docId)]);
+      return {projects:rows.map(projectInfo)};
+    });
+    ctx.actions.register('revoke_project_access',async (payload,{principal})=>{
+      ctx.security.assertPermission(principal,'docs.manage');
+      const [row]=await ctx.db.query<ProjectGrant>(`UPDATE doc_project_grants SET revoked=TRUE,updated_at=NOW()
+        WHERE id=$1 AND origin_workspace_id=$2 AND NOT revoked RETURNING *`,[String(payload.projectId),principal.workspaceId]);
+      if(!row) throw new Error('项目授权不存在或已撤销');
+      await ctx.security.audit({principal,action:'docs.project.revoke',resource:row.id,decision:'allow'});
+      ctx.events.publish('docs.external_share.revoked',{projectId:row.id},[row.grantee_user_id],GLOBAL_WORKSPACE_ID);
+      return {ok:true};
+    });
+
     const getExternalDocGrant = async (
       docId: string,
       principal: Principal
-    ): Promise<DocExternalGrantRow | null> => {
+    ): Promise<Pick<DocExternalGrantRow,'access_level'> | null> => {
       const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
       const localDomain = contactsCap?.getLocalDomain() || 'local';
       const handle = (
@@ -1274,7 +1327,12 @@ export const docsPlugin = definePlugin({
          LIMIT 1`,
         [docId, principal.id, handle]
       );
-      return rows[0] ?? null;
+      if(rows[0]?.access_level==='edit')return rows[0];
+      const [project]=await ctx.db.query<{access_level:'view'|'edit'}>(`SELECT g.access_level FROM doc_project_grants g
+        JOIN documents d ON d.workspace_id=g.origin_workspace_id AND d.space_id=g.space_id AND d.id=$1
+        WHERE g.grantee_user_id=$2 AND g.doc_ids @> jsonb_build_array($1::text) AND NOT g.revoked AND g.expires_at>NOW()
+        ORDER BY (g.access_level='edit') DESC LIMIT 1`,[docId,principal.id]);
+      return project ?? rows[0] ?? null;
     };
 
     const formatExternalGrant = (r: DocExternalGrantRow) => ({
@@ -2241,6 +2299,7 @@ export const docsPlugin = definePlugin({
         createdBy: doc.created_by ?? doc.updated_by,
         accessLevel: access,
         canManageShare: access === 'manage',
+        canManageProjects: ctx.security.checkPermission(principal,'docs.manage').allowed,
         shareScope,
         publicShareToken,
         publicExpiresAt: doc.public_expires_at ?? null,
@@ -2599,18 +2658,24 @@ export const docsPlugin = definePlugin({
       const rows = await ctx.db.query<
         DocExternalGrantRow & { doc_title: string; doc_type: DocType; doc_updated_at: Date | string }
       >(
-        `SELECT g.*, d.title AS doc_title, d.doc_type, d.updated_at AS doc_updated_at
-         FROM doc_external_grants g
-         JOIN documents d ON d.id = g.doc_id
-         WHERE g.revoked = FALSE AND (g.expires_at IS NULL OR g.expires_at > NOW())
-           AND (g.grantee_user_id = $1 OR LOWER(g.grantee_handle) = LOWER($2))
-         ORDER BY g.updated_at DESC`,
+        `WITH permissions AS (
+          SELECT doc_id,origin_workspace_id,access_level,granted_by_name,granted_by,updated_at,NULL::text AS project_name
+          FROM doc_external_grants WHERE NOT revoked AND (expires_at IS NULL OR expires_at>NOW())
+          AND (grantee_user_id=$1 OR LOWER(grantee_handle)=LOWER($2))
+          UNION ALL
+          SELECT d.id,g.origin_workspace_id,g.access_level,g.granted_by_name,g.granted_by,g.updated_at,g.project_name
+          FROM doc_project_grants g JOIN documents d ON d.workspace_id=g.origin_workspace_id AND d.space_id=g.space_id
+          AND g.doc_ids @> jsonb_build_array(d.id) WHERE g.grantee_user_id=$1 AND NOT g.revoked AND g.expires_at>NOW()
+        ) SELECT * FROM (SELECT DISTINCT ON (g.doc_id) g.*,d.title AS doc_title,d.doc_type,d.updated_at AS doc_updated_at
+          FROM permissions g JOIN documents d ON d.id=g.doc_id AND d.workspace_id=g.origin_workspace_id
+          ORDER BY g.doc_id,(g.access_level='edit') DESC,g.updated_at DESC) shares ORDER BY updated_at DESC`,
         [principal.id, handle]
       );
       return {
         docs: rows.map((r) => ({
           id: r.doc_id,
           title: r.doc_title,
+          projectName: r.project_name ?? null,
           docType: r.doc_type,
           originWorkspaceId: r.origin_workspace_id,
           accessLevel: r.access_level,

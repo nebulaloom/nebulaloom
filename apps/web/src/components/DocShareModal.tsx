@@ -1,3 +1,4 @@
+import {ProjectAccess} from './ProjectAccess';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
@@ -84,6 +85,7 @@ interface ShareSettingsPayload {
   createdBy: string;
   accessLevel: 'none' | DocAccessLevel;
   canManageShare: boolean;
+  canManageProjects?: boolean;
   shareScope: DocShareScope;
   publicShareToken: string | null;
   publicExpiresAt?: string | null;
@@ -98,6 +100,7 @@ export function DocShareModal({
   open,
   docId,
   docTitle,
+  projectDocs,
   docVersion,
   currentUserId,
   onClose,
@@ -107,6 +110,7 @@ export function DocShareModal({
   open: boolean;
   docId: string;
   docTitle: string;
+  projectDocs?: {id:string;title:string}[];
   docVersion: number;
   currentUserId?: string;
   onClose: () => void;
@@ -976,6 +980,8 @@ export function DocShareModal({
                 </div>
               </div>
 
+              {settings?.canManageProjects && projectDocs && <ProjectAccess key={docId} docId={docId}
+                documents={[{id:docId,title:docTitle},...projectDocs.filter(d=>d.id!==docId)]} contacts={extContacts}/>}
               {/* 4. Cross-Organization Controlled External Share */}
               {settings?.canManageShare && (
                 <div className="space-y-2.5 pt-2 border-t border-slate-800">
