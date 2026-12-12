@@ -431,7 +431,9 @@ export async function createNebulaLoomHub(options?: {
 
   // ==================== Developer Portal HTML ====================
 
-  app.get('/', (c) => c.html(renderHubPortalHtml(hubId, keyPair.publicKeyPem)));
+  app.get('/', (c) =>
+    c.html(renderHubPortalHtml(hubId, keyPair.publicKeyPem, hubTurnstileEnabled ? hubTurnstileSiteKey : null))
+  );
 
   // ==================== Public Discovery ====================
 

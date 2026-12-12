@@ -1,11 +1,24 @@
-export function renderHubPortalHtml(hubId: string, publicKeyPem: string): string {
+export function renderHubPortalHtml(
+  hubId: string,
+  publicKeyPem: string,
+  turnstileSiteKey?: string | null
+): string {
   const escapedKey = publicKeyPem.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const cleanSiteKey = (turnstileSiteKey ?? '').trim();
+  const escapedSiteKey = cleanSiteKey.replace(/["'<>]/g, '');
+  const turnstileHeadScript = escapedSiteKey
+    ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
+    : '';
+  const turnstileWidgetHtml = escapedSiteKey
+    ? `<div class="cf-turnstile" data-sitekey="${escapedSiteKey}" data-theme="dark" data-callback="onHubTurnstile" data-expired-callback="onHubTurnstileExpired" style="margin-bottom:10px;"></div>`
+    : '';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NebulaLoom Hub — 中心开发者平台与插件生态市场</title>
+  ${turnstileHeadScript}
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='15' fill='%234338CA'/%3E%3Cg transform='translate(32 32) rotate(-45)'%3E%3Crect x='-17' y='-7.5' width='34' height='15' rx='5' fill='none' stroke='%23C4B5FD' stroke-width='4.5'/%3E%3C/g%3E%3Cg transform='translate(32 32) rotate(45)'%3E%3Crect x='-17' y='-7.5' width='34' height='15' rx='5' fill='none' stroke='%237DD3FC' stroke-width='4.5'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='2.5' fill='%237DD3FC'/%3E%3C/svg%3E" />
   <style>
     * { box-sizing: border-box; }
@@ -61,6 +74,7 @@ export function renderHubPortalHtml(hubId: string, publicKeyPem: string): string
           <input id="authUser" placeholder="用户名 (如 alice)" style="flex:1" />
           <input id="authPass" type="password" placeholder="密码 (≥6位)" style="flex:1" />
         </div>
+        ${turnstileWidgetHtml}
         <div class="row">
           <button onclick="doRegister()">注册新开发者</button>
           <button class="sec" onclick="doLogin()">登录</button>
@@ -153,16 +167,25 @@ module.exports = definePlugin({
         }
       } catch {}
     }
+    let hubTurnstileToken = '';
+    window.onHubTurnstile = function (tok) { hubTurnstileToken = tok || ''; };
+    window.onHubTurnstileExpired = function () { hubTurnstileToken = ''; };
     async function doRegister() {
       try {
         const username = document.getElementById('authUser').value;
         const password = document.getElementById('authPass').value;
-        const res = await api('/hub/api/auth/register', { method: 'POST', body: JSON.stringify({ username, displayName: username, password }) });
+        const payload = { username, displayName: username, password };
+        if (hubTurnstileToken) payload.turnstileToken = hubTurnstileToken;
+        const res = await api('/hub/api/auth/register', { method: 'POST', body: JSON.stringify(payload) });
         currentToken = res.apiToken;
         localStorage.setItem('ol_hub_token', currentToken);
         toast('开发者账号注册成功！');
         await refreshMe(); await loadCatalog();
-      } catch (e) { toast('❌ ' + e.message); }
+      } catch (e) {
+        hubTurnstileToken = '';
+        if (window.turnstile && window.turnstile.reset) { try { window.turnstile.reset(); } catch {} }
+        toast('❌ ' + e.message);
+      }
     }
     async function doLogin() {
       try {

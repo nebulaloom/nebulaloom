@@ -217,6 +217,8 @@ services:
       NEBULALOOM_HUB_HOST: "0.0.0.0"
       NEBULALOOM_HUB_PORT: "3200"
       NEBULALOOM_HUB_DATA_DIR: "/data/hub-pgdata"
+      NEBULALOOM_TURNSTILE_SITE_KEY: "${NEBULALOOM_TURNSTILE_SITE_KEY:-}"
+      NEBULALOOM_TURNSTILE_SECRET_KEY: "${NEBULALOOM_TURNSTILE_SECRET_KEY:-}"
       NODE_OPTIONS: "--max-old-space-size=256"
     volumes:
       - ${DATA_ROOT:-/data/nebulaloom-cloud}/hub-pgdata:/data/hub-pgdata
