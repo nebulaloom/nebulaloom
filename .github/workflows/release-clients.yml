@@ -226,13 +226,13 @@ jobs:
             find "$BUNDLE_DIR" -maxdepth 3 -type f
             DEB=$(find "$BUNDLE_DIR/deb" -name '*.deb' | head -n 1)
             cp "$DEB" "release-assets/NebulaLoom-${TAG}-linux-x64.deb"
-            APPIMAGE=$(find "$BUNDLE_DIR/appimage" -maxdepth 2 -name '*.AppImage' | head -n 1 || true)
-            if [[ -n "$APPIMAGE" ]]; then
-              cp "$APPIMAGE" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage"
-              if [[ -f "${APPIMAGE}.sig" ]]; then
-                cp "${APPIMAGE}.sig" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage.sig"
-              fi
+            APPIMAGE=("$BUNDLE_DIR"/appimage/NebulaLoom_*.AppImage)
+            if [[ ${#APPIMAGE[@]} != 1 || ! -s "${APPIMAGE[0]}" || ! -s "${APPIMAGE[0]}.sig" ]]; then
+              echo 'Expected one signed NebulaLoom AppImage at the bundle root' >&2
+              exit 1
             fi
+            cp "${APPIMAGE[0]}" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage"
+            cp "${APPIMAGE[0]}.sig" "release-assets/NebulaLoom-${TAG}-linux-x64.AppImage.sig"
           fi
           ls -lh release-assets
 
