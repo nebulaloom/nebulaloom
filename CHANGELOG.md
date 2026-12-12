@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.4.0] - 2026-12-13
+
+- 设置新增站点管理员升级前检查：核对本地更新镜像、目标版本、插件约束和备份记录。检查不会修改服务器。
+- 官方云部署脚本验证数据库备份归档，应用健康检查未通过时尝试回退上一镜像，保留自定义配置。
+
 ## [v1.3.0] - 2026-12-12
 
 - 支持按文档授予限时项目协作权限，访客链接默认 1 天，外部协作者默认 7 天，可调整或撤销。

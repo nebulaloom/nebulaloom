@@ -195,6 +195,7 @@ describe('Multi-User Public Sandbox, 1-Click Guest Try, Public Lobby & Server-Ad
       headers: { Authorization: `Bearer ${aliceToken}` },
     });
     expect(identityRes.status).toBe(403);
+    expect((await bundle.app.request("/api/admin/server-update/check", {headers:{Authorization:`Bearer ${aliceToken}`}})).status).toBe(403);
 
     const modelMutateRes = await bundle.app.request('/api/harness/models', {
       method: 'POST',

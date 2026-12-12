@@ -1,3 +1,4 @@
+import {readSiteMetadata,stableVersion} from './maintenance.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
@@ -7,6 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   GLOBAL_WORKSPACE_ID,
   PluginManifestSchema,
+  compareSemver, satisfiesSemverRange,
   type AiGatewayCapabilityV1,
   type AutomationCapabilityV1,
   type PluginLockfile,
@@ -173,7 +175,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.3.0';
+    return '1.4.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -740,6 +742,23 @@ export async function createNebulaLoomServer(
   // ==================== Health & Bootstrap ====================
 
   const serverRegion = (process.env.NEBULALOOM_REGION ?? '').trim() || 'default';
+
+  app.get('/api/admin/server-update/check', async (c) => {
+    try {
+      c.header('Cache-Control','private, no-store');
+      const principal=await requirePrincipal(c);
+      if (!principal.isServerAdmin && !principal.isLocalSingleUser) return c.json({error:'仅站点管理员可查看'},403);
+      assertServerSuperAdmin(principal,'检查站点升级');
+      const metadata=readSiteMetadata(clientUpdateDir);
+      const target=c.req.query('target') ?? metadata.mirrorVersion ?? serverVersion;
+      if (!stableVersion.test(target)) return c.json({error:'请输入稳定版本号，例如 1.4.0'},400);
+      const incompatible=kernel.listPlugins().filter(p=>p.status==='enabled' &&
+        !satisfiesSemverRange(target,p.manifest.minCoreVersion || '*')).map(p=>p.manifest.id);
+      return c.json({version:serverVersion,target,...metadata,protocolVersion,minClientVersion,
+        upgradeAvailable:compareSemver(target,serverVersion)>0,majorChange:target.split('.')[0]!==serverVersion.split('.')[0],
+        incompatible,canApply:false,db:kernel.db.backend.driverName,storage:kernel.storage.driverName});
+    } catch (err) { return handleError(c, err); }
+  });
 
   app.get('/api/health', (c) =>
     c.json({
