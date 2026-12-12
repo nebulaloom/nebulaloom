@@ -1,0 +1,231 @@
+# ==============================================================================
+# NebulaLoom Official Cloud HA Stack (Tuned for 2 vCPU / 4 GB RAM Hong Kong Node)
+# ==============================================================================
+# Architecture:
+#   - Stateless App Tier:   nebulaloom-cloud (app.nebulaloom.com, scales 1..N)
+#   - Relational Database:  postgres:16-alpine (per-plugin DB Role isolation)
+#   - Realtime Bus & State: redis:7.4-alpine (AOF + Pub/Sub + Ephemeral Store)
+#   - S3 Object Storage:    chrislusf/seaweedfs (Apache 2.0 S3 API, 1-env switch to Tencent COS / R2)
+#   - Edge Reverse Proxy:   caddy:2-alpine (Auto TLS 1.3 + HTTP/3 QUIC, zero Tunnel hop)
+#   - Ecosystem Services:   nebulaloom-hub (hub.nebulaloom.com) + nebulaloom-portal (nebulaloom.com)
+#
+# Memory Budget (Steady State ~1.4-1.8 GB on 4 GB RAM + 2 GB Swap):
+#   postgres (640m) + redis (192m) + seaweedfs (384m) + cloud (768m)
+#   + hub (384m) + portal (96m) + caddy (128m) -> ~2.6 GB ceiling
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  # ==================== 1. Edge Reverse Proxy (Direct HTTPS + HTTP/3) ====================
+  caddy:
+    image: caddy:2-alpine
+    container_name: nebulaloom-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/caddy-data:/data
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/caddy-config:/config
+    depends_on:
+      - nebulaloom-portal
+      - nebulaloom-cloud
+      - nebulaloom-hub
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 2. PostgreSQL 16 (Dedicated Relational Tier) ====================
+  postgres:
+    image: postgres:16-alpine
+    container_name: nebulaloom-cloud-pg
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=120
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-nebulaloom_cloud}"
+      POSTGRES_USER: "${POSTGRES_USER:-nebulaloom}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      TZ: "UTC"
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nebulaloom} -d ${POSTGRES_DB:-nebulaloom_cloud}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 640m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 3. Redis 7.4 (Cross-Replica Pub/Sub + Ephemeral) ====================
+  redis:
+    image: redis:7.4-alpine
+    container_name: nebulaloom-cloud-redis
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - "${REDIS_PASSWORD}"
+      - --maxmemory
+      - "128mb"
+      - --maxmemory-policy
+      - "allkeys-lru"
+      - --save
+      - "900 1"
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 192m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 4. SeaweedFS S3 (Lightweight Apache-2.0 Object Storage) ====================
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    container_name: nebulaloom-cloud-s3
+    command:
+      - server
+      - -dir=/data
+      - -volume.max=0
+      - -volume.fileSizeLimitMB=1024
+      - -master.volumeSizeLimitMB=1024
+      - -filer=true
+      - -s3=true
+      - -s3.port=8333
+      - -s3.config=/etc/seaweedfs/s3.json
+      - -metricsPort=0
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/seaweedfs:/data
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    mem_limit: 384m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 5. Official Multi-Tenant Cloud App (100% Stateless) ====================
+  nebulaloom-cloud:
+    image: ${NEBULALOOM_IMAGE:-nebulaloom-app:latest}
+    container_name: nebulaloom-cloud
+    environment:
+      NEBULALOOM_HOST: "0.0.0.0"
+      NEBULALOOM_PORT: "3100"
+      NEBULALOOM_REGION: "${NEBULALOOM_REGION:-ap-hongkong}"
+      NEBULALOOM_INSTANCE_ID: "${NEBULALOOM_INSTANCE_ID:-hk-cloud-01}"
+      NEBULALOOM_DEPLOYMENT_MODE: "cloud-multi-tenant"
+      NEBULALOOM_PUBLIC_DOMAIN: "${CLOUD_DOMAIN:-app.nebulaloom.com}"
+      NEBULALOOM_REGIONS_JSON: "${NEBULALOOM_REGIONS_JSON:-}"
+      # External HA Tiers (0 local app state!)
+      NEBULALOOM_DB_URL: "postgres://${POSTGRES_USER:-nebulaloom}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nebulaloom_cloud}"
+      NEBULALOOM_PG_ROLE_ISOLATION: "true"
+      NEBULALOOM_REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      NEBULALOOM_STORAGE_DRIVER: "s3"
+      NEBULALOOM_S3_ENDPOINT: "${NEBULALOOM_S3_ENDPOINT:-http://seaweedfs:8333}"
+      NEBULALOOM_S3_BUCKET: "${NEBULALOOM_S3_BUCKET:-nebulaloom}"
+      NEBULALOOM_S3_REGION: "${NEBULALOOM_S3_REGION:-ap-hongkong}"
+      NEBULALOOM_S3_ACCESS_KEY: "${NEBULALOOM_S3_ACCESS_KEY}"
+      NEBULALOOM_S3_SECRET_KEY: "${NEBULALOOM_S3_SECRET_KEY}"
+      NEBULALOOM_S3_PREFIX: "${NEBULALOOM_S3_PREFIX:-cloud}"
+      NEBULALOOM_S3_ADDRESSING_STYLE: "${NEBULALOOM_S3_ADDRESSING_STYLE:-auto}"
+      NEBULALOOM_S3_PUBLIC_ENDPOINT: "${NEBULALOOM_S3_PUBLIC_ENDPOINT:-}"
+      # Multi-Tenant Quotas & Public Signup
+      NEBULALOOM_PUBLIC_SIGNUP: "true"
+      NEBULALOOM_GUEST_QUICK_TRY: "false"
+      NEBULALOOM_PUBLIC_LOBBY: "false"
+      NEBULALOOM_MAX_USER_WORKSPACES: "5"
+      NEBULALOOM_MAX_WORKSPACE_MEMBERS: "50"
+      NEBULALOOM_MAX_WORKSPACE_STORAGE_MB: "1024"
+      NEBULALOOM_MAX_BLOB_MB: "50"
+      NEBULALOOM_GUEST_TTL_HOURS: "0"
+      NEBULALOOM_SIGNUP_RATE_LIMIT: "20"
+      # Ecosystem & Updates
+      NEBULALOOM_HUB_URL: "http://nebulaloom-hub:3200"
+      NEBULALOOM_CLIENT_UPDATE_BASE_URL: "https://${CLOUD_DOMAIN:-app.nebulaloom.com}/updates"
+      NEBULALOOM_CLIENT_UPDATE_DIR: "/data/updates"
+      NEBULALOOM_UPDATE_CDN_BASE: "${NEBULALOOM_UPDATE_CDN_BASE:-}"
+      NEBULALOOM_CORS_ORIGINS: "https://${CLOUD_DOMAIN:-app.nebulaloom.com},https://${PORTAL_DOMAIN:-nebulaloom.com},https://${HUB_DOMAIN:-hub.nebulaloom.com}"
+      NEBULALOOM_AUTO_ENABLE_PLUGINS: "official.auth-org,official.im,official.oa-approval,official.tasks,official.docs,official.rtc-p2p,official.rtc-tytalk,official.integrations,official.openclaw,official.automation,official.calendar,official.mail,official.base,official.minutes,official.federation"
+      NEBULALOOM_WORKER_SANDBOX: "true"
+      NEBULALOOM_VAULT_MASTER_KEY: "${NEBULALOOM_VAULT_MASTER_KEY}"
+      NODE_OPTIONS: "--max-old-space-size=512"
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/updates:/data/updates:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      nebulaloom-hub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      start_period: 25s
+      retries: 3
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 6. Central Plugin Hub (hub.nebulaloom.com) ====================
+  nebulaloom-hub:
+    image: ${NEBULALOOM_IMAGE:-nebulaloom-app:latest}
+    container_name: nebulaloom-hub
+    command: ["node", "packages/hub/dist/cli.js"]
+    environment:
+      NEBULALOOM_HUB_HOST: "0.0.0.0"
+      NEBULALOOM_HUB_PORT: "3200"
+      NEBULALOOM_HUB_DATA_DIR: "/data/hub-pgdata"
+      NODE_OPTIONS: "--max-old-space-size=192"
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/hub-pgdata:/data/hub-pgdata
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/hub/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    mem_limit: 384m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ==================== 7. Official Portal (nebulaloom.com) ====================
+  nebulaloom-portal:
+    image: nginx:stable-alpine
+    container_name: nebulaloom-portal
+    volumes:
+      - ${DATA_ROOT:-/data/nebulaloom-cloud}/portal:/usr/share/nginx/html:ro
+      - ./portal.conf:/etc/nginx/conf.d/default.conf:ro
+    mem_limit: 96m
+    restart: unless-stopped
+    logging: *default-logging

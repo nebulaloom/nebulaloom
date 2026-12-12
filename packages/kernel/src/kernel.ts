@@ -254,8 +254,16 @@ export class NebulaLoomKernel {
       .trim()
       .replace(/^v/i, '');
     this.useWorkerThreadsForUntrusted = options.useWorkerThreadsForUntrusted ?? false;
+    const explicitInstanceId = (process.env.NEBULALOOM_INSTANCE_ID ?? '').trim();
+    const deployMode = (process.env.NEBULALOOM_DEPLOYMENT_MODE ?? '').trim().toLowerCase();
+    const publicDomainSeed = (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
+    const fingerprintSeed = explicitInstanceId
+      ? `nebulaloom-instance-id:${explicitInstanceId}`
+      : (deployMode === 'cloud-multi-tenant' || deployMode === 'cloud') && publicDomainSeed
+        ? `nebulaloom-cloud:${publicDomainSeed}:${options.dataDir ?? 'postgres'}`
+        : `nebulaloom-instance:${options.dataDir ?? 'memory'}`;
     this.instanceFingerprint =
-      options.instanceFingerprint ?? sha256Hex(`nebulaloom-instance:${options.dataDir ?? 'memory'}`).slice(0, 24);
+      options.instanceFingerprint ?? sha256Hex(fingerprintSeed).slice(0, 24);
 
     if (options.hubPublicKeyPem) {
       this.hubPublicKeyPem = options.hubPublicKeyPem;

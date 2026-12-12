@@ -1,0 +1,23 @@
+{
+  email {$TLS_EMAIL:ops@nebulaloom.com}
+}
+
+{$PORTAL_DOMAIN:nebulaloom.com}, www.{$PORTAL_DOMAIN:nebulaloom.com} {
+  encode zstd gzip
+  reverse_proxy nebulaloom-portal:80
+}
+
+{$CLOUD_DOMAIN:app.nebulaloom.com} {
+  encode zstd gzip
+  # Long-lived immutable cache for hashed frontend assets so CDN/Edge caches globally
+  @hashedAssets path /assets/*
+  header @hashedAssets Cache-Control "public, max-age=31536000, immutable"
+  reverse_proxy nebulaloom-cloud:3100 {
+    flush_interval -1
+  }
+}
+
+{$HUB_DOMAIN:hub.nebulaloom.com} {
+  encode zstd gzip
+  reverse_proxy nebulaloom-hub:3200
+}

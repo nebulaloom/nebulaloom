@@ -490,11 +490,14 @@ export async function createNebulaLoomServer(
 
   // ==================== Health & Bootstrap ====================
 
+  const serverRegion = (process.env.NEBULALOOM_REGION ?? '').trim() || 'default';
+
   app.get('/api/health', (c) =>
     c.json({
       ok: true,
       version: serverVersion,
       coreVersion: serverVersion,
+      region: serverRegion,
       protocolVersion,
       minClientVersion,
       recommendedClientVersion,
@@ -519,6 +522,43 @@ export async function createNebulaLoomServer(
       capabilities: kernel.listCapabilities(),
     })
   );
+
+  // Global / Multi-Region Cell Discovery directory (for multi-region client routing & latency probing)
+  app.get('/api/regions', async (c) => {
+    const identity = await kernel.getInstanceIdentity();
+    const rawJson = (process.env.NEBULALOOM_REGIONS_JSON ?? '').trim();
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson) as Array<Record<string, unknown>>;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return c.json({ ok: true, currentRegion: serverRegion, regions: parsed });
+        }
+      } catch {
+        // fallback to current node
+      }
+    }
+    const domain = identity.publicDomain || 'localhost';
+    const baseUrl = domain.startsWith('http') ? domain : `https://${domain}`;
+    return c.json({
+      ok: true,
+      currentRegion: serverRegion,
+      regions: [
+        {
+          id: serverRegion,
+          label:
+            serverRegion === 'ap-hongkong'
+              ? 'Asia Pacific (Hong Kong)'
+              : serverRegion === 'default'
+                ? 'Primary Region'
+                : serverRegion,
+          endpoint: baseUrl,
+          probeUrl: `${baseUrl}/api/health`,
+          federationEnabled: identity.federationEnabled,
+          primary: true,
+        },
+      ],
+    });
+  });
 
   // ==================== Federation Discovery (.well-known), S2S Inbox & Instance Identity ====================
 
@@ -1763,6 +1803,15 @@ export async function createNebulaLoomServer(
     }
 
     if (!meta) return c.json({ error: 'File not found' }, 404);
+
+    // Optional direct S3/COS/R2 presigned redirect to offload large file egress off app servers
+    if (c.req.query('proxy') !== '1') {
+      const directUrl = await kernel.storage.getDirectDownloadUrl(meta.id, 300);
+      if (directUrl) {
+        return c.redirect(directUrl, 302);
+      }
+    }
+
     const asciiFallback = meta.filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '') || 'file';
     const total = meta.sizeBytes;
     const baseHeaders: Record<string, string> = {

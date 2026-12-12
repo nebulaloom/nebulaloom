@@ -155,6 +155,9 @@ export class RedisPubSubEventBus implements RealtimeEventBus {
   private pubSocket: Socket | null = null;
   private subSocket: Socket | null = null;
   private subBuffer = '';
+  private closed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
 
   constructor(redisUrl: string, channel = 'nebulaloom:realtime:events') {
     const parsed = new URL(redisUrl);
@@ -174,6 +177,7 @@ export class RedisPubSubEventBus implements RealtimeEventBus {
       sock.once('error', onError);
       sock.once('connect', () => {
         sock.off('error', onError);
+        sock.setKeepAlive(true, 30_000);
         if (this.password) {
           sock.write(encodeRespCommand(['AUTH', this.password]));
         }
@@ -182,11 +186,51 @@ export class RedisPubSubEventBus implements RealtimeEventBus {
     });
   }
 
-  async init(): Promise<void> {
-    this.pubSocket = await this.connectSocket();
-    this.subSocket = await this.connectSocket();
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer) return;
+    const delayMs = Math.min(30_000, 1_000 * Math.pow(2, this.reconnectAttempts));
+    this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 6);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed) return;
+      void this.connectBoth().catch(() => {
+        this.scheduleReconnect();
+      });
+    }, delayMs);
+    this.reconnectTimer.unref?.();
+  }
 
-    this.subSocket.on('data', (chunk: Buffer) => {
+  private async connectBoth(): Promise<void> {
+    const [pub, sub] = await Promise.all([this.connectSocket(), this.connectSocket()]);
+    if (this.closed) {
+      pub.destroy();
+      sub.destroy();
+      return;
+    }
+    this.pubSocket?.destroy();
+    this.subSocket?.destroy();
+    this.pubSocket = pub;
+    this.subSocket = sub;
+    this.subBuffer = '';
+    this.reconnectAttempts = 0;
+
+    pub.on('error', () => {
+      // Handled on close
+    });
+    pub.on('close', () => {
+      if (this.pubSocket === pub) this.pubSocket = null;
+      this.scheduleReconnect();
+    });
+
+    sub.on('error', () => {
+      // Handled on close
+    });
+    sub.on('close', () => {
+      if (this.subSocket === sub) this.subSocket = null;
+      this.scheduleReconnect();
+    });
+
+    sub.on('data', (chunk: Buffer) => {
       this.subBuffer += chunk.toString('utf8');
       const { messages, remaining } = extractRespMessages(this.subBuffer);
       this.subBuffer = remaining;
@@ -207,12 +251,25 @@ export class RedisPubSubEventBus implements RealtimeEventBus {
       }
     });
 
-    this.subSocket.write(encodeRespCommand(['SUBSCRIBE', this.channel]));
+    sub.write(encodeRespCommand(['SUBSCRIBE', this.channel]));
+  }
+
+  async init(): Promise<void> {
+    this.closed = false;
+    await this.connectBoth();
   }
 
   async publish(event: RealtimeEvent): Promise<void> {
     if (!this.pubSocket || this.pubSocket.destroyed) {
-      throw new Error('RedisPubSubEventBus is not connected');
+      this.scheduleReconnect();
+      for (const fn of this.listeners) {
+        try {
+          fn(event);
+        } catch {
+          // ignore
+        }
+      }
+      return;
     }
     const payload = JSON.stringify(event);
     await new Promise<void>((resolve, reject) => {
@@ -231,6 +288,11 @@ export class RedisPubSubEventBus implements RealtimeEventBus {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.listeners.clear();
     this.pubSocket?.destroy();
     this.subSocket?.destroy();

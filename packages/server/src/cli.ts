@@ -49,6 +49,9 @@ function resolveStorageDriverFromEnv(dataDir: string): StorageBackendDriver {
         'NEBULALOOM_STORAGE_DRIVER=s3 requires NEBULALOOM_S3_ENDPOINT, NEBULALOOM_S3_BUCKET, NEBULALOOM_S3_ACCESS_KEY, and NEBULALOOM_S3_SECRET_KEY'
       );
     }
+    const styleRaw = (process.env.NEBULALOOM_S3_ADDRESSING_STYLE ?? 'auto').trim().toLowerCase();
+    const addressingStyle: 'auto' | 'path' | 'virtual-host' =
+      styleRaw === 'path' || styleRaw === 'virtual-host' ? styleRaw : 'auto';
     return new S3CompatibleStorageDriver({
       endpoint: s3Endpoint,
       bucket: s3Bucket,
@@ -56,6 +59,8 @@ function resolveStorageDriverFromEnv(dataDir: string): StorageBackendDriver {
       accessKeyId: s3AccessKey,
       secretAccessKey: s3SecretKey,
       keyPrefix: process.env.NEBULALOOM_S3_PREFIX?.trim() || 'nebulaloom',
+      addressingStyle,
+      publicEndpoint: process.env.NEBULALOOM_S3_PUBLIC_ENDPOINT?.trim() || undefined,
     });
   }
 

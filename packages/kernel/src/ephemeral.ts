@@ -123,6 +123,9 @@ export class RedisEphemeralStore implements EphemeralStore {
   private readonly fallback = new InMemoryEphemeralStore();
   private socket: Socket | null = null;
   private rxBuf: Buffer = Buffer.alloc(0);
+  private closed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
   private pending: Array<{
     resolve: (v: RespValue) => void;
     reject: (e: Error) => void;
@@ -140,7 +143,21 @@ export class RedisEphemeralStore implements EphemeralStore {
     return `${this.keyPrefix}${bucket}`;
   }
 
-  async init(): Promise<void> {
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer) return;
+    const delayMs = Math.min(30_000, 1_000 * Math.pow(2, this.reconnectAttempts));
+    this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 6);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed) return;
+      void this.connectOnce().catch(() => {
+        this.scheduleReconnect();
+      });
+    }, delayMs);
+    this.reconnectTimer.unref?.();
+  }
+
+  private async connectOnce(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const sock = createConnection({ host: this.host, port: this.port });
       const onError = (err: Error) => {
@@ -150,7 +167,15 @@ export class RedisEphemeralStore implements EphemeralStore {
       sock.once('error', onError);
       sock.once('connect', () => {
         sock.off('error', onError);
+        sock.setKeepAlive(true, 30_000);
+        if (this.closed) {
+          sock.destroy();
+          resolve();
+          return;
+        }
         this.socket = sock;
+        this.rxBuf = Buffer.alloc(0);
+        this.reconnectAttempts = 0;
         sock.on('data', (chunk: Buffer) => {
           this.rxBuf = Buffer.concat([this.rxBuf, chunk]);
           while (this.pending.length > 0) {
@@ -166,10 +191,11 @@ export class RedisEphemeralStore implements EphemeralStore {
           }
         });
         sock.on('close', () => {
-          this.socket = null;
+          if (this.socket === sock) this.socket = null;
           while (this.pending.length > 0) {
             this.pending.shift()!.reject(new Error('Redis ephemeral socket closed'));
           }
+          this.scheduleReconnect();
         });
         sock.on('error', () => {
           // Handled by close/fallback
@@ -178,9 +204,14 @@ export class RedisEphemeralStore implements EphemeralStore {
       });
     });
 
-    if (this.password) {
+    if (this.password && !this.closed) {
       await this.sendCommand(['AUTH', this.password]);
     }
+  }
+
+  async init(): Promise<void> {
+    this.closed = false;
+    await this.connectOnce();
   }
 
   private sendCommand(args: string[]): Promise<RespValue> {
@@ -252,6 +283,11 @@ export class RedisEphemeralStore implements EphemeralStore {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.socket && !this.socket.destroyed) {
       try {
         this.socket.write(encodeRespCommand(['QUIT']));

@@ -28,6 +28,8 @@ export interface StorageBackendDriver {
   get(key: string): Promise<Buffer | null>;
   getRange?(key: string, start: number, end: number): Promise<Buffer | null>;
   delete?(key: string): Promise<void>;
+  /** Optional direct presigned GET URL for CDN / Edge offload (only when public S3/COS endpoint is configured) */
+  getPresignedGetUrl?(key: string, expiresSec?: number): string | null;
 }
 
 /** Explicit marker driver to keep binary blobs inline in PostgreSQL (`core_storage_blobs.data_base64`). */
@@ -122,6 +124,14 @@ export interface S3StorageConfig {
   accessKeyId: string;
   secretAccessKey: string;
   keyPrefix?: string;
+  /**
+   * 'path' -> https://endpoint/bucket/key (SeaweedFS S3, MinIO, R2)
+   * 'virtual-host' -> https://bucket.endpoint/key (Tencent COS, Aliyun OSS, AWS S3)
+   * 'auto' (default) -> virtual-host for *.myqcloud.com / *.aliyuncs.com / *.amazonaws.com, else path
+   */
+  addressingStyle?: 'auto' | 'path' | 'virtual-host';
+  /** Optional public/CDN S3 endpoint for direct 302 presigned GET redirects (offloads app egress) */
+  publicEndpoint?: string;
   fetchFn?: typeof fetch;
 }
 
@@ -152,35 +162,79 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
   private readonly accessKeyId: string;
   private readonly secretAccessKey: string;
   private readonly keyPrefix: string;
+  private readonly addressingStyle: 'path' | 'virtual-host';
+  private readonly publicEndpointUrl: URL | null;
   private readonly fetchFn: typeof fetch;
+  private bucketEnsured = false;
 
   constructor(config: S3StorageConfig) {
     this.endpointUrl = new URL(config.endpoint.replace(/\/+$/, ''));
+    this.publicEndpointUrl = config.publicEndpoint?.trim()
+      ? new URL(config.publicEndpoint.trim().replace(/\/+$/, ''))
+      : null;
     this.bucket = config.bucket.trim();
     this.region = config.region?.trim() || 'us-east-1';
     this.accessKeyId = config.accessKeyId.trim();
     this.secretAccessKey = config.secretAccessKey.trim();
-    this.keyPrefix = (config.keyPrefix ?? 'nebulaloom/').replace(/^\/+/, '');
+    const rawPrefix = (config.keyPrefix ?? 'nebulaloom/').trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    this.keyPrefix = rawPrefix ? `${rawPrefix}/` : '';
+    const requestedStyle = config.addressingStyle ?? 'auto';
+    if (requestedStyle === 'path' || requestedStyle === 'virtual-host') {
+      this.addressingStyle = requestedStyle;
+    } else {
+      const h = this.endpointUrl.hostname.toLowerCase();
+      this.addressingStyle =
+        h.endsWith('.myqcloud.com') || h.endsWith('.aliyuncs.com') || h.endsWith('.amazonaws.com')
+          ? 'virtual-host'
+          : 'path';
+    }
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
-  buildSignedRequest(
+  private resolveTarget(
+    key?: string,
+    baseEndpoint: URL = this.endpointUrl
+  ): { url: string; canonicalUri: string; host: string } {
+    const cleanKey = key !== undefined ? `${this.keyPrefix}${key.replace(/^\/+/, '')}` : '';
+    if (this.addressingStyle === 'virtual-host') {
+      const alreadyPrefixed = baseEndpoint.hostname
+        .toLowerCase()
+        .startsWith(`${this.bucket.toLowerCase()}.`);
+      const targetHostname = alreadyPrefixed
+        ? baseEndpoint.hostname
+        : `${this.bucket}.${baseEndpoint.hostname}`;
+      const portPart = baseEndpoint.port ? `:${baseEndpoint.port}` : '';
+      const host = `${targetHostname}${portPart}`;
+      const canonicalUri = cleanKey ? `/${encodeS3Path(cleanKey)}` : '/';
+      return {
+        url: `${baseEndpoint.protocol}//${host}${canonicalUri}`,
+        canonicalUri,
+        host,
+      };
+    }
+    const canonicalUri = cleanKey
+      ? `/${encodeS3Path(this.bucket)}/${encodeS3Path(cleanKey)}`
+      : `/${encodeS3Path(this.bucket)}`;
+    return {
+      url: `${baseEndpoint.origin}${canonicalUri}`,
+      canonicalUri,
+      host: baseEndpoint.host,
+    };
+  }
+
+  private signUrl(
     method: 'GET' | 'PUT' | 'DELETE',
-    key: string,
+    target: { url: string; canonicalUri: string; host: string },
     payload: Buffer | string = '',
     extraHeaders: Record<string, string> = {},
     now = new Date()
   ): { url: string; headers: Record<string, string> } {
-    const cleanKey = `${this.keyPrefix}${key.replace(/^\/+/, '')}`;
-    const canonicalUri = `/${encodeS3Path(this.bucket)}/${encodeS3Path(cleanKey)}`;
-    const url = `${this.endpointUrl.origin}${canonicalUri}`;
-
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
     const payloadHash = sha256BufferHex(payload);
 
     const headersLower: Record<string, string> = {
-      host: this.endpointUrl.host,
+      host: target.host,
       'x-amz-content-sha256': payloadHash,
       'x-amz-date': amzDate,
     };
@@ -193,7 +247,7 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
     const signedHeaders = sortedKeys.join(';');
     const canonicalRequest = [
       method,
-      canonicalUri,
+      target.canonicalUri,
       '',
       canonicalHeaders,
       signedHeaders,
@@ -221,22 +275,49 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
       'x-amz-date': amzDate,
       Authorization: authHeader,
     };
-    return { url, headers: finalHeaders };
+    return { url: target.url, headers: finalHeaders };
+  }
+
+  buildSignedRequest(
+    method: 'GET' | 'PUT' | 'DELETE',
+    key: string,
+    payload: Buffer | string = '',
+    extraHeaders: Record<string, string> = {},
+    now = new Date()
+  ): { url: string; headers: Record<string, string> } {
+    return this.signUrl(method, this.resolveTarget(key), payload, extraHeaders, now);
+  }
+
+  async ensureBucket(): Promise<void> {
+    if (this.bucketEnsured) return;
+    const req = this.signUrl('PUT', this.resolveTarget(undefined), '');
+    const res = await this.fetchFn(req.url, { method: 'PUT', headers: req.headers });
+    if (res.ok || res.status === 409) {
+      this.bucketEnsured = true;
+    }
   }
 
   async put(key: string, data: Buffer, mimeType: string): Promise<void> {
-    const req = this.buildSignedRequest('PUT', key, data, {
-      'Content-Type': mimeType || 'application/octet-stream',
-    });
-    const res = await this.fetchFn(req.url, {
-      method: 'PUT',
-      headers: req.headers,
-      body: new Uint8Array(data),
-    });
+    const attempt = async () => {
+      const req = this.buildSignedRequest('PUT', key, data, {
+        'Content-Type': mimeType || 'application/octet-stream',
+      });
+      return this.fetchFn(req.url, {
+        method: 'PUT',
+        headers: req.headers,
+        body: new Uint8Array(data),
+      });
+    };
+    let res = await attempt();
+    if (res.status === 404 && !this.bucketEnsured) {
+      await this.ensureBucket().catch(() => {});
+      res = await attempt();
+    }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`S3 PUT failed (${res.status}): ${txt.slice(0, 200)}`);
     }
+    this.bucketEnsured = true;
   }
 
   async get(key: string): Promise<Buffer | null> {
@@ -264,6 +345,55 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
   async delete(key: string): Promise<void> {
     const req = this.buildSignedRequest('DELETE', key);
     await this.fetchFn(req.url, { method: 'DELETE', headers: req.headers }).catch(() => {});
+  }
+
+  /** Generates an AWS SigV4 query-string presigned GET URL for direct Edge/COS/R2 offload. */
+  buildPresignedGetUrl(
+    key: string,
+    expiresSec = 300,
+    baseEndpoint: URL | null = this.publicEndpointUrl,
+    now = new Date()
+  ): string | null {
+    if (!baseEndpoint) return null;
+    const ttl = Math.max(30, Math.min(3600, Math.floor(expiresSec)));
+    const target = this.resolveTarget(key, baseEndpoint);
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const credentialScope = `${dateStamp}/${this.region}/s3/aws4_request`;
+    const params: Array<[string, string]> = [
+      ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+      ['X-Amz-Credential', `${this.accessKeyId}/${credentialScope}`],
+      ['X-Amz-Date', amzDate],
+      ['X-Amz-Expires', String(ttl)],
+      ['X-Amz-SignedHeaders', 'host'],
+    ];
+    const canonicalQuery = params
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join('&');
+    const canonicalRequest = [
+      'GET',
+      target.canonicalUri,
+      canonicalQuery,
+      `host:${target.host}\n`,
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\n');
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      sha256BufferHex(canonicalRequest),
+    ].join('\n');
+    const kDate = hmacSha256(`AWS4${this.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, this.region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+    return `${target.url}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+  }
+
+  getPresignedGetUrl(key: string, expiresSec = 300): string | null {
+    return this.buildPresignedGetUrl(key, expiresSec, this.publicEndpointUrl);
   }
 }
 
@@ -433,6 +563,17 @@ export class BlobStorageService {
       [blobId]
     );
     return rows[0] ? this.toMeta(rows[0]) : null;
+  }
+
+  async getDirectDownloadUrl(blobId: string, expiresSec = 300): Promise<string | null> {
+    if (!this.driver?.getPresignedGetUrl) return null;
+    const rows = await this.db.coreQuery<Pick<BlobRow, 'storage_backend' | 'storage_key'>>(
+      `SELECT storage_backend, storage_key FROM core_storage_blobs WHERE id = $1`,
+      [blobId]
+    );
+    const row = rows[0];
+    if (!row || row.storage_backend !== 's3' || !row.storage_key) return null;
+    return this.driver.getPresignedGetUrl(row.storage_key, expiresSec);
   }
 
   async getObject(blobId: string): Promise<StoredBlobWithData | null> {
