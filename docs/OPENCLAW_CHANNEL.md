@@ -9,17 +9,23 @@ NebulaLoom 内置官方插件 `official.openclaw`（提供 `cap:openclaw/v1` 与
 适合运行在个人电脑、Mac mini 或企业内网的 OpenClaw 实例：OpenClaw 主动发起 WebSocket 长连接到 NebulaLoom，完全无需给 OpenClaw 暴露公网端口。
 
 1. 在 NebulaLoom 打开 **「OpenClaw 频道」**（`/openclaw`），创建机器人并获取 `ocl_...` Token。
-2. 安装本仓库自带的 OpenClaw Channel 插件 [extensions/openclaw-channel-nebulaloom/](../extensions/openclaw-channel-nebulaloom/)：
-   ```bash
-   openclaw plugins install ./extensions/openclaw-channel-nebulaloom
-   ```
+在运行 OpenClaw 的电脑上[下载接入助手](https://app.nebulaloom.com/downloads/nebulaloom-setup.mjs)（[SHA-256](https://app.nebulaloom.com/downloads/SHA256SUMS.txt)），无需克隆源码。使用 Node.js 22+ 和支持 `openclaw config patch --stdin` 的 OpenClaw。核对来源后，在下载目录运行：
+
+```bash
+node nebulaloom-setup.mjs https://app.nebulaloom.com
+```
+
+自建站换成自己的 HTTPS 地址。按 CLI 提示确认安装，在隐藏输入框粘贴机器人 Token，返回频道刷新状态。只设置默认 `channels.nebulaloom` 机器人，已存在的默认凭证将被替换；多账号请用手动配置。旧 OpenLoom 通道已在线时不要重复连接。不要将 Token 放进命令、截图或聊天中。若网关未自动重载，在空闲时重启。离线安装可单独下载[插件包](https://app.nebulaloom.com/downloads/openclaw-channel-nebulaloom-1.1.0.tgz)，执行 `openclaw plugins install ./openclaw-channel-nebulaloom-1.1.0.tgz`。
+
+### 手动配置（高级）
+
 3. 在 `~/.openclaw/openclaw.json` 中启用 `channels.nebulaloom`：
    ```json
    {
      "channels": {
        "nebulaloom": {
          "enabled": true,
-         "serverUrl": "https://test.nebulaloom.com",
+         "serverUrl": "https://app.nebulaloom.com",
          "botToken": "ocl_your_bot_token"
        }
      }

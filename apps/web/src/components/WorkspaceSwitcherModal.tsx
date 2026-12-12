@@ -1,3 +1,5 @@
+import { ScanQr } from './ScanQr';
+import { teamQrValue } from '../lib/scan';
 import { TeamInviteDialog } from './TeamInviteDialog';
 import { useState } from 'react';
 import {
@@ -412,7 +414,7 @@ export function WorkspaceSwitcherModal({
                         <button
                           type="button"
                           onClick={() =>
-                            handleCopyInviteCode(`https://${bootstrap.localDomain}/?inviteCode=${encodeURIComponent(activeWs.inviteCode!)}`)
+                            handleCopyInviteCode(teamQrValue(activeWs.inviteCode!, bootstrap.localDomain))
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 border border-emerald-500/35 hover:bg-emerald-600/30 text-xs text-emerald-300 cursor-pointer"
                         >
@@ -422,6 +424,12 @@ export function WorkspaceSwitcherModal({
                       )}
                     </div>
                   </div>
+                  <details className="text-xs text-emerald-300">
+                    <summary className="cursor-pointer py-2">{l('团队邀请二维码', 'Team invitation QR')}</summary>
+                    <ScanQr value={teamQrValue(activeWs.inviteCode, bootstrap.localDomain)}
+                      label={l('团队邀请二维码', 'Team invitation QR')} />
+                    {!bootstrap.localDomain && <p>{l('仅限当前站点使用。', 'For this site only.')}</p>}
+                  </details>
                   <p className="text-[11px] text-slate-400">
                     {l(
                       '分享邀请链接，对方登录后即可查看团队并确认加入。', 'Share a link so people can review your team before joining.')}

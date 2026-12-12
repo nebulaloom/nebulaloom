@@ -1,3 +1,5 @@
+import { ExternalContactList } from '../components/ExternalContactList';
+import { contactMutation, filterContacts, normalizeContacts, type ContactLists, type ContactOperation, type ExternalContactItem } from '../lib/addressBook';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -97,21 +99,6 @@ interface CandidateUser {
   isExternal?: boolean;
   peerHandle?: string;
   peerDomain?: string;
-}
-
-interface ExternalContactItem {
-  id: string;
-  ownerUserId: string;
-  peerUserId?: string | null;
-  peerHandle: string;
-  peerUsername: string;
-  peerDomain: string;
-  peerDisplayName: string;
-  status: 'pending_outgoing' | 'pending_incoming' | 'accepted' | 'blocked';
-  note?: string;
-  isRemote: boolean;
-  createdAt: string;
-  updatedAt: string;
 }
 
 interface MyContactCard {
@@ -424,9 +411,10 @@ export function ImView({
 
   // Cross-org / federated external contacts state
   const [myContactCard, setMyContactCard] = useState<MyContactCard | null>(null);
-  const [externalContacts, setExternalContacts] = useState<ExternalContactItem[]>([]);
-  const [pendingIncomingContacts, setPendingIncomingContacts] = useState<ExternalContactItem[]>([]);
-  const [pendingOutgoingContacts, setPendingOutgoingContacts] = useState<ExternalContactItem[]>([]);
+  const [addressBook, setAddressBook] = useState(() => normalizeContacts({}));
+  const [contactStatus, setContactStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const contactLoadId = useRef(0);
+  const { accepted: externalContacts, incoming: pendingIncomingContacts } = addressBook;
   const [addContactHandle, setAddContactHandle] = useState('');
   const [addContactNote, setAddContactNote] = useState('');
   const [addingContact, setAddingContact] = useState(false);
@@ -1832,19 +1820,38 @@ export function ImView({
   };
 
   const loadExternalContacts = async () => {
+    const requestId = ++contactLoadId.current;
     try {
-      const res = await invokePluginAction<{
-        myCard: MyContactCard;
-        accepted: ExternalContactItem[];
-        pendingIncoming: ExternalContactItem[];
-        pendingOutgoing: ExternalContactItem[];
-      }>('official.auth-org', 'list_contacts', {});
+      const res = await invokePluginAction<ContactLists & { myCard: MyContactCard }>(
+        'official.auth-org', 'list_contacts', {}
+      );
+      if (requestId !== contactLoadId.current) return;
+      const next = normalizeContacts(res.result);
       setMyContactCard(res.result.myCard ?? null);
-      setExternalContacts(res.result.accepted ?? []);
-      setPendingIncomingContacts(res.result.pendingIncoming ?? []);
-      setPendingOutgoingContacts(res.result.pendingOutgoing ?? []);
+      setAddressBook(next);
+      setContactStatus('ready');
+      setSelectedExtHandles((handles) => handles.filter((handle) => next.accepted.some((c) => c.peerHandle === handle)));
     } catch {
-      // ignore if contacts capability unavailable
+      if (requestId === contactLoadId.current) setContactStatus('error');
+    }
+  };
+
+  const handleContactChange = async (op: ContactOperation, id: string, remark: string) => {
+    const { action, input } = contactMutation(op, id, remark);
+    try {
+      await invokePluginAction('official.auth-org', action, input);
+      await loadExternalContacts();
+      const messages = {
+        remark: l('备注已更新', 'Remark updated'),
+        remove: l('已删除好友', 'Contact removed'),
+        block: l('已加入黑名单', 'Contact blocked'),
+        unblock: l('已解除拉黑', 'Contact unblocked'),
+      };
+      onToast(messages[op]);
+      return true;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+      return false;
     }
   };
 
@@ -2307,6 +2314,8 @@ export function ImView({
     [candidates, currentUserId]
   );
 
+  const visibleIncoming = filterContacts(pendingIncomingContacts, sidebarQuery);
+  const visibleExternal = filterContacts(externalContacts, sidebarQuery);
   const filteredChannels = useMemo(() => {
     const q = sidebarQuery.trim().toLowerCase();
     return channels.filter((ch) => {
@@ -2376,7 +2385,7 @@ export function ImView({
               <input
                 value={sidebarQuery}
                 onChange={(e) => setSidebarQuery(e.target.value)}
-                placeholder={l('搜索会话 / 同事...', 'Search chats or people...')}
+                placeholder={sidebarTab === 'external' ? l('搜索名称、站点、备注或会话', 'Name, site, remark or chat') : l('搜索会话 / 同事...', 'Search chats or people...')}
                 className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
               />
             </div>
@@ -2682,12 +2691,12 @@ export function ImView({
                   </form>
 
                   {/* Incoming friend requests */}
-                  {pendingIncomingContacts.length > 0 && (
+                  {visibleIncoming.length > 0 && (
                     <div className="space-y-1">
                       <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-amber-400">
-                        {l(`待处理好友申请 (${pendingIncomingContacts.length})`, `Pending Requests (${pendingIncomingContacts.length})`)}
+                        {l(`待处理好友申请 (${visibleIncoming.length})`, `Pending Requests (${visibleIncoming.length})`)}
                       </div>
-                      {pendingIncomingContacts.map((c) => (
+                      {visibleIncoming.map((c) => (
                         <div
                           key={c.id}
                           className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 space-y-1.5"
@@ -2721,8 +2730,8 @@ export function ImView({
                   {/* Accepted external contacts + Create External Group */}
                   <div className="space-y-1">
                     <div className="px-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      <span>{l(`外部联系人 (${externalContacts.length})`, `External Contacts (${externalContacts.length})`)}</span>
-                      {externalContacts.length > 0 && (
+                      <span>{l(`外部联系人 (${visibleExternal.length})`, `External Contacts (${visibleExternal.length})`)}</span>
+                      {contactStatus === 'ready' && externalContacts.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setShowNewExtGroup((v) => !v)}
@@ -2733,7 +2742,7 @@ export function ImView({
                       )}
                     </div>
 
-                    {showNewExtGroup && (
+                    {contactStatus === 'ready' && showNewExtGroup && (
                       <form
                         onSubmit={handleCreateExternalGroup}
                         className="rounded-xl border border-amber-500/35 bg-slate-950/90 p-2 space-y-1.5"
@@ -2760,7 +2769,7 @@ export function ImView({
                                   className="accent-amber-500"
                                 />
                                 <span className="text-amber-300 text-[9px] px-1 rounded bg-amber-500/15">{l('外部', 'Ext')}</span>
-                                <span className="truncate text-slate-200">{c.peerDisplayName}</span>
+                                <span className="truncate text-slate-200">{c.remark || c.peerDisplayName}</span>
                               </label>
                             );
                           })}
@@ -2797,36 +2806,14 @@ export function ImView({
                       </form>
                     )}
 
-                    {externalContacts.map((c) => (
-                      <div
-                        key={c.id}
-                        className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800/70 transition"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1">
-                            <span className="text-xs font-medium text-slate-100 truncate">{c.peerDisplayName}</span>
-                            <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
-                              {c.isRemote ? `@${c.peerDomain}` : l('跨组织', 'Cross-Org')}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-500 truncate">{c.peerHandle}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleStartExternalDirect(c.peerHandle)}
-                          className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] shrink-0 cursor-pointer"
-                        >
-                          {l('私聊', 'DM')}
-                        </button>
-                      </div>
-                    ))}
-
-                    {pendingOutgoingContacts.length > 0 && (
-                      <div className="text-[10px] text-slate-500 px-1 pt-1">
-                        {l(`已发送待通过 (${pendingOutgoingContacts.length})：`, `Sent (${pendingOutgoingContacts.length}): `)}
-                        {pendingOutgoingContacts.map((c) => c.peerHandle).join(', ')}
-                      </div>
-                    )}
+                    {contactStatus === 'ready' ? (
+                      <ExternalContactList {...addressBook} accepted={visibleExternal} query={sidebarQuery}
+                        onChat={handleStartExternalDirect} onChange={handleContactChange} />
+                    ) : contactStatus === 'error' ? (
+                      <button type="button" className="py-3 px-2 text-xs text-amber-300" onClick={() => void loadExternalContacts()}>
+                        {l('联系人加载失败，点击重试', 'Could not load contacts. Tap to retry.')}
+                      </button>
+                    ) : <p className="text-xs text-slate-400">{l('加载中…', 'Loading…')}</p>}
                   </div>
                 </div>
               )}
@@ -2964,7 +2951,7 @@ export function ImView({
                 </div>
               )}
 
-              {filteredChannels.length === 0 && filteredColleagues.length === 0 && (
+              {sidebarTab !== 'external' && filteredChannels.length === 0 && filteredColleagues.length === 0 && (
                 <div className="text-center py-8 text-xs text-slate-500">
                   {l('没有匹配的会话或联系人', 'No matching chats or people')}
                 </div>

@@ -271,7 +271,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
 
       const sendOutboxRow = async (
         row: OutboxRow
-      ): Promise<{ ok: boolean; status: 'delivered' | 'pending' | 'dead'; remoteId?: string; error?: string }> => {
+      ): Promise<{ ok: boolean; status: 'delivered' | 'pending' | 'dead'; remoteId?: string; error?: string; alreadyAccepted?: boolean }> => {
         const identity = await deps.getInstanceIdentity();
         if (!identity.federationEnabled) {
           return { ok: false, status: 'pending', error: 'Federation is disabled locally' };
@@ -320,12 +320,12 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
           });
 
           if (res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { remoteId?: string };
+            const data = (await res.json().catch(() => ({}))) as { remoteId?: string; alreadyAccepted?: boolean };
             await ctx.db.query(
               `UPDATE federation_outbox SET status = 'delivered', attempts = attempts + 1, last_error = NULL, updated_at = NOW() WHERE id = $1`,
               [row.id]
             );
-            return { ok: true, status: 'delivered', remoteId: data.remoteId ?? row.id };
+            return { ok: true, status: 'delivered', remoteId: data.remoteId ?? row.id, alreadyAccepted: data.alreadyAccepted === true };
           }
 
           const errText = await res.text().catch(() => `HTTP ${res.status}`);
@@ -442,7 +442,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
           targetDomainRaw: string,
           eventType: string,
           payload: Record<string, unknown>
-        ): Promise<{ ok: boolean; remoteId?: string }> {
+        ): Promise<{ ok: boolean; remoteId?: string; rejected?: boolean; alreadyAccepted?: boolean }> {
           const identity = await deps.getInstanceIdentity();
           if (!identity.federationEnabled || !identity.publicDomain) {
             return { ok: false };
@@ -464,7 +464,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             [outboxId, targetDomain, eventType, JSON.stringify(payload)]
           );
           const attempt = await sendOutboxRow(rows[0]!);
-          return { ok: attempt.ok, remoteId: attempt.remoteId };
+          return { ok: attempt.ok, remoteId: attempt.remoteId, rejected: attempt.status === 'dead', alreadyAccepted: attempt.alreadyAccepted };
         },
 
         async handleInboundInbox({ rawBody, headers, path = '/api/federation/v1/inbox' }) {
@@ -581,6 +581,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             const fromDisplayName = String(payload.fromDisplayName ?? fromUsername).trim();
             const fromHandle = formatUserHandle(fromUsername, origin);
             const rec = await contactsCap.ingestRemoteContactRequest({
+              requestId: typeof payload.requestId === 'string' ? payload.requestId : undefined,
               targetUsername,
               fromHandle,
               fromUsername,
@@ -595,7 +596,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
               resource: `${origin}->${targetUsername}`,
               decision: 'allow',
             });
-            return { status: 200, body: { ok: true, remoteId: rec.id } };
+            return { status: 200, body: { ok: true, remoteId: rec.id, alreadyAccepted: rec.status === 'accepted' } };
           }
 
           if (eventType === 'friend.accept') {
@@ -605,6 +606,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             const fromDisplayName = String(payload.fromDisplayName ?? fromUsername).trim();
             const fromHandle = formatUserHandle(fromUsername, origin);
             const rec = await contactsCap.ingestRemoteContactAccept({
+              requestId: typeof payload.requestId === 'string' ? payload.requestId : undefined,
               targetUsername,
               fromHandle,
               fromUsername,
@@ -799,6 +801,9 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
               if (u) localMemberIds.push(u.id);
             }
             const existing = await messagingCap.getExternalChannel?.(channelId);
+            if (existing && existing.type !== 'group') {
+              return { status: 403, body: { error: 'Group delivery requires a group channel' } };
+            }
             if (!existing && localMemberIds.length === 0) {
               return { status: 404, body: { error: 'No matching local group or members' } };
             }

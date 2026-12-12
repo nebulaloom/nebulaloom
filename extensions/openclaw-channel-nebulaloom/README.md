@@ -7,19 +7,19 @@
 
 ## 1. 在 NebulaLoom 中创建 OpenClaw 机器人
 
-1. 登录 NebulaLoom（如 `https://test.nebulaloom.com` 或你的自部署实例）；
+1. 登录 NebulaLoom（如 `https://app.nebulaloom.com` 或你的自部署实例）；
 2. 打开左侧 **「应用 → OpenClaw 频道」**（`/openclaw`）；
 3. 点击 **「新建 OpenClaw 机器人」**，填写名称（如 `OpenClaw 研发助手`）与触发模式，复制生成的一次性 **Bot Token (`ocl_...`)**。
 
 ## 2. 在 OpenClaw 中安装本 Channel 插件
 
-```bash
-# 方式 A：直接从本地目录安装（假设已克隆 NebulaLoom 仓库）
-openclaw plugins install ./extensions/openclaw-channel-nebulaloom
+在运行 OpenClaw 的电脑上[下载接入助手](https://app.nebulaloom.com/downloads/nebulaloom-setup.mjs)（[SHA-256](https://app.nebulaloom.com/downloads/SHA256SUMS.txt)），无需克隆源码。使用 Node.js 22+ 和支持 `openclaw config patch --stdin` 的 OpenClaw。核对来源后，在下载目录运行：
 
-# 方式 B：复制到 OpenClaw 扩展目录
-cp -R ./extensions/openclaw-channel-nebulaloom ~/.openclaw/extensions/nebulaloom
+```bash
+node nebulaloom-setup.mjs https://app.nebulaloom.com
 ```
+
+自建站换成自己的 HTTPS 地址。按 CLI 提示确认安装，在隐藏输入框粘贴机器人 Token，返回频道刷新状态。只设置默认 `channels.nebulaloom` 机器人，已存在的默认凭证将被替换；多账号请用手动配置。旧 OpenLoom 通道已在线时不要重复连接。不要将 Token 放进命令、截图或聊天中。若网关未自动重载，在空闲时重启。离线安装可单独下载[插件包](https://app.nebulaloom.com/downloads/openclaw-channel-nebulaloom-1.1.0.tgz)，执行 `openclaw plugins install ./openclaw-channel-nebulaloom-1.1.0.tgz`。
 
 ## 3. 配置 `~/.openclaw/openclaw.json`
 
@@ -28,7 +28,7 @@ cp -R ./extensions/openclaw-channel-nebulaloom ~/.openclaw/extensions/nebulaloom
   "channels": {
     "nebulaloom": {
       "enabled": true,
-      "serverUrl": "https://test.nebulaloom.com",
+      "serverUrl": "https://app.nebulaloom.com",
       "botToken": "ocl_替换为你在NebulaLoom生成的Token",
       "dmPolicy": "open",
       "groupPolicy": "open"

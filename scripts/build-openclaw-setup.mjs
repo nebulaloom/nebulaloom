@@ -1,0 +1,12 @@
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {resolve} from 'node:path';
+const out=resolve('apps/web/public/downloads');
+mkdirSync(out,{recursive:true});
+const [pkg]=JSON.parse(execFileSync('npm',['pack','--ignore-scripts','--json','--pack-destination',out],{cwd:'extensions/openclaw-channel-nebulaloom',encoding:'utf8'}));
+if(pkg.files.map(f=>f.path).sort().join(',')!=='README.md,openclaw.plugin.json,package.json,src/channel.mjs,src/index.mjs')throw new Error('Unexpected archive contents');
+const data=readFileSync(resolve(out,pkg.filename));
+const file='nebulaloom-setup.mjs';
+writeFileSync(resolve(out,file),readFileSync('scripts/nebulaloom-setup.mjs','utf8').replace("const ARCHIVE = '';",`const ARCHIVE = '${data.toString('base64')}';`));
+writeFileSync(resolve(out,'SHA256SUMS.txt'),[file,pkg.filename].map(f=>createHash('sha256').update(readFileSync(resolve(out,f))).digest('hex')+'  '+f+'\n').join(''));

@@ -430,6 +430,8 @@ export const authOrgPlugin = definePlugin({
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (owner_user_id, peer_handle)
       );
+      ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS remark TEXT NOT NULL DEFAULT '';
+      ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS remote_request_id TEXT;
       CREATE INDEX IF NOT EXISTS idx_user_contacts_owner
         ON user_contacts (owner_user_id, status);
     `);
@@ -4476,6 +4478,8 @@ export const authOrgPlugin = definePlugin({
       peer_display_name: string;
       status: ContactRecord['status'];
       note: string;
+      remark: string;
+      remote_request_id: string | null;
       is_remote: boolean;
       created_at: Date | string;
       updated_at: Date | string;
@@ -4498,6 +4502,7 @@ export const authOrgPlugin = definePlugin({
       peerDisplayName: r.peer_display_name,
       status: r.status,
       note: r.note || '',
+      remark: r.remark || '',
       isRemote: Boolean(r.is_remote),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
       updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
@@ -4541,7 +4546,12 @@ export const authOrgPlugin = definePlugin({
       };
     };
 
+    const contactDenied = () => Object.assign(new Error('当前无法进行此联系人操作'), {
+      name: 'PermissionDeniedError',
+    });
+
     const upsertContactRow = async (input: {
+      requestId?: string;
       ownerUserId: string;
       peerUserId?: string | null;
       peerHandle: string;
@@ -4555,15 +4565,18 @@ export const authOrgPlugin = definePlugin({
       const id = `cnt_${randomUUID().slice(0, 12)}`;
       const rows = await ctx.db.query<ContactRow>(
         `INSERT INTO user_contacts
-         (id, owner_user_id, peer_user_id, peer_handle, peer_username, peer_domain, peer_display_name, status, note, is_remote, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+         (id, owner_user_id, peer_user_id, peer_handle, peer_username, peer_domain, peer_display_name, status, note, is_remote, remote_request_id, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
          ON CONFLICT (owner_user_id, peer_handle) DO UPDATE SET
            peer_user_id = COALESCE(EXCLUDED.peer_user_id, user_contacts.peer_user_id),
            peer_display_name = EXCLUDED.peer_display_name,
            status = EXCLUDED.status,
            note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE user_contacts.note END,
            is_remote = EXCLUDED.is_remote,
+           remote_request_id = EXCLUDED.remote_request_id,
            updated_at = NOW()
+         WHERE user_contacts.status <> 'blocked'
+           AND (user_contacts.status <> 'accepted' OR EXCLUDED.status = 'accepted')
          RETURNING *`,
         [
           id,
@@ -4576,9 +4589,11 @@ export const authOrgPlugin = definePlugin({
           input.status,
           (input.note ?? '').slice(0, 200),
           input.isRemote,
+          input.requestId ?? null,
         ]
       );
-      return serializeContact(rows[0]!);
+      if (!rows[0]) throw contactDenied();
+      return serializeContact(rows[0]);
     };
 
     const contactsCapability: ContactsCapabilityV1 = {
@@ -4622,8 +4637,12 @@ export const authOrgPlugin = definePlugin({
         const target = await resolveLocalUserByUsername(input.targetUsername);
         if (!target) return null;
         const handle = formatUserHandle(input.fromUsername, input.fromDomain);
+        const existing = await contactsCapability.getContactByPeer(target.id, handle);
+        if (existing?.status === 'blocked') return null;
+        if (existing?.status === 'accepted') return existing;
         const rec = await upsertContactRow({
           ownerUserId: target.id,
+          requestId: input.requestId,
           peerUserId: null,
           peerHandle: handle,
           peerUsername: input.fromUsername,
@@ -4640,16 +4659,16 @@ export const authOrgPlugin = definePlugin({
         const target = await resolveLocalUserByUsername(input.targetUsername);
         if (!target) return null;
         const handle = formatUserHandle(input.fromUsername, input.fromDomain);
-        const rec = await upsertContactRow({
-          ownerUserId: target.id,
-          peerUserId: null,
-          peerHandle: handle,
-          peerUsername: input.fromUsername,
-          peerDomain: input.fromDomain,
-          peerDisplayName: input.fromDisplayName || input.fromUsername,
-          status: 'accepted',
-          isRemote: true,
-        });
+        // A delayed acceptance must never recreate a removed contact or clear a block.
+        const rows = await ctx.db.query<ContactRow>(
+          `UPDATE user_contacts SET status = 'accepted', peer_display_name = $3, updated_at = NOW()
+           WHERE owner_user_id = $1 AND peer_handle = $2 AND is_remote AND status = 'pending_outgoing'
+             AND ($4::text IS NULL OR remote_request_id = $4)
+           RETURNING *`,
+          [target.id, handle, input.fromDisplayName || input.fromUsername, input.requestId ?? null]
+        );
+        if (!rows[0]) return null;
+        const rec = serializeContact(rows[0]);
         ctx.events.publish('contacts.updated', rec, [target.id], GLOBAL_WORKSPACE_ID);
         return rec;
       },
@@ -4730,12 +4749,17 @@ export const authOrgPlugin = definePlugin({
       if (!parsed.isRemote) {
         const peer = await resolveLocalUserByUsername(parsed.username);
         if (!peer) throw new Error(`未找到用户 ${parsed.handle}`);
-        const existing = await contactsCapability.getContactByPeer(principal.id, peer.handle);
-        if (existing?.status === 'accepted') {
+        const [existing, reverse] = await Promise.all([
+          contactsCapability.getContactByPeer(principal.id, peer.id),
+          contactsCapability.getContactByPeer(peer.id, principal.id),
+        ]);
+        if (existing?.status === 'blocked' || reverse?.status === 'blocked') throw contactDenied();
+        if (existing?.status === 'accepted' && reverse?.status === 'accepted') {
           return { contact: existing, alreadyConnected: true };
         }
-        // If peer already sent us a request, auto-accept both sides!
-        if (existing?.status === 'pending_incoming') {
+        // A one-sided removal leaves the other person's acceptance intact.
+        if (reverse?.status === 'accepted' ||
+            (existing?.status === 'pending_incoming' && reverse?.status === 'pending_outgoing')) {
           const acceptedMine = await upsertContactRow({
             ownerUserId: principal.id,
             peerUserId: peer.id,
@@ -4762,7 +4786,7 @@ export const authOrgPlugin = definePlugin({
           return { contact: acceptedMine, autoAccepted: true };
         }
 
-        const outgoing = await upsertContactRow({
+        const outgoing = existing?.status === 'accepted' ? existing : await upsertContactRow({
           ownerUserId: principal.id,
           peerUserId: peer.id,
           peerHandle: peer.handle,
@@ -4796,6 +4820,8 @@ export const authOrgPlugin = definePlugin({
         return { contact: outgoing };
       }
 
+      const existing = await contactsCapability.getContactByPeer(principal.id, parsed.handle);
+      if (existing?.status === 'blocked') throw contactDenied();
       // Cross-site federated friend request via cap:federation/v1
       const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
       if (!fedCap || !fedCap.isEnabled()) {
@@ -4803,7 +4829,9 @@ export const authOrgPlugin = definePlugin({
       }
       const remote = await fedCap.resolveRemoteUser(parsed.handle).catch(() => null);
       const displayName = remote?.displayName || parsed.username;
+      const requestId = randomUUID();
       const delivery = await fedCap.deliverSignedEvent(parsed.domain, 'friend.request', {
+        requestId,
         targetUsername: parsed.username,
         fromHandle: myHandle,
         fromUsername: principal.username,
@@ -4811,14 +4839,16 @@ export const authOrgPlugin = definePlugin({
         fromDisplayName: principal.displayName,
         note,
       });
-      const outgoing = await upsertContactRow({
+      if (delivery.rejected) throw contactDenied();
+      const outgoing = existing?.status === 'accepted' ? existing : await upsertContactRow({
         ownerUserId: principal.id,
         peerUserId: null,
+        requestId,
         peerHandle: parsed.handle,
         peerUsername: parsed.username,
         peerDomain: parsed.domain,
         peerDisplayName: displayName,
-        status: 'pending_outgoing',
+        status: delivery.alreadyAccepted ? 'accepted' : 'pending_outgoing',
         note,
         isRemote: true,
       });
@@ -4842,15 +4872,20 @@ export const authOrgPlugin = definePlugin({
         [contactId, principal.id]
       );
       const row = rows[0];
-      if (!row) throw new Error('好友申请不存在');
+      if (!row || row.status !== 'pending_incoming') throw contactDenied();
+      if (!['accept', 'decline', 'reject'].includes(decision)) throw new Error('无效的申请操作');
+      if (!row.is_remote && row.peer_user_id) {
+        const reverse = await contactsCapability.getContactByPeer(row.peer_user_id, principal.id);
+        if (!reverse || !['pending_outgoing', 'accepted'].includes(reverse.status)) throw contactDenied();
+      }
       const localDomain = getLocalDomain();
       const myHandle = formatUserHandle(principal.username, localDomain);
 
       if (decision === 'decline' || decision === 'reject') {
-        await ctx.db.query('DELETE FROM user_contacts WHERE id = $1', [row.id]);
+        await ctx.db.query(`DELETE FROM user_contacts WHERE id = $1 AND status = 'pending_incoming'`, [row.id]);
         if (!row.is_remote && row.peer_user_id) {
           await ctx.db.query(
-            'DELETE FROM user_contacts WHERE owner_user_id = $1 AND LOWER(peer_handle) = LOWER($2)',
+            `DELETE FROM user_contacts WHERE owner_user_id = $1 AND LOWER(peer_handle) = LOWER($2) AND status = 'pending_outgoing'`,
             [row.peer_user_id, myHandle]
           );
         }
@@ -4859,10 +4894,11 @@ export const authOrgPlugin = definePlugin({
       }
 
       const updatedRows = await ctx.db.query<ContactRow>(
-        `UPDATE user_contacts SET status = 'accepted', updated_at = NOW() WHERE id = $1 RETURNING *`,
+        `UPDATE user_contacts SET status = 'accepted', updated_at = NOW() WHERE id = $1 AND status = 'pending_incoming' RETURNING *`,
         [row.id]
       );
-      const acceptedMine = serializeContact(updatedRows[0]!);
+      if (!updatedRows[0]) throw contactDenied();
+      const acceptedMine = serializeContact(updatedRows[0]);
 
       if (!row.is_remote && row.peer_user_id) {
         const acceptedPeer = await upsertContactRow({
@@ -4881,6 +4917,7 @@ export const authOrgPlugin = definePlugin({
         if (fedCap && fedCap.isEnabled()) {
           await fedCap
             .deliverSignedEvent(row.peer_domain, 'friend.accept', {
+              requestId: row.remote_request_id ?? undefined,
               targetUsername: row.peer_username,
               fromHandle: myHandle,
               fromUsername: principal.username,
@@ -4894,27 +4931,36 @@ export const authOrgPlugin = definePlugin({
       return { ok: true, decision: 'accepted', contact: acceptedMine };
     });
 
-    ctx.actions.register('remove_contact', async (payload, { principal }) => {
-      const contactId = String(payload.contactId ?? '').trim();
-      const rows = await ctx.db.query<ContactRow>(
-        'SELECT * FROM user_contacts WHERE id = $1 AND owner_user_id = $2 LIMIT 1',
-        [contactId, principal.id]
-      );
-      const row = rows[0];
-      if (!row) return { ok: true };
-      const localDomain = getLocalDomain();
-      const myHandle = formatUserHandle(principal.username, localDomain);
-      await ctx.db.query('DELETE FROM user_contacts WHERE id = $1', [row.id]);
-      if (!row.is_remote && row.peer_user_id) {
-        await ctx.db.query(
-          'DELETE FROM user_contacts WHERE owner_user_id = $1 AND LOWER(peer_handle) = LOWER($2)',
-          [row.peer_user_id, myHandle]
-        );
-        ctx.events.publish('contacts.updated', { peerHandle: myHandle, removed: true }, [row.peer_user_id], GLOBAL_WORKSPACE_ID);
-      }
-      ctx.events.publish('contacts.updated', { id: row.id, removed: true }, [principal.id], GLOBAL_WORKSPACE_ID);
-      return { ok: true };
-    });
+    for (const action of ['set_contact_remark', 'block_contact', 'unblock_contact', 'remove_contact']) {
+      ctx.actions.register(action, async (payload, { principal }) => {
+        const contactId = String(payload.contactId ?? '').trim();
+        if (!contactId) throw new Error('缺少 contactId');
+        const params = [contactId, principal.id];
+        let sql: string;
+        if (action === 'set_contact_remark') {
+          if (typeof payload.remark !== 'string' || payload.remark.trim().length > 200) {
+            throw new Error('好友备注必须为不超过 200 个字符的文本');
+          }
+          params.push(payload.remark.trim());
+          sql = `UPDATE user_contacts SET remark = $3, updated_at = NOW()
+                 WHERE id = $1 AND owner_user_id = $2 RETURNING *`;
+        } else if (action === 'block_contact') {
+          sql = `UPDATE user_contacts SET status = 'blocked', updated_at = NOW()
+                 WHERE id = $1 AND owner_user_id = $2 RETURNING *`;
+        } else {
+          // Unblocking permits new requests, but does not grant friendship.
+          sql = `DELETE FROM user_contacts WHERE id = $1 AND owner_user_id = $2
+                 AND status ${action === 'unblock_contact' ? '=' : '<>'} 'blocked' RETURNING *`;
+        }
+        const [row] = await ctx.db.query<ContactRow>(sql, params);
+        if (!row) throw contactDenied();
+        const removed = action === 'remove_contact' || action === 'unblock_contact';
+        const contact = serializeContact(row);
+        ctx.events.publish('contacts.updated', removed ? { id: contactId, removed } : contact,
+          [principal.id], GLOBAL_WORKSPACE_ID);
+        return removed ? { ok: true } : { ok: true, contact };
+      });
+    }
 
     ctx.actions.register('list_contacts', async (_payload, { principal }) => {
       const rows = await ctx.db.query<ContactRow>(
@@ -4936,6 +4982,8 @@ export const authOrgPlugin = definePlugin({
         accepted: all.filter((c) => c.status === 'accepted'),
         pendingIncoming: all.filter((c) => c.status === 'pending_incoming'),
         pendingOutgoing: all.filter((c) => c.status === 'pending_outgoing'),
+        outgoing: all.filter((c) => c.status === 'pending_outgoing'),
+        blocked: all.filter((c) => c.status === 'blocked'),
       };
     });
 

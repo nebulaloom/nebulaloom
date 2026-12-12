@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ScanLine,
   Server,
   Settings,
   Shield,
@@ -125,6 +126,7 @@ import { LocaleSelector } from './components/LocaleSelector';
 import type { P2pJoinSession } from './components/P2pRoomPanel';
 import { ServerConnectionGate } from './components/ServerConnectionGate';
 import type { TytalkJoinSession } from './components/TytalkRoomPanel';
+import { ScanDialog } from './components/ScanDialog';
 import { TeamInviteDialog } from './components/TeamInviteDialog';
 import { WorkspaceSwitcherModal } from './components/WorkspaceSwitcherModal';
 import { AuthGate } from './views/AuthGate';
@@ -447,6 +449,7 @@ function AuthenticatedWorkspaceApp() {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [compatBannerDismissed, setCompatBannerDismissed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const inviteKey = `nebulaloom_pending_fed_join:${getActiveServerUrl()}`;
   const [pendingFedJoin, setPendingFedJoin] = useState<string | null>(() => {
@@ -1152,6 +1155,7 @@ function AuthenticatedWorkspaceApp() {
   // Native Android hardware/gesture Back Button handler: closes overlays -> pops mobile chat -> returns Home -> double-back minimize
   const androidBackHandlerRef = useRef<() => void>(() => {});
   androidBackHandlerRef.current = () => {
+    if (scanOpen) { setScanOpen(false); return; }
     if (quickCreateOpen) { setQuickCreateOpen(false); return; }
     if (connDiagOpen) { setConnDiagOpen(false); return; }
     if (navContextMenu) { setNavContextMenu(null); return; }
@@ -1263,6 +1267,7 @@ function AuthenticatedWorkspaceApp() {
         canDismiss={Boolean(bootstrap && (!nativeClient || activeServerUrl))}
         onConnected={() => {
           clearInvitation();
+          setScanOpen(false);
           setWorkspaceModalOpen(false);
           void stopNativeBackgroundPushSession();
           clearClientCache();
@@ -1627,6 +1632,13 @@ function AuthenticatedWorkspaceApp() {
   const isMobileMoreActive =
     mobileDrawerOpen || !mobilePinnedSlice.some((item) => item.route === routePath);
 
+  const scanTrigger = bootstrap.principal && (
+    <button type="button" onClick={() => setScanOpen(true)}
+      aria-label={l('扫一扫与我的名片', 'Scan QR and my card')} title={l('扫一扫与我的名片', 'Scan QR and my card')}
+      className="shrink-0 rounded-lg p-1.5 text-indigo-300 hover:bg-slate-800">
+      <ScanLine size={18} />
+    </button>
+  );
   const userInitials = (bootstrap.principal?.displayName || 'U').trim().slice(-2).toUpperCase();
 
   return (
@@ -1728,6 +1740,7 @@ function AuthenticatedWorkspaceApp() {
             >
               <Plus className="w-4 h-4" />
             </button>
+            {scanTrigger}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -3094,6 +3107,7 @@ function AuthenticatedWorkspaceApp() {
             </kbd>
           </button>
 
+          {scanTrigger}
           {/* Global Quick Create (+) Trigger */}
           <div className="relative shrink-0">
             <button
@@ -3695,6 +3709,13 @@ function AuthenticatedWorkspaceApp() {
           </Suspense>
         )}
 
+        {scanOpen && bootstrap.principal && (
+          <ScanDialog key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}`}
+            principal={bootstrap.principal} home={bootstrap.localDomain}
+            onClose={() => setScanOpen(false)}
+            onTeam={invite => { setScanOpen(false); setPendingFedJoin(invite); }}
+            onSuccess={message => { setScanOpen(false); showToast(message); }} />
+        )}
         <WorkspaceSwitcherModal
           key={String(workspaceModalOpen)}
           open={workspaceModalOpen}

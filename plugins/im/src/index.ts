@@ -486,6 +486,30 @@ export const imPlugin = definePlugin({
     };
 
     // Implement standard cap:messaging/v1 for cross-plugin interoperability
+    const dmDenied = () => Object.assign(new Error('当前无法与对方私聊'), {
+      name: 'PermissionDeniedError',
+    });
+
+    const assertDirectPair = async (sender: string, peer: string) => {
+      const contacts = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
+      if (!contacts || sender === peer) return;
+      const [mine, theirs] = await Promise.all([
+        sender.startsWith('@') ? null : contacts.getContactByPeer(sender, peer),
+        peer.startsWith('@') ? null : contacts.getContactByPeer(peer, sender),
+      ]);
+      if (mine?.status === 'blocked' || theirs?.status === 'blocked') throw dmDenied();
+    };
+
+    const assertDirectSend = async (target: string | ChannelRow | null, sender: string) => {
+      const channel = typeof target === 'string'
+        ? (await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [target]))[0]
+        : target;
+      if (channel?.type !== 'direct') return;
+      for (const peer of JSON.parse(channel.members_json) as string[]) {
+        if (peer !== sender) await assertDirectPair(sender, peer);
+      }
+    };
+
     const messagingCapability: MessagingCapabilityV1 = {
       sendTextMessage: async ({
         channelId,
@@ -495,6 +519,7 @@ export const imPlugin = definePlugin({
         attachments: rawAttachments,
         replyToId,
       }) => {
+        await assertDirectSend(channelId, senderId);
         const msgId = `msg_${randomUUID().slice(0, 10)}`;
         const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
         const safeText = String(text ?? '').trim();
@@ -555,6 +580,7 @@ export const imPlugin = definePlugin({
 
       sendInteractiveCard: async ({ channelId, senderId, senderName: explicitName, card }) => {
         const validCard = InteractiveCardSchema.parse(card);
+        await assertDirectSend(channelId, senderId);
         const msgId = `msg_${randomUUID().slice(0, 10)}`;
         const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
         const rows = await ctx.db.query<MessageRow>(
@@ -606,6 +632,7 @@ export const imPlugin = definePlugin({
       },
 
       createDirectChannel: async ({ userAId, userBId, workspaceId = DEFAULT_WS }) => {
+        await assertDirectPair(userAId, userBId);
         const pair = [userAId, userBId].sort();
         const wsPrefix = workspaceId === DEFAULT_WS ? '' : `${workspaceId}_`;
         const deterministicId = `chn_dm_${wsPrefix}${pair.join('_').replace(/[^a-z0-9_]/gi, '')}`;
@@ -831,6 +858,7 @@ export const imPlugin = definePlugin({
         card,
         attachments,
       }) => {
+        await assertDirectSend(channelId, senderId);
         const msgId = `msg_${randomUUID().slice(0, 12)}`;
         const validCard = card ? InteractiveCardSchema.parse(card) : null;
         const msgType = validCard ? 'card' : 'text';
@@ -1401,6 +1429,7 @@ export const imPlugin = definePlugin({
       const localDomain = contactsCap.getLocalDomain();
       const myHandle = formatUserHandle(principal.username, localDomain);
       const peerMemberKey = contact.isRemote ? contact.peerHandle : (contact.peerUserId || contact.peerHandle);
+      await assertDirectPair(principal.id, peerMemberKey);
       const pairKey = [myHandle.toLowerCase(), contact.peerHandle.toLowerCase()].sort().join('|');
       const hash = createHash('sha256').update(pairKey).digest('hex').slice(0, 16);
       const channelId = `chn_ext_dm_${hash}`;
@@ -1592,6 +1621,7 @@ export const imPlugin = definePlugin({
           throw err;
         }
       }
+      await assertDirectPair(principal.id, targetUserId);
       const targetName = targetUser?.displayName ?? targetBot?.name ?? targetUserId;
       const peerUser = targetUser
         ? {
@@ -2043,13 +2073,12 @@ export const imPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'im.message.send');
       const defaultChId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
       const channelId = String(payload.channelId ?? defaultChId);
-      await assertChannelAccess(channelId, principal);
+      const targetCh = await assertChannelAccess(channelId, principal);
+      await assertDirectSend(targetCh, principal.id);
 
       // Enforce per-bot DM access control even for pre-existing DM channels
       const chatBotCapPre = getChatBotCap();
       if (chatBotCapPre?.canUserDirectChat && principal.id !== 'system') {
-        const dmRows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
-        const targetCh = dmRows[0];
         if (targetCh && targetCh.type === 'direct') {
           const dmMembers = JSON.parse(targetCh.members_json) as string[];
           const peerId = dmMembers.find((id) => id !== principal.id);
@@ -2138,6 +2167,10 @@ export const imPlugin = definePlugin({
           principal
         );
 
+        if (hooked.channelId !== channelId) {
+          const redirected = await assertChannelAccess(hooked.channelId, principal);
+          await assertDirectSend(redirected, principal.id);
+        }
         const msgId = `msg_${randomUUID().slice(0, 10)}`;
         const senderName = await resolveSenderName(principal.id);
         const rows = await ctx.db.query<MessageRow>(
@@ -2198,7 +2231,8 @@ export const imPlugin = definePlugin({
         const targetUsers = await getChannelTargetUsers(hooked.channelId);
         const publishWsId = ch?.workspace_id || principal.workspaceId;
         const localTargets = targetUsers?.filter((id) => !id.startsWith('@'));
-        ctx.events.publish('im.message.created', saved, localTargets, publishWsId);
+        const publish = () => ctx.events.publish('im.message.created', saved, localTargets, publishWsId);
+        if (ch?.type !== 'direct') publish();
 
         // Phase C: Relay message over signed federation (cap:federation/v1) for remote peers in external channels
         if (ch && (ch.is_external || ch.workspace_id === GLOBAL_WORKSPACE_ID) && principal.id !== 'system') {
@@ -2214,7 +2248,7 @@ export const imPlugin = definePlugin({
 
             if (ch.type === 'direct' && remoteTargets.length > 0) {
               for (const target of remoteTargets) {
-                await fedCap
+                const delivery = await fedCap
                   .deliverSignedEvent(target.domain, 'dm.message', {
                     channelId: ch.remote_channel_id || ch.id,
                     targetUsername: target.username,
@@ -2226,7 +2260,12 @@ export const imPlugin = definePlugin({
                     attachments: saved.attachments,
                     seq: saved.seq,
                   })
-                  .catch(() => {});
+                  .catch(() => null);
+                if (delivery?.rejected) {
+                  // A permanent refusal is not a queued send. Do not publish a ghost message.
+                  await ctx.db.query('DELETE FROM messages WHERE id = $1', [saved.id]);
+                  throw dmDenied();
+                }
               }
             } else if (ch.type === 'group') {
               const hostDomain = (ch.host_domain || '').trim().toLowerCase();
@@ -2265,6 +2304,8 @@ export const imPlugin = definePlugin({
             }
           }
         }
+
+        if (ch?.type === 'direct') publish();
 
         // Forward human messages asynchronously to any subscribed chat-bot channel bridges (e.g. OpenClaw)
         const chatBots = getChatBotCap();

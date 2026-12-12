@@ -72,6 +72,7 @@ export interface ContactRecord {
   peerDisplayName: string;
   status: 'pending_outgoing' | 'pending_incoming' | 'accepted' | 'blocked';
   note?: string;
+  remark?: string;
   isRemote: boolean;
   createdAt: string;
   updatedAt: string;
@@ -93,6 +94,7 @@ export interface ContactsCapabilityV1 {
     userId: string
   ): Promise<{ id: string; username: string; displayName: string; handle: string; domain: string } | null>;
   ingestRemoteContactRequest(input: {
+    requestId?: string;
     targetUsername: string;
     fromHandle: string;
     fromUsername: string;
@@ -101,6 +103,7 @@ export interface ContactsCapabilityV1 {
     note?: string;
   }): Promise<ContactRecord | null>;
   ingestRemoteContactAccept(input: {
+    requestId?: string;
     targetUsername: string;
     fromHandle: string;
     fromUsername: string;
@@ -133,5 +136,5 @@ export interface FederationCapabilityV1 {
     targetDomain: string,
     eventType: string,
     payload: Record<string, unknown>
-  ): Promise<{ ok: boolean; remoteId?: string }>;
+  ): Promise<{ ok: boolean; remoteId?: string; rejected?: boolean; alreadyAccepted?: boolean }>;
 }

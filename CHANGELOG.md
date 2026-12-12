@@ -3,6 +3,12 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.1.0] - 2026-12-12
+
+- 新增扫一扫与个人、团队名片，支持摄像头、图片和粘贴，核实后再申请或加入。
+- 外部联系人支持搜索、私人备注、已发申请、单向删除、拉黑与解除。共同群不受私聊拉黑影响。
+- 新增 OpenClaw 接入助手：内含插件、站点核对、机器人验证与配置合并，无需克隆源码；旧通道在线无需重复安装。
+
 ## [v1.0.0] - 2026-12-12
 
 - 团队邀请支持先预览再确认：核对团队、目标站点和当前账号，取消不会创建成员关系。

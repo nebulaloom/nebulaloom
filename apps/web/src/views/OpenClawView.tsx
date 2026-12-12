@@ -1,3 +1,4 @@
+import { installerUrl, setupCommand } from '../lib/channelSetup';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -204,12 +205,29 @@ export function OpenClawView({
     void loadAll();
   }, [realtimeTick]);
 
-  const copyText = (key: string, value: string) => {
-    void navigator.clipboard?.writeText(value).catch(() => {});
+  const copyText = async (key: string, value: string) => {
+    try { await navigator.clipboard.writeText(value); }
+    catch { onToast(l('无法访问剪贴板，请手动复制', 'Clipboard unavailable. Copy manually.'), 'error'); return; }
     setCopiedKey(key);
     onToast(l('已复制到剪贴板', 'Copied to clipboard'));
     setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
   };
+
+  const [revealedToken, setRevealedToken] = useState(false);
+  const setupSteps = (
+    <div className="space-y-2 text-xs text-slate-300">
+      <a href={installerUrl} target="_blank" rel="noopener noreferrer" download="nebulaloom-setup.mjs" className="inline-block text-indigo-300 underline">
+        {l('1. 下载接入助手（内含插件）', '1. Download setup assistant with plugin')}
+      </a>
+      <p>{l('2. 在运行 OpenClaw 的电脑上，进入下载目录，打开终端执行：','2. On the OpenClaw computer, open a terminal in the download folder and run:')}</p>
+      <div className="flex flex-wrap gap-2 items-center"><code className="break-all bg-slate-950 rounded-lg p-2">{setupCommand(serverOrigin)}</code>
+        <button type="button" className="text-indigo-300 underline" onClick={() => copyText('setup',setupCommand(serverOrigin))}>{copiedKey === 'setup' ? l('已复制','Copied') : l('复制命令','Copy command')}</button>
+      </div>
+      <p>{l('3. 核对插件来源和站点，按提示粘贴机器人令牌。不要发送到聊天框。助手会更新默认机器人，不会替换其他频道。','3. Check the plugin source and site. Paste the bot token only at the prompt, not in chat. This updates the default bot, not other channels.')}</p>
+      <p className="text-slate-400">{l('已有 OpenLoom 通道且在线？无需重复安装。同一机器人请只连接一次。','Already online via OpenLoom? Do not connect the same bot twice.')}</p>
+      <button type="button" className="text-emerald-300 underline" onClick={() => void loadAll()}>{l('刷新连接状态','Refresh connection')}</button>
+    </div>
+  );
 
   const buildOpenClawConfigJson = (tokenValue: string) =>
     JSON.stringify(
@@ -287,6 +305,7 @@ export function OpenClawView({
           groupIds: selectedInitialGroups,
         }
       );
+      setRevealedToken(false);
       setFreshToken({
         botId: res.result.bot.id,
         botName: res.result.bot.name,
@@ -403,6 +422,7 @@ export function OpenClawView({
         'rotate_token',
         { botId: bot.id }
       );
+      setRevealedToken(false);
       setFreshToken({
         botId: res.result.bot.id,
         botName: res.result.bot.name,
@@ -628,7 +648,8 @@ export function OpenClawView({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <code className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300 break-all">
-                {freshToken.token}
+                {revealedToken ? freshToken.token : 'ocl_••••••••••••••••'}
+                <button type="button" className="ml-2 underline" onClick={() => setRevealedToken(!revealedToken)}>{revealedToken ? l('隐藏','Hide') : l('显示','Show')}</button>
               </code>
               <button
                 type="button"
@@ -644,18 +665,12 @@ export function OpenClawView({
                 className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
               >
                 {copiedKey === 'fresh-cfg' ? <Check className="w-3.5 h-3.5" /> : <Code2 className="w-3.5 h-3.5" />}
-                {l('复制 openclaw.json 配置', 'Copy openclaw.json')}
+                {l('高级：复制含令牌的配置片段', 'Advanced: copy config with token')}
               </button>
             </div>
-            <pre className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto">
-              {buildOpenClawConfigJson(freshToken.token)}
-            </pre>
-            <div className="text-[11px] text-slate-400 font-mono">
-              {l('安装 OpenClaw Channel 插件：', 'Install OpenClaw channel plugin: ')}{' '}
-              <span className="text-indigo-300">
-                openclaw plugins install ./extensions/openclaw-channel-nebulaloom
-              </span>
-            </div>
+            {setupSteps}
+            {bots.some(b => b.id === freshToken.botId && resolveBotConnectionState(b) === 'connected') &&
+              <p role="status" className="text-emerald-300 text-sm">{l('机器人已在线，可以开始私聊。','Bot online. Start a conversation.')}</p>}
           </div>
         )}
 
@@ -1403,7 +1418,7 @@ export function OpenClawView({
                           <div>Preflight: GET {serverOrigin}/api/openclaw/v1/preflight</div>
                           <div>Stream WS: {serverOrigin.replace(/^http/, 'ws')}/ws/openclaw?token=ocl_...</div>
                           <div>Send API : POST {serverOrigin}/api/openclaw/v1/messages</div>
-                          <div>Extension: extensions/openclaw-channel-nebulaloom</div>
+                          {setupSteps}
                         </div>
                       </div>
                     )}

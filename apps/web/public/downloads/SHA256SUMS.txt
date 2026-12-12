@@ -1,0 +1,2 @@
+d50cbfeb5d49b801df6d410725f827cc1483f2ed9d96f9cef1bb593608061fad  nebulaloom-setup.mjs
+6194bc82e87af7063545c23f116329aeb958389c8c60d8781426abea819608ea  openclaw-channel-nebulaloom-1.1.0.tgz
