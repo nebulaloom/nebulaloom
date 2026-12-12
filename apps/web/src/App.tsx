@@ -3745,7 +3745,15 @@ function AuthenticatedWorkspaceApp() {
           teamInbox={bootstrap.authMode === 'multi-user' && bootstrap.principal && bootstrap.workspaces?.length > 0 ? (
             <TeamInbox key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}`}
               bootstrap={bootstrap} inCall={Boolean(activeP2pSession || activeTytalkSession)}
-              enter={(route, workspaceId) => {
+              enter={(route, workspaceId, siteChanged) => {
+                if (siteChanged) {
+                  stopRealtimeSyncEngine();
+                  void stopNativeBackgroundPushSession();
+                  clearClientCache();
+                  clearInvitation();
+                  setWorkspaceModalOpen(false);
+                  setScanOpen(false);
+                }
                 if (workspaceId) {
                   handleWorkspaceSwitched(workspaceId);
                   setBootstrap(null);

@@ -32,6 +32,7 @@ interface MinuteActionItem {
   id: string;
   title: string;
   assigneeName?: string;
+  assigneeId?: string;
   dueDate?: string;
   priority: 'low' | 'medium' | 'high' | 'urgent';
   dispatchedTaskId?: string | null;
@@ -279,6 +280,17 @@ export function MinutesView({
   };
 
   const [review, setReview] = useState<{minuteId:string;selected:string[]} | null>(null);
+  const [owners,setOwners]=useState<Record<string,string>>({});
+  const [members,setMembers]=useState<Array<{id:string;displayName:string;username:string;isBot?:boolean}>>([]);
+  useEffect(()=>{
+    setOwners({});setMembers([]);
+    if(!review?.minuteId) return;
+    let live=true;
+    void invokePluginAction<{users:typeof members}>('official.im','list_candidates',{}).then(res=>{
+      if(live) setMembers(res.result.users.filter(u=>!u.isBot));
+    }).catch(()=>{});
+    return ()=>{live=false};
+  },[review?.minuteId,bootstrap.principal?.workspaceId]);
   const pending = activeMinute?.actionItems.filter(item=>!item.dispatchedTaskId) ?? [];
   const selected = review && activeMinute?.id === review.minuteId ? reviewSelection(pending,review.selected) : [];
   const handleDispatchTasks = async () => {
@@ -291,6 +303,7 @@ export function MinutesView({
         {
           minuteId: activeMinute.id,
           actionItemIds: selected,
+          owners:Object.fromEntries(selected.filter(id=>owners[id]).map(id=>[id,owners[id]])),
         }
       );
       setReview(null);
@@ -447,10 +460,16 @@ export function MinutesView({
                 <section role="dialog" aria-modal="true" aria-labelledby="review-title" className="w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 rounded-2xl bg-slate-900 border border-slate-700 space-y-4">
                   <h2 id="review-title" className="font-semibold">{l('核对会议行动项','Review meeting actions')}</h2>
                   <p className="text-xs text-amber-200">{l('选中项将进入团队任务，成员可看到任务内容和会议标题。建议负责人不是实际指派。','Team members can see selected tasks and the meeting title. Suggested owners are not automatically assigned.')}</p>
-                  {pending.map(item=><label key={item.id} className="flex gap-3 text-sm items-start cursor-pointer">
+                  {pending.map(item=><div key={item.id} className="space-y-1"><label className="flex gap-3 text-sm items-start cursor-pointer">
                     <input type="checkbox" disabled={!!busyAction} checked={selected.includes(item.id)} onChange={e=>setReview({minuteId:activeMinute.id,selected:e.target.checked?[...selected,item.id]:selected.filter(id=>id!==item.id)})}/>
                     <span className="min-w-0 break-words">{item.title}<small className="block text-slate-400">{[item.assigneeName,item.dueDate,item.priority].filter(Boolean).join(' · ')}</small></span>
-                  </label>)}
+                  </label>
+                    <select aria-label={l('确认负责人','Assign owner')} disabled={!!busyAction || !selected.includes(item.id)} value={owners[item.id]||''}
+                      onChange={e=>setOwners({...owners,[item.id]:e.target.value})} className="text-xs bg-slate-800 text-white rounded-lg p-2 w-full">
+                      <option value="">{l('暂不指派','Unassigned')}</option>
+                      {members.map(m=><option key={m.id} value={m.id}>{m.displayName} (@{m.username})</option>)}
+                    </select>
+                  </div>)}
                   <div className="flex gap-3 justify-end text-sm">
                     <button type="button" disabled={!!busyAction} onClick={()=>setReview(null)}>{l('取消','Cancel')}</button>
                     <button type="button" className="bg-indigo-600 rounded-xl px-4 py-2 disabled:opacity-50" disabled={!selected.length || !!busyAction} onClick={()=>void handleDispatchTasks()}>{l('确认派发','Create tasks')} ({selected.length})</button>
@@ -603,7 +622,7 @@ export function MinutesView({
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-slate-100">{item.title}</div>
                             <div className="text-[11px] text-slate-400 mt-0.5">
-                              {item.assigneeName ? `${l('建议负责人', 'Owner')}: ${item.assigneeName}` : ''}
+                              {item.assigneeName ? `${item.assigneeId ? l('负责人','Owner') : l('建议负责人','Suggested owner')}: ${item.assigneeName}` : ''}
                               {item.dueDate ? ` · ${item.dueDate}` : ''}
                             </div>
                           </div>

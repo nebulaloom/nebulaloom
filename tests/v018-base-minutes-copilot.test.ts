@@ -151,6 +151,21 @@ describe('v0.1.8 Combined Milestone: Multi-Base, AI Minutes, Tasks Subtasks & Gl
     expect(csvBody.result.csv).toContain('极光智能工厂');
   });
 
+  it('only assigns confirmed active team members and rejects an invalid batch before creating tasks',async()=>{
+    const {bundle,authHeaders}=await boot();
+    const principal=(await bundle.kernel.resolvePrincipal(authHeaders.Authorization.slice(7)))!;
+    const invoke=(action:string,data:Record<string,unknown>)=>bundle.kernel.invokeAction<any>('official.minutes',action,data,principal);
+    const {minute}=await invoke('create_minute',{title:'Owners',transcriptText:'Lee: TODO assign owner\nKay: TODO another task'});
+    const [a,b]=minute.actionItems; const minuteId=minute.id;
+    await expect(invoke('dispatch_action_items',{minuteId,owners:{[a.id]:principal.id,[b.id]:'other-tenant'}})).rejects.toThrow();
+    expect((await invoke('get_minute',{minuteId})).minute.actionItems.every((x:any)=>!x.dispatchedTaskId)).toBe(true);
+    const result=await invoke('dispatch_action_items',{minuteId,actionItemIds:[a.id],owners:{[a.id]:principal.id}});
+    const task=await bundle.kernel.invokeAction<any>('official.tasks','get_task',{taskId:result.createdTasks[0].taskId},principal);
+    expect(task.task.assigneeId).toBe(principal.id);
+    expect(result.minute.actionItems[0].assigneeName).toBe(principal.displayName);
+    expect(result.minute.actionItems[1].dispatchedTaskId).toBeFalsy();
+  });
+
   it('keeps dispatched work through retries, simultaneous clicks and AI refresh; reads live task status', async () => {
     const {bundle,authHeaders}=await boot();
     const post=async (action:string, body:Record<string,unknown>,plugin='minutes')=>{

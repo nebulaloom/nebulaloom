@@ -944,6 +944,20 @@ export const minutesPlugin = definePlugin({
       const targetIds = Array.isArray(payload.actionItemIds)
         ? new Set(payload.actionItemIds.map(String))
         : null;
+      const owners = payload.owners;
+      if (owners !== undefined && (!owners || typeof owners !== 'object' || Array.isArray(owners))) {
+        throw new Error('负责人格式无效');
+      }
+      const confirmed = new Map<string,{id:string;displayName:string}>();
+      if (owners && typeof owners === 'object' && Object.keys(owners).length) {
+        const members = await ctx.identity.getDirectoryProvider().listUsers(principal.workspaceId);
+        for (const [id,userId] of Object.entries(owners)) {
+          if (!minute.actionItems.some(item=>item.id===id) || (targetIds && !targetIds.has(id))) throw new Error('请重新核对行动项');
+          const member=members.find(u=>u.id===userId && u.workspaceId===principal.workspaceId && u.status==='active');
+          if (!member) throw new Error('负责人不在当前团队或已经停用');
+          confirmed.set(id,member);
+        }
+      }
       const minuteUri = buildResourceUri({
         workspaceId: principal.workspaceId,
         pluginId: 'official.minutes',
@@ -957,13 +971,14 @@ export const minutesPlugin = definePlugin({
         const item = nextItems[i]!;
         if (item.dispatchedTaskId) continue;
         if (targetIds && !targetIds.has(item.id)) continue;
+        const owner = confirmed.get(item.id);
         const created = await tasksCap.createTask({
           idempotencyKey: JSON.stringify(['minute',minuteId,item.id]),
           workspaceId: principal.workspaceId,
           title: item.title,
           description: `来自会议纪要「${minute.title}」${item.assigneeName ? `\n建议负责人：${item.assigneeName}` : ''}`,
-          assigneeId: item.assigneeId,
-          assigneeName: item.assigneeName,
+          assigneeId: owner?.id,
+          assigneeName: owner?.displayName,
           priority: item.priority,
           dueDate: item.dueDate,
           creatorId: principal.id,
@@ -979,7 +994,7 @@ export const minutesPlugin = definePlugin({
             principal,
           })
           .catch(() => {});
-        nextItems[i] = { ...item, dispatchedTaskId: created.id };
+        nextItems[i] = { ...item, assigneeId: owner?.id, assigneeName: owner?.displayName ?? item.assigneeName, dispatchedTaskId: created.id };
         if (!created.reused) createdTasks.push({ actionItemId: item.id, taskId: created.id, title: created.title });
       }
 
@@ -989,7 +1004,7 @@ export const minutesPlugin = definePlugin({
         if (!current) throw new Error('会议纪要不存在');
         const merged=current.actionItems.map(item=>{
           const dispatched = nextItems.find(next=>next.id===item.id && next.dispatchedTaskId);
-          return dispatched && !item.dispatchedTaskId ? {...item,dispatchedTaskId:dispatched.dispatchedTaskId} : item;
+          return dispatched && !item.dispatchedTaskId ? {...item,assigneeId:dispatched.assigneeId,assigneeName:dispatched.assigneeName,dispatchedTaskId:dispatched.dispatchedTaskId} : item;
         });
         const saved=await ctx.db.query(
           `UPDATE meeting_minutes SET action_items_json=$1,updated_at=NOW()

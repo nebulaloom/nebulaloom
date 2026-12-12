@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.6.0] - 2026-12-13
+
+- 消息中心可按需并行查看其他已登录 HTTPS 站点的未读会话；站点身份分开，切换前确认。仅在打开面板并勾选时刷新。
+- 会议行动项可逐条选择当前团队负责人；不会按 AI 推测的姓名自动派发，服务端会先验证整批负责人。
+
 ## [v1.5.0] - 2026-12-13
 
 - 会议行动项支持勾选和确认后派发，提示团队可见范围；派发前验证任务写权限。任务优先级随行动项同步。

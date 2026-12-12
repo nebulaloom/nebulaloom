@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { readOtherSites, enterOtherSite, type OtherSite } from '../lib/inbox';
+import { getActiveServerId, listServerProfiles, setActiveServerId } from '../lib/server-connection';
+import { useEffect, useState, useRef } from 'react';
 import { apiRequest, switchWorkspaceApi, type BootstrapData } from '../api';
 import { useI18n } from '../i18n';
 import { notificationTarget, visibleUnread, type TeamUnread } from '../lib/inbox';
@@ -6,13 +8,31 @@ import { notificationTarget, visibleUnread, type TeamUnread } from '../lib/inbox
 interface Props {
   bootstrap: BootstrapData;
   inCall: boolean;
-  enter: (route: string, newWorkspace?: string) => void;
+  enter: (route: string, newWorkspace?: string, siteChanged?: boolean) => void;
 }
 
 export function TeamInbox({bootstrap, inCall, enter}: Props) {
   const {l} = useI18n();
   const actor = bootstrap.principal!;
   const teams = bootstrap.workspaces;
+  const [otherSites,setOtherSites] = useState<OtherSite[]>([]);
+  const [includeOthers,setIncludeOthers] = useState(false);
+  const activeId=getActiveServerId();
+  const mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[]);
+  useEffect(()=>{
+    if(!includeOthers || !activeId) {setOtherSites([]);return;}
+    let live=true;
+    let timer:number|undefined;
+    async function read(){
+      const results=await readOtherSites(listServerProfiles(),activeId!);
+      if(!live || activeId!==getActiveServerId()) return;
+      setOtherSites(results);
+      timer=window.setTimeout(read,30000);
+    }
+    void read();
+    return ()=>{live=false;window.clearTimeout(timer)};
+  },[activeId,includeOthers]);
   const [selection,setSelection] = useState('');
   const [result,setResult] = useState<{ userId: string; items: TeamUnread[]; partial: boolean }>();
   const [failed,setFailed] = useState(false);
@@ -53,6 +73,20 @@ export function TeamInbox({bootstrap, inCall, enter}: Props) {
     } catch { setError(l('无法进入，请刷新或检查团队权限。','Unable to enter. Refresh or check team access.')); }
     finally { setBusy(false); }
   }
+  async function remote(site:OtherSite,row:TeamUnread){
+    if(inCall) return setError(l('请先结束通话。','Finish your call first.'));
+    if(!window.confirm(l(`切换到 ${site.origin} 的「${row.workspaceName}」？`, `Switch to ${row.workspaceName} on ${site.origin}?`)))return;
+    setBusy(true);setError('');
+    try {
+      const profile=await enterOtherSite(listServerProfiles(),site,row.workspaceId);
+      if(!mounted.current || getActiveServerId()!==activeId) return;
+      if(!listServerProfiles().some(p=>p.id===profile.id && p.token===profile.token && p.url===profile.url)) throw new Error();
+      setActiveServerId(profile.id);
+      if(getActiveServerId()!==profile.id) throw new Error();
+      enter(notificationTarget('/im',row.channelId),row.workspaceId,true);
+    } catch { setError(l('站点或账号发生变化，请重新登录。','Site or account changed. Sign in again.')); }
+    finally {setBusy(false)}
+  }
   return <section className="space-y-2 border-b border-slate-700 pb-3">
     <div className="flex items-center gap-2 text-xs">
       <select aria-label={l('按团队筛选','Filter teams')} value={selection} onChange={e=>setSelection(e.target.value)}
@@ -62,6 +96,18 @@ export function TeamInbox({bootstrap, inCall, enter}: Props) {
       </select>
       <button type="button" className="px-2 py-2 text-indigo-300" onClick={()=>setRefresh(x=>x+1)}>{l('刷新','Refresh')}</button>
     </div>
+    {activeId && listServerProfiles().some(p=>p.id!==activeId && p.token && p.url.startsWith('https://')) &&
+      <label className="flex items-center gap-2 text-xs text-slate-300 py-1">
+        <input type="checkbox" checked={includeOthers} disabled={busy} onChange={e=>setIncludeOthers(e.target.checked)}/>
+        {l('同时查看其他已登录站点（仅本次打开）','Include other signed-in sites for this view')}
+      </label>}
+    {includeOthers && otherSites.map(site=><div key={site.id} className="rounded-lg border border-slate-700 p-2 text-xs space-y-2">
+      <div className="text-indigo-300 break-all">{site.origin}</div>
+      <p className="text-slate-400">{site.state==='expired'?l('登录已过期','Session expired'):site.state==='offline'?l('暂不可用或版本过旧','Unavailable or outdated'):site.partial?l('部分团队不可用','Some teams unavailable'):!site.items.length?l('没有未读会话','No unread chats'):''}</p>
+      {site.items.map(row=><button type="button" key={JSON.stringify([row.workspaceId,row.channelId])} disabled={busy} onClick={()=>void remote(site,row)} className="flex gap-2 w-full p-2 bg-slate-800 rounded-lg text-left">
+        <span className="truncate flex-1 text-slate-200">{row.workspaceName} · {row.name}</span><span className="text-rose-300">{row.unreadCount}</span>
+      </button>)}
+    </div>)}
     <div aria-live="polite" className="text-xs text-slate-400">
       {failed ? l('无法获取团队未读，请检查网络和服务器版本。','Team inbox unavailable. Check connection and server version.') : !result ? l('正在读取…','Loading…') : result.partial ? l('部分团队暂不可用。','Some teams are unavailable.') : !filtered.length ? l('没有未读会话','No unread chats') : l('选择会话将进入对应团队','Opening a chat switches to its team')}
     </div>
