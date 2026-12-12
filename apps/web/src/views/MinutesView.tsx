@@ -1,3 +1,4 @@
+import { reviewSelection } from '../lib/minuteReview';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -34,6 +35,7 @@ interface MinuteActionItem {
   dueDate?: string;
   priority: 'low' | 'medium' | 'high' | 'urgent';
   dispatchedTaskId?: string | null;
+  taskStatus?: 'todo'|'in_progress'|'done';
 }
 
 interface MinuteChapter {
@@ -276,8 +278,11 @@ export function MinutesView({
     }
   };
 
-  const handleDispatchTasks = async (singleActionId?: string) => {
-    if (!activeMinute) return;
+  const [review, setReview] = useState<{minuteId:string;selected:string[]} | null>(null);
+  const pending = activeMinute?.actionItems.filter(item=>!item.dispatchedTaskId) ?? [];
+  const selected = review && activeMinute?.id === review.minuteId ? reviewSelection(pending,review.selected) : [];
+  const handleDispatchTasks = async () => {
+    if (!activeMinute || !selected.length || busyAction) return;
     setBusyAction('dispatch');
     try {
       const res = await invokePluginAction<{ dispatchedCount: number; minute: MeetingMinute }>(
@@ -285,9 +290,10 @@ export function MinutesView({
         'dispatch_action_items',
         {
           minuteId: activeMinute.id,
-          actionItemIds: singleActionId ? [singleActionId] : undefined,
+          actionItemIds: selected,
         }
       );
+      setReview(null);
       setActiveMinute(res.result.minute);
       await loadDetail(activeMinute.id);
       onToast(
@@ -436,6 +442,22 @@ export function MinutesView({
           </div>
         ) : (
           <>
+            {review?.minuteId === activeMinute.id && (
+              <div className="fixed inset-0 z-[90] bg-slate-950/80 flex items-center justify-center p-4">
+                <section role="dialog" aria-modal="true" aria-labelledby="review-title" className="w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 rounded-2xl bg-slate-900 border border-slate-700 space-y-4">
+                  <h2 id="review-title" className="font-semibold">{l('核对会议行动项','Review meeting actions')}</h2>
+                  <p className="text-xs text-amber-200">{l('选中项将进入团队任务，成员可看到任务内容和会议标题。建议负责人不是实际指派。','Team members can see selected tasks and the meeting title. Suggested owners are not automatically assigned.')}</p>
+                  {pending.map(item=><label key={item.id} className="flex gap-3 text-sm items-start cursor-pointer">
+                    <input type="checkbox" disabled={!!busyAction} checked={selected.includes(item.id)} onChange={e=>setReview({minuteId:activeMinute.id,selected:e.target.checked?[...selected,item.id]:selected.filter(id=>id!==item.id)})}/>
+                    <span className="min-w-0 break-words">{item.title}<small className="block text-slate-400">{[item.assigneeName,item.dueDate,item.priority].filter(Boolean).join(' · ')}</small></span>
+                  </label>)}
+                  <div className="flex gap-3 justify-end text-sm">
+                    <button type="button" disabled={!!busyAction} onClick={()=>setReview(null)}>{l('取消','Cancel')}</button>
+                    <button type="button" className="bg-indigo-600 rounded-xl px-4 py-2 disabled:opacity-50" disabled={!selected.length || !!busyAction} onClick={()=>void handleDispatchTasks()}>{l('确认派发','Create tasks')} ({selected.length})</button>
+                  </div>
+                </section>
+              </div>
+            )}
             {/* Top action bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/35">
               <div className="min-w-0">
@@ -465,12 +487,12 @@ export function MinutesView({
                   {busyAction === 'summarize' ? l('提炼中...', 'Summarizing...') : l('AI 重提炼', 'AI Refresh')}
                 </button>
                 <button
-                  onClick={() => void handleDispatchTasks()}
-                  disabled={busyAction !== null}
+                  onClick={() => setReview({minuteId:activeMinute.id,selected:pending.map(item=>item.id)})}
+                  disabled={busyAction !== null || !pending.length}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
                 >
                   <CheckSquare className="h-3.5 w-3.5" />
-                  {l('批量派发待办', 'Dispatch Tasks')}
+                  {l('审核并派发', 'Review tasks')} ({pending.length})
                 </button>
                 <button
                   onClick={() => void handleExportDoc()}
@@ -587,14 +609,14 @@ export function MinutesView({
                           </div>
                           {item.dispatchedTaskId ? (
                             <button
-                              onClick={() => onNavigate('/tasks')}
+                              onClick={() => onNavigate(`/tasks?task=${encodeURIComponent(item.dispatchedTaskId!)}`)}
                               className="shrink-0 rounded-md bg-emerald-500/20 border border-emerald-500/35 px-2 py-1 text-[11px] text-emerald-300"
                             >
-                              ✓ {l('已入待办', 'Dispatched')}
+                              {item.taskStatus === 'done' ? l('✓ 已完成','✓ Done') : item.taskStatus === 'in_progress' ? l('进行中','In progress') : item.taskStatus === 'todo' ? l('待处理','To do') : l('查看任务','Open task')}
                             </button>
                           ) : (
                             <button
-                              onClick={() => void handleDispatchTasks(item.id)}
+                              disabled={!!busyAction} onClick={() => setReview({minuteId:activeMinute.id,selected:[item.id]})}
                               className="shrink-0 rounded-md bg-indigo-600/80 hover:bg-indigo-500 px-2.5 py-1 text-[11px] text-white"
                             >
                               {l('派发待办', 'Send Task')}

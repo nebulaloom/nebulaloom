@@ -151,6 +151,34 @@ describe('v0.1.8 Combined Milestone: Multi-Base, AI Minutes, Tasks Subtasks & Gl
     expect(csvBody.result.csv).toContain('极光智能工厂');
   });
 
+  it('keeps dispatched work through retries, simultaneous clicks and AI refresh; reads live task status', async () => {
+    const {bundle,authHeaders}=await boot();
+    const post=async (action:string, body:Record<string,unknown>,plugin='minutes')=>{
+      const res=await bundle.app.request(`/api/plugins/official.${plugin}/actions/${action}`,{method:'POST',headers:authHeaders,body:JSON.stringify(body)});
+      expect(res.status).toBe(200);
+      return (await res.json() as any).result;
+    };
+    const {minute}=await post('create_minute',{title:'Daily',transcriptText:'00:01 Lee: TODO urgent test follow up'});
+    const minuteId=minute.id;
+    const first=minute.actionItems[0];expect(first).toBeTruthy();
+    const args={minuteId,actionItemIds:[first.id]};
+    const results=await Promise.all([post('dispatch_action_items',args),post('dispatch_action_items',args)]);
+    const tasks=(await post('list_tasks',{},'tasks')).tasks.filter((x:any)=>x.title===first.title);
+    expect(tasks).toHaveLength(1);expect(tasks[0].priority).toBe('p0');
+    expect(results.flatMap(r=>r.createdTasks)).toHaveLength(1);
+    const taskId=tasks[0].id;
+    await post('update_status',{taskId,status:'done'},'tasks');
+    await post('ai_summarize_minute',{minuteId});
+    const detail=await post('get_minute',{minuteId});
+    expect(detail.minute.actionItems).toContainEqual(expect.objectContaining({dispatchedTaskId:taskId,taskStatus:'done'}));
+    expect((await post('dispatch_action_items',{minuteId})).dispatchedCount).toBe(0);
+    const actor=await bundle.kernel.resolvePrincipal(authHeaders.Authorization.slice(7));
+    const limited={...actor!,roles:['member'],permissions:['minutes.read','minutes.write'],isServerAdmin:false};
+    await expect(bundle.kernel.invokeAction('official.minutes','dispatch_action_items',args,limited)).rejects.toThrow();
+    const restricted=await bundle.kernel.invokeAction<any>('official.minutes','get_minute',{minuteId},limited);
+    expect(restricted.minute.actionItems[0].taskStatus).toBeUndefined();
+  });
+
   it('runs AI Meeting Minutes, Tasks subtasks + calendar sync, and Global AI Copilot RAG citations', async () => {
     const { bundle, authHeaders } = await boot();
 

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   buildResourceUri,
   type A2UiPageDocument,
@@ -364,8 +364,9 @@ export const tasksPlugin = definePlugin({
 
     const createTaskCore = async (
       payload: Record<string, unknown>,
-      principal: Principal
-    ): Promise<{ task: ReturnType<typeof formatTask> }> => {
+      principal: Principal,
+      idempotencyKey?: string
+    ): Promise<{ task: ReturnType<typeof formatTask>; reused?: boolean }> => {
       ctx.security.assertPermission(principal, 'tasks.write');
       const title = String(payload.title ?? '').trim();
       if (!title) throw new Error('任务标题不能为空');
@@ -375,7 +376,9 @@ export const tasksPlugin = definePlugin({
       const channelId = payload.channelId ? String(payload.channelId).trim() : null;
       const assignee = await resolveAssignee(principal.workspaceId, payload.assigneeId);
 
-      const id = `tsk_${randomUUID().slice(0, 8)}`;
+      const id = idempotencyKey
+        ? 'tsk_' + createHash('sha256').update(JSON.stringify([principal.workspaceId,idempotencyKey])).digest('hex').slice(0,32)
+        : `tsk_${randomUUID().slice(0, 8)}`;
       const cardId = channelId ? `card_${id}` : null;
 
       const hookOut = await ctx.hooks.emit(
@@ -384,10 +387,10 @@ export const tasksPlugin = definePlugin({
         principal
       );
 
-      await ctx.db.query(
+      const inserted = await ctx.db.query<TaskRow>(
         `INSERT INTO tasks
           (id, workspace_id, title, description, priority, status, assignee_id, assignee_name, due_date, channel_id, card_id, created_by, created_by_name)
-         VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9,$10,$11,$12)`,
+         VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9,$10,$11,$12) ${idempotencyKey ? 'ON CONFLICT (id) DO NOTHING' : ''} RETURNING *`,
         [
           id,
           principal.workspaceId,
@@ -404,7 +407,12 @@ export const tasksPlugin = definePlugin({
         ]
       );
 
-      const [row] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [id]);
+      const row = inserted[0];
+      if (!row) {
+        const [existing] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 AND workspace_id=$2',[id,principal.workspaceId]);
+        if (!existing) throw new Error('任务已被移除，请刷新后重试');
+        return {task:formatTask(existing),reused:true};
+      }
 
       if (row && channelId && cardId) {
         const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
@@ -549,14 +557,15 @@ export const tasksPlugin = definePlugin({
             title: input.title,
             description: input.description,
             assigneeId: input.assigneeId,
-            priority: input.priority,
+            priority: ({urgent:'p0',high:'p1',medium:'p2',low:'p3'} as const)[input.priority ?? 'medium'],
             dueDate: input.dueDate,
             channelId: input.channelId,
             sourceUri: input.sourceUri,
           },
-          syntheticPrincipal
+          syntheticPrincipal, input.idempotencyKey
         );
         return {
+          reused: res.reused,
           id: res.task.id,
           title: res.task.title,
           status: res.task.status,

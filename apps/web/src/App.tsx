@@ -213,6 +213,7 @@ function detectInitialRoute(): string {
   const search = window.location.search || '';
   if (path === '/' || path === '/index.html') return '/home';
   const knownPrefixes = [
+    '/minutes', '/tasks',
     '/home',
     '/im',
     '/docs',
@@ -3522,6 +3523,7 @@ function AuthenticatedWorkspaceApp() {
           )}
           {(routePath === '/tasks' || (isCustomRoute && customPluginId === 'official.tasks')) && (
             <TasksView
+              initialTaskId={routeParams.get('task') || undefined}
               key={`tasks-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}

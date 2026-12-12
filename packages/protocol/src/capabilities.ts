@@ -290,6 +290,7 @@ export interface DocsCapabilityV1 {
 /** cap:tasks/v1 — Standard collaborative tasks & Kanban capability */
 export interface TasksCapabilityV1 {
   createTask(input: {
+    idempotencyKey?: string;
     workspaceId: string;
     title: string;
     description?: string;
@@ -303,6 +304,7 @@ export interface TasksCapabilityV1 {
     channelId?: string;
   }): Promise<{
     id: string;
+    reused?: boolean;
     title: string;
     status: string;
     uri: string;

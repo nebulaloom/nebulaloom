@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.5.0] - 2026-12-13
+
+- 会议行动项支持勾选和确认后派发，提示团队可见范围；派发前验证任务写权限。任务优先级随行动项同步。
+- 相同行动项并发派发只创建一个任务，AI 重新提炼保留已派发事项。纪要显示任务进度，可直接跳到对应待办。
+
 ## [v1.4.0] - 2026-12-13
 
 - 设置新增站点管理员升级前检查：核对本地更新镜像、目标版本、插件约束和备份记录。检查不会修改服务器。

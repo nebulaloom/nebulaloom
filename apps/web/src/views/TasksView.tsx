@@ -60,12 +60,14 @@ export function TasksView({
   realtimeTick,
   onNavigate,
   onToast,
+  initialTaskId,
   autoOpenCreate = false,
 }: {
   bootstrap: BootstrapData;
   realtimeTick: number;
   onNavigate: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
+  initialTaskId?: string;
   autoOpenCreate?: boolean;
 }) {
   const { l, localizeText } = useI18n();
@@ -94,6 +96,9 @@ export function TasksView({
   const [loading, setLoading] = useState(!cachedTasks);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  useEffect(() => {
+    if(initialTaskId) setSelectedTaskId(initialTaskId);
+  },[initialTaskId]);
   const [selectedLinks, setSelectedLinks] = useState<LinkedEntity[]>([]);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
 

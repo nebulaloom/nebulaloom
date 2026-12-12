@@ -295,7 +295,7 @@ export const minutesPlugin = definePlugin({
           riskLevel: 'write',
         },
       ],
-      request: ['tasks.write', 'docs.write', 'im.message.send'],
+      request: ['tasks.read', 'tasks.write', 'docs.write', 'im.message.send'],
     },
     database: { isolatedSchema: true },
     ui: {
@@ -445,6 +445,14 @@ export const minutesPlugin = definePlugin({
       return rows[0] ? rowToMinute(rows[0]) : null;
     };
 
+    // Retain dispatched tasks even when the model rewrites or omits an action.
+    const mergeDispatched = (previous: MinuteActionItem[], incoming: MinuteActionItem[]) => {
+      const kept = previous.filter(item => item.dispatchedTaskId);
+      const keys = new Set(kept.map(item => item.title.trim().toLowerCase()));
+      return [...kept, ...incoming.filter(item => !kept.some(k => k.id === item.id) &&
+        !keys.has(item.title.trim().toLowerCase())).map(({dispatchedTaskId, ...item}) => item)];
+    };
+
     const runSmartSummarize = async (title: string, segments: MinuteSegment[]) => {
       const fallback = extractDeterministicSummary(title, segments);
       const ai = ctx.capabilities.get<AiGatewayCapabilityV1>('cap:ai-gateway/v1');
@@ -477,7 +485,7 @@ export const minutesPlugin = definePlugin({
             keywords: Array.isArray(parsed.keywords) ? parsed.keywords.map(String).slice(0, 8) : fallback.keywords,
             chapters: Array.isArray(parsed.chapters) && parsed.chapters.length > 0 ? parsed.chapters : fallback.chapters,
             actionItems: Array.isArray(parsed.actionItems)
-              ? parsed.actionItems.map((a) => ({
+              ? parsed.actionItems.map((a): MinuteActionItem => ({
                   id: `act_${randomUUID().slice(0, 6)}`,
                   title: String(a.title ?? '').trim() || '待跟进事项',
                   assigneeName: a.assigneeName ? String(a.assigneeName) : undefined,
@@ -787,6 +795,14 @@ export const minutesPlugin = definePlugin({
         ...lk,
         preview: lk.fromUri === selfUri ? lk.toPreview : lk.fromPreview,
       }));
+      if (ctx.security.checkPermission(principal,'tasks.read').allowed) {
+        for (const item of minute.actionItems) {
+          if (!item.dispatchedTaskId) continue;
+          const detail = await ctx.actions.invoke<{task:{status:string}}>('official.tasks','get_task',
+            {taskId:item.dispatchedTaskId},principal).catch(()=>null);
+          if (detail) Object.assign(item,{taskStatus:detail.task.status});
+        }
+      }
       return { minute, uri: selfUri, linkedEntities };
     });
 
@@ -860,15 +876,15 @@ export const minutesPlugin = definePlugin({
       const summary = payload.summary !== undefined ? String(payload.summary) : minute.summary;
       const segments = Array.isArray(payload.segments) ? (payload.segments as MinuteSegment[]) : minute.segments;
       const actionItems = Array.isArray(payload.actionItems)
-        ? (payload.actionItems as MinuteActionItem[])
+        ? mergeDispatched(minute.actionItems,payload.actionItems as MinuteActionItem[])
         : minute.actionItems;
       const decisions = Array.isArray(payload.decisions) ? payload.decisions.map(String) : minute.decisions;
       const risks = Array.isArray(payload.risks) ? payload.risks.map(String) : minute.risks;
 
-      await ctx.db.query(
+      const written = await ctx.db.query(
         `UPDATE meeting_minutes
          SET title = $1, summary = $2, segments_json = $3, action_items_json = $4, decisions_json = $5, risks_json = $6, updated_at = NOW()
-         WHERE id = $7 AND workspace_id = $8`,
+         WHERE id = $7 AND workspace_id = $8 AND action_items_json = $9 RETURNING id`,
         [
           title,
           summary,
@@ -878,8 +894,10 @@ export const minutesPlugin = definePlugin({
           JSON.stringify(risks),
           minuteId,
           principal.workspaceId,
+          JSON.stringify(minute.actionItems),
         ]
       );
+      if(!written.length) throw new Error('行动项已更新，请刷新后重试');
       ctx.events.publish('minutes.updated', { action: 'updated', minuteId }, undefined, principal.workspaceId);
       return { minute: await loadMinute(principal.workspaceId, minuteId) };
     });
@@ -891,10 +909,11 @@ export const minutesPlugin = definePlugin({
       if (!minute) throw new Error('会议纪要不存在');
       await assertCanAccessMinute(minute, principal);
       const extracted = await runSmartSummarize(minute.title, minute.segments);
-      await ctx.db.query(
+      extracted.actionItems = mergeDispatched(minute.actionItems, extracted.actionItems);
+      const written = await ctx.db.query(
         `UPDATE meeting_minutes
          SET summary = $1, decisions_json = $2, risks_json = $3, chapters_json = $4, keywords_json = $5, action_items_json = $6, status = 'ready', updated_at = NOW()
-         WHERE id = $7 AND workspace_id = $8`,
+         WHERE id = $7 AND workspace_id = $8 AND action_items_json = $9 RETURNING id`,
         [
           extracted.summary,
           JSON.stringify(extracted.decisions),
@@ -904,13 +923,16 @@ export const minutesPlugin = definePlugin({
           JSON.stringify(extracted.actionItems),
           minuteId,
           principal.workspaceId,
+          JSON.stringify(minute.actionItems),
         ]
       );
+      if(!written.length) throw new Error('行动项已更新，请刷新后重试');
       ctx.events.publish('minutes.updated', { action: 'summarized', minuteId }, undefined, principal.workspaceId);
       return { minute: await loadMinute(principal.workspaceId, minuteId) };
     });
 
     ctx.actions.register('dispatch_action_items', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
       ctx.security.assertPermission(principal, 'minutes.write');
       const minuteId = String(payload.minuteId ?? '').trim();
       const minute = await loadMinute(principal.workspaceId, minuteId);
@@ -936,6 +958,7 @@ export const minutesPlugin = definePlugin({
         if (item.dispatchedTaskId) continue;
         if (targetIds && !targetIds.has(item.id)) continue;
         const created = await tasksCap.createTask({
+          idempotencyKey: JSON.stringify(['minute',minuteId,item.id]),
           workspaceId: principal.workspaceId,
           title: item.title,
           description: `来自会议纪要「${minute.title}」${item.assigneeName ? `\n建议负责人：${item.assigneeName}` : ''}`,
@@ -957,13 +980,24 @@ export const minutesPlugin = definePlugin({
           })
           .catch(() => {});
         nextItems[i] = { ...item, dispatchedTaskId: created.id };
-        createdTasks.push({ actionItemId: item.id, taskId: created.id, title: created.title });
+        if (!created.reused) createdTasks.push({ actionItemId: item.id, taskId: created.id, title: created.title });
       }
 
-      await ctx.db.query(
-        'UPDATE meeting_minutes SET action_items_json = $1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
-        [JSON.stringify(nextItems), minuteId, principal.workspaceId]
-      );
+      // Merge independently dispatched rows under concurrent requests without overwriting other edits.
+      for (let attempt=0;attempt<5;attempt++) {
+        const current = await loadMinute(principal.workspaceId,minuteId);
+        if (!current) throw new Error('会议纪要不存在');
+        const merged=current.actionItems.map(item=>{
+          const dispatched = nextItems.find(next=>next.id===item.id && next.dispatchedTaskId);
+          return dispatched && !item.dispatchedTaskId ? {...item,dispatchedTaskId:dispatched.dispatchedTaskId} : item;
+        });
+        const saved=await ctx.db.query(
+          `UPDATE meeting_minutes SET action_items_json=$1,updated_at=NOW()
+           WHERE id=$2 AND workspace_id=$3 AND action_items_json=$4 RETURNING id`,
+          [JSON.stringify(merged),minuteId,principal.workspaceId,JSON.stringify(current.actionItems)]);
+        if(saved.length) break;
+        if(attempt===4) throw new Error('纪要有并发修改，请刷新重试');
+      }
       ctx.events.publish('minutes.updated', { action: 'tasks_dispatched', minuteId }, undefined, principal.workspaceId);
       return {
         dispatchedCount: createdTasks.length,
@@ -1124,10 +1158,11 @@ export const minutesPlugin = definePlugin({
       if (!minute) throw new Error('会议纪要不存在');
       await assertCanAccessMinute(minute, principal);
       const extracted = await runSmartSummarize(minute.title, minute.segments);
-      await ctx.db.query(
+      extracted.actionItems = mergeDispatched(minute.actionItems, extracted.actionItems);
+      const written = await ctx.db.query(
         `UPDATE meeting_minutes
          SET summary = $1, decisions_json = $2, risks_json = $3, chapters_json = $4, keywords_json = $5, action_items_json = $6, updated_at = NOW()
-         WHERE id = $7 AND workspace_id = $8`,
+         WHERE id = $7 AND workspace_id = $8 AND action_items_json = $9 RETURNING id`,
         [
           extracted.summary,
           JSON.stringify(extracted.decisions),
@@ -1137,8 +1172,10 @@ export const minutesPlugin = definePlugin({
           JSON.stringify(extracted.actionItems),
           minuteId,
           principal.workspaceId,
+          JSON.stringify(minute.actionItems),
         ]
       );
+      if(!written.length) throw new Error('行动项已更新，请刷新后重试');
       return { minuteId, ...extracted };
     });
   },
