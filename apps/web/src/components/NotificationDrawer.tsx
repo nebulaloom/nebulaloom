@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { filterInbox, type InboxFilter } from '../lib/inbox';
 import { Bell, CheckCheck, Trash2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 
@@ -8,6 +10,7 @@ export interface NotificationItem {
   body: string;
   route: string;
   read: boolean;
+  mentioned?: boolean;
   timestamp: string;
 }
 
@@ -27,7 +30,13 @@ export function NotificationDrawer({
   onClickItem: (item: NotificationItem) => void;
 }) {
   const { l } = useI18n();
+  const [filter, setFilter] = useState<InboxFilter>('all');
   if (!open) return null;
+  const visible = filterInbox(items, filter);
+  const tabs: [InboxFilter, string][] = [
+    ['all', l('全部', 'All')], ['unread', l('未读', 'Unread')],
+    ['mentions', l('@我', 'Mentions')], ['apps', l('应用', 'Apps')],
+  ];
 
   return (
     <div
@@ -67,8 +76,14 @@ export function NotificationDrawer({
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-1 px-3 py-2 border-b border-slate-800">
+          {tabs.map(([id, label]) => <button key={id} type="button" aria-pressed={id === filter}
+            onClick={() => setFilter(id)} className={`rounded-lg px-3 py-2 text-xs ${filter === id ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+            {label} {id === 'unread' && filterInbox(items, id).length}
+          </button>)}
+        </div>
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          {items.length === 0 ? (
+          {visible.length === 0 ? (
             <div className="text-center py-12 text-xs text-slate-500">
               {l(
                 '暂无新通知。群消息、审批动态、任务变更、文档批注与会议邀请会在此实时汇聚。',
@@ -76,7 +91,7 @@ export function NotificationDrawer({
               )}
             </div>
           ) : (
-            items.map((item) => (
+            visible.map((item) => (
               <button
                 key={item.id}
                 onClick={() => onClickItem(item)}
@@ -92,7 +107,7 @@ export function NotificationDrawer({
                 </div>
                 <div className="text-[11px] text-slate-400 line-clamp-2">{item.body}</div>
                 <div className="text-[10px] font-mono text-slate-500">
-                  {new Date(item.timestamp).toLocaleTimeString()} · {item.topic}
+                  {new Date(item.timestamp).toLocaleTimeString()}{item.mentioned && l(' · 提到了你', ' · Mentioned you')}
                 </div>
               </button>
             ))

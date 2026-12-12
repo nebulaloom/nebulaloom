@@ -120,6 +120,7 @@ import { useTheme } from './theme';
 import { useCategorizedNavigation } from './lib/nav-preferences';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { IncomingCallModal, type IncomingCallInvite } from './components/IncomingCallModal';
+import { notificationTarget, mentionsMe } from './lib/inbox';
 import { NotificationDrawer, type NotificationItem } from './components/NotificationDrawer';
 import { NebulaLoomLogo } from './components/NebulaLoomLogo';
 import { LocaleSelector } from './components/LocaleSelector';
@@ -1093,7 +1094,8 @@ function AuthenticatedWorkspaceApp() {
             topic: ev.topic,
             title,
             body,
-            route: targetRoute,
+            route: notificationTarget(targetRoute, p.channelId),
+            mentioned: mentionsMe(p.mentions, bootstrap.principal!),
             read: false,
             timestamp: new Date().toISOString(),
           },
@@ -1341,6 +1343,8 @@ function AuthenticatedWorkspaceApp() {
    */
   const handleLogout = (options?: { notice?: string; openServerGate?: boolean }) => {
     clearInvitation();
+    setNotifications([]);
+    setNotifOpen(false);
     const oldToken = getActiveServerToken();
     const logoutUrl = resolveApiUrl('/api/auth/logout');
     const bootstrapUrl = resolveApiUrl('/api/bootstrap');
