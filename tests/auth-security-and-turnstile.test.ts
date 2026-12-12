@@ -332,4 +332,206 @@ describe('Auth Security Hardening: Dual-Dimension Brute-Force Protection & Optio
       else process.env.NEBULALOOM_HUB_SIGNUP_RATE_LIMIT = prevRegLim;
     }
   });
+
+  it('Allows Server Super-Admin to configure & test Turnstile live via Vault API (hot-reload, secret masked, tenant-isolated, env force-disable escape hatch)', async () => {
+    const prevPublicSignup = process.env.NEBULALOOM_PUBLIC_SIGNUP;
+    const prevForceDisable = process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE;
+    process.env.NEBULALOOM_PUBLIC_SIGNUP = 'true';
+    delete process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE;
+
+    const mockVerify: typeof fetch = async (_url, init) => {
+      const params = new URLSearchParams(String(init?.body ?? ''));
+      const secret = params.get('secret') ?? '';
+      const tok = params.get('response') ?? '';
+      if (secret !== '0x4AAAAAA_vault_secret_valid') {
+        return new Response(
+          JSON.stringify({ success: false, 'error-codes': ['invalid-input-secret'] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (tok === 'valid-live-token') {
+        return new Response(
+          JSON.stringify({ success: true, hostname: 'app.nebulaloom.com' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ success: false, 'error-codes': ['invalid-input-response'] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const bundle = await createNebulaLoomServer({
+      autoEnablePlugins: ['official.auth-org'],
+      turnstileSiteKey: '',
+      turnstileSecretKey: '',
+      turnstileVerifyFn: mockVerify,
+    });
+
+    try {
+      const setupRes = await bundle.app.request('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'rootadmin', displayName: 'Root Admin', password: 'RootPassword123!' }),
+      });
+      expect(setupRes.status).toBe(200);
+      const adminToken = ((await setupRes.json()) as { session: { token: string } }).session.token;
+
+      // Register a normal non-superadmin tenant user first (while Turnstile is still off)
+      const userRegRes = await bundle.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'tenantowner', password: 'Password123!' }),
+      });
+      expect(userRegRes.status).toBe(201);
+      const tenantToken = ((await userRegRes.json()) as { session: { token: string } }).session.token;
+
+      // Non-superadmin tenant owner MUST be blocked from reading or changing server auth protection
+      const forbiddenGet = await bundle.app.request('/api/security/auth-protection', {
+        headers: { authorization: `Bearer ${tenantToken}` },
+      });
+      expect(forbiddenGet.status).toBe(403);
+      const forbiddenPut = await bundle.app.request('/api/security/auth-protection', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tenantToken}` },
+        body: JSON.stringify({ turnstileEnabled: true }),
+      });
+      expect(forbiddenPut.status).toBe(403);
+
+      // Default state: Turnstile off
+      const initGet = await bundle.app.request('/api/security/auth-protection', {
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(initGet.status).toBe(200);
+      const initCfg = (await initGet.json()) as {
+        config: { turnstileEnabled: boolean; hasTurnstileSecret: boolean; source: string };
+      };
+      expect(initCfg.config.turnstileEnabled).toBe(false);
+      expect(initCfg.config.hasTurnstileSecret).toBe(false);
+      expect(initCfg.config.source).toBe('default');
+
+      // Enabling without keys must fail with 400
+      const emptyEnable = await bundle.app.request('/api/security/auth-protection', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ turnstileEnabled: true }),
+      });
+      expect(emptyEnable.status).toBe(400);
+
+      // Anti-lockout test endpoint detects invalid secret vs valid secret + live token
+      const badTest = await bundle.app.request('/api/security/auth-protection/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ turnstileSecretKey: 'wrong-secret' }),
+      });
+      expect(badTest.status).toBe(200);
+      expect(((await badTest.json()) as { ok: boolean; secretValid: boolean }).secretValid).toBe(false);
+
+      const probeTest = await bundle.app.request('/api/security/auth-protection/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ turnstileSecretKey: '0x4AAAAAA_vault_secret_valid' }),
+      });
+      expect(probeTest.status).toBe(200);
+      const probeJson = (await probeTest.json()) as { ok: boolean; secretValid: boolean; mode: string };
+      expect(probeJson.ok).toBe(true);
+      expect(probeJson.secretValid).toBe(true);
+      expect(probeJson.mode).toBe('probe');
+
+      const liveTest = await bundle.app.request('/api/security/auth-protection/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          turnstileSecretKey: '0x4AAAAAA_vault_secret_valid',
+          turnstileToken: 'valid-live-token',
+        }),
+      });
+      expect(liveTest.status).toBe(200);
+      const liveJson = (await liveTest.json()) as { ok: boolean; hostname: string };
+      expect(liveJson.ok).toBe(true);
+      expect(liveJson.hostname).toBe('app.nebulaloom.com');
+
+      // Save Turnstile config via admin API -> encrypted in Vault & hot-reloaded immediately!
+      const saveRes = await bundle.app.request('/api/security/auth-protection', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          turnstileEnabled: true,
+          turnstileSiteKey: '0x4AAAAAA_vault_site_key',
+          turnstileSecretKey: '0x4AAAAAA_vault_secret_valid',
+          turnstileLoginMode: 'adaptive',
+          loginRateLimitPerMin: 25,
+          loginMaxFailures: 6,
+          loginLockMinutes: 15,
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+      const saveText = await saveRes.text();
+      // Raw secret must NEVER be returned in API responses
+      expect(saveText).not.toContain('0x4AAAAAA_vault_secret_valid');
+      const saveJson = JSON.parse(saveText) as {
+        config: { turnstileEnabled: boolean; hasTurnstileSecret: boolean; source: string; turnstileSiteKey: string };
+      };
+      expect(saveJson.config.turnstileEnabled).toBe(true);
+      expect(saveJson.config.hasTurnstileSecret).toBe(true);
+      expect(saveJson.config.source).toBe('vault');
+
+      // Public /api/auth/config immediately reflects live Vault config without restart
+      const pubCfg = (await (await bundle.app.request('/api/auth/config')).json()) as {
+        turnstile: { enabled: boolean; siteKey: string | null; loginMode: string };
+      };
+      expect(pubCfg.turnstile).toEqual({
+        enabled: true,
+        siteKey: '0x4AAAAAA_vault_site_key',
+        loginMode: 'adaptive',
+      });
+
+      // Public registration now enforces Turnstile immediately!
+      const regBlocked = await bundle.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'newuser1', password: 'Password123!' }),
+      });
+      expect(regBlocked.status).toBe(403);
+
+      const regAllowed = await bundle.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'newuser1',
+          password: 'Password123!',
+          turnstileToken: 'valid-live-token',
+        }),
+      });
+      expect(regAllowed.status).toBe(201);
+
+      // Updating mode while omitting secretKey preserves the existing Vault secret
+      const updateMode = await bundle.app.request('/api/security/auth-protection', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ turnstileLoginMode: 'always' }),
+      });
+      expect(updateMode.status).toBe(200);
+      const modeJson = (await updateMode.json()) as {
+        config: { turnstileEnabled: boolean; hasTurnstileSecret: boolean; turnstileLoginMode: string };
+      };
+      expect(modeJson.config.turnstileEnabled).toBe(true);
+      expect(modeJson.config.hasTurnstileSecret).toBe(true);
+      expect(modeJson.config.turnstileLoginMode).toBe('always');
+
+      // Emergency env escape hatch overrides Vault immediately
+      process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE = 'true';
+      const forcedOffCfg = (await (await bundle.app.request('/api/auth/config')).json()) as {
+        turnstile: { enabled: boolean; siteKey: string | null };
+      };
+      expect(forcedOffCfg.turnstile.enabled).toBe(false);
+      expect(forcedOffCfg.turnstile.siteKey).toBeNull();
+    } finally {
+      if (prevPublicSignup === undefined) delete process.env.NEBULALOOM_PUBLIC_SIGNUP;
+      else process.env.NEBULALOOM_PUBLIC_SIGNUP = prevPublicSignup;
+      if (prevForceDisable === undefined) delete process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE;
+      else process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE = prevForceDisable;
+      await bundle.kernel.close();
+    }
+  });
 });

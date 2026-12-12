@@ -503,31 +503,188 @@ export async function createNebulaLoomServer(
   };
 
   // ==================== Auth Security & Optional Cloudflare Turnstile ====================
-  const turnstileSiteKey = (options.turnstileSiteKey ?? process.env.NEBULALOOM_TURNSTILE_SITE_KEY ?? '').trim();
-  const turnstileSecretKey = (options.turnstileSecretKey ?? process.env.NEBULALOOM_TURNSTILE_SECRET_KEY ?? '').trim();
-  const turnstileEnabled = Boolean(turnstileSiteKey && turnstileSecretKey);
-  const rawTurnstileMode = (options.turnstileLoginMode ?? process.env.NEBULALOOM_TURNSTILE_LOGIN_MODE ?? 'adaptive')
+  const VAULT_AUTH_PROTECTION_KEY = 'core.auth_protection.config.v1';
+
+  interface AuthProtectionStoredConfig {
+    turnstileEnabled?: boolean;
+    turnstileSiteKey?: string;
+    turnstileSecretKey?: string;
+    turnstileLoginMode?: 'adaptive' | 'always';
+    turnstileAdaptiveThreshold?: number;
+    turnstileAllowNativeFallback?: boolean;
+    loginRateLimitPerMin?: number;
+    loginMaxFailures?: number;
+    loginLockMinutes?: number;
+    updatedAt?: string;
+    updatedBy?: string;
+  }
+
+  const envTurnstileSiteKey = (options.turnstileSiteKey ?? process.env.NEBULALOOM_TURNSTILE_SITE_KEY ?? '').trim();
+  const envTurnstileSecretKey = (options.turnstileSecretKey ?? process.env.NEBULALOOM_TURNSTILE_SECRET_KEY ?? '').trim();
+  const rawEnvTurnstileMode = (options.turnstileLoginMode ?? process.env.NEBULALOOM_TURNSTILE_LOGIN_MODE ?? 'adaptive')
     .trim()
     .toLowerCase();
-  const turnstileLoginMode: 'adaptive' | 'always' = rawTurnstileMode === 'always' ? 'always' : 'adaptive';
-  const turnstileAllowNativeFallback =
+  const envTurnstileLoginMode: 'adaptive' | 'always' =
+    rawEnvTurnstileMode === 'always' ? 'always' : 'adaptive';
+  const envTurnstileAllowNativeFallback =
     options.turnstileAllowNativeFallback ??
     process.env.NEBULALOOM_TURNSTILE_ALLOW_NATIVE_FALLBACK !== 'false';
   const turnstileVerifyFetch = options.turnstileVerifyFn ?? fetch;
-  const turnstilePublicConfig = {
-    enabled: turnstileEnabled,
-    siteKey: turnstileEnabled ? turnstileSiteKey : null,
-    loginMode: turnstileLoginMode,
+
+  const envLoginRateLimitPerMin =
+    options.loginRateLimitPerMin ?? Number(process.env.NEBULALOOM_LOGIN_RATE_LIMIT ?? 15);
+  const envLoginMaxFailures =
+    options.loginMaxFailures ?? Number(process.env.NEBULALOOM_LOGIN_MAX_FAILURES ?? 5);
+  const envLoginLockMinutes =
+    options.loginLockMinutes ?? Number(process.env.NEBULALOOM_LOGIN_LOCK_MINUTES ?? 10);
+  const envTurnstileAdaptiveThreshold =
+    options.turnstileAdaptiveThreshold ?? Number(process.env.NEBULALOOM_TURNSTILE_ADAPTIVE_THRESHOLD ?? 3);
+
+  let cachedVaultAuthProtection: AuthProtectionStoredConfig | null = null;
+  let authProtectionLoadedAt = 0;
+  const AUTH_PROTECTION_CACHE_TTL_MS = 15_000;
+
+  const loadVaultAuthProtection = async (force = false): Promise<void> => {
+    const now = Date.now();
+    if (!force && authProtectionLoadedAt > 0 && now - authProtectionLoadedAt < AUTH_PROTECTION_CACHE_TTL_MS) {
+      return;
+    }
+    try {
+      const raw = await kernel.vault.getSecret('core', VAULT_AUTH_PROTECTION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AuthProtectionStoredConfig;
+        cachedVaultAuthProtection = parsed && typeof parsed === 'object' ? parsed : null;
+      } else {
+        cachedVaultAuthProtection = null;
+      }
+    } catch {
+      // Keep previous cached config on transient read failure
+    }
+    authProtectionLoadedAt = now;
+  };
+  await loadVaultAuthProtection(true);
+
+  const maskSecretValue = (secret: string): string | null => {
+    const clean = secret.trim();
+    if (!clean) return null;
+    if (clean.length > 14) {
+      return `${clean.slice(0, 8)}...${clean.slice(-4)}`;
+    }
+    return '••••••••';
   };
 
-  const loginRateLimitPerMin =
-    options.loginRateLimitPerMin ?? Number(process.env.NEBULALOOM_LOGIN_RATE_LIMIT ?? 15);
-  const loginMaxFailures =
-    options.loginMaxFailures ?? Number(process.env.NEBULALOOM_LOGIN_MAX_FAILURES ?? 5);
-  const loginLockMinutes =
-    options.loginLockMinutes ?? Number(process.env.NEBULALOOM_LOGIN_LOCK_MINUTES ?? 10);
-  const turnstileAdaptiveThreshold =
-    options.turnstileAdaptiveThreshold ?? Number(process.env.NEBULALOOM_TURNSTILE_ADAPTIVE_THRESHOLD ?? 3);
+  const clampInt = (val: unknown, fallback: number, min: number, max: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const getEffectiveAuthProtection = () => {
+    const v = cachedVaultAuthProtection;
+    const forceDisabledByEnv = process.env.NEBULALOOM_TURNSTILE_FORCE_DISABLE === 'true';
+    const siteKey = (
+      v?.turnstileSiteKey !== undefined ? v.turnstileSiteKey : envTurnstileSiteKey
+    ).trim();
+    const secretKey = (
+      v?.turnstileSecretKey !== undefined ? v.turnstileSecretKey : envTurnstileSecretKey
+    ).trim();
+    const configured = Boolean(siteKey && secretKey);
+    const desiredEnabled =
+      v?.turnstileEnabled !== undefined ? Boolean(v.turnstileEnabled) : configured;
+    const turnstileEnabled = !forceDisabledByEnv && desiredEnabled && configured;
+    const turnstileLoginMode: 'adaptive' | 'always' =
+      v?.turnstileLoginMode === 'always' || v?.turnstileLoginMode === 'adaptive'
+        ? v.turnstileLoginMode
+        : envTurnstileLoginMode;
+    const turnstileAdaptiveThreshold = clampInt(
+      v?.turnstileAdaptiveThreshold,
+      clampInt(envTurnstileAdaptiveThreshold, 3, 1, 20),
+      1,
+      20
+    );
+    const turnstileAllowNativeFallback =
+      v?.turnstileAllowNativeFallback !== undefined
+        ? Boolean(v.turnstileAllowNativeFallback)
+        : envTurnstileAllowNativeFallback;
+    const loginRateLimitPerMin = clampInt(
+      v?.loginRateLimitPerMin,
+      clampInt(envLoginRateLimitPerMin, 15, 0, 600),
+      0,
+      600
+    );
+    const loginMaxFailures = clampInt(
+      v?.loginMaxFailures,
+      clampInt(envLoginMaxFailures, 5, 0, 50),
+      0,
+      50
+    );
+    const loginLockMinutes = clampInt(
+      v?.loginLockMinutes,
+      clampInt(envLoginLockMinutes, 10, 1, 1440),
+      1,
+      1440
+    );
+    const source: 'vault' | 'env' | 'default' = v
+      ? 'vault'
+      : envTurnstileSiteKey && envTurnstileSecretKey
+        ? 'env'
+        : 'default';
+    return {
+      turnstileEnabled,
+      turnstileConfigured: configured,
+      turnstileSiteKey: siteKey,
+      turnstileSecretKey: secretKey,
+      turnstileLoginMode,
+      turnstileAdaptiveThreshold,
+      turnstileAllowNativeFallback,
+      loginRateLimitPerMin,
+      loginMaxFailures,
+      loginLockMinutes,
+      forceDisabledByEnv,
+      source,
+      updatedAt: v?.updatedAt ?? null,
+      updatedBy: v?.updatedBy ?? null,
+    };
+  };
+
+  const getTurnstilePublicConfig = () => {
+    const eff = getEffectiveAuthProtection();
+    return {
+      enabled: eff.turnstileEnabled,
+      siteKey: eff.turnstileEnabled ? eff.turnstileSiteKey : null,
+      loginMode: eff.turnstileLoginMode,
+    };
+  };
+
+  const getAdminAuthProtectionConfig = () => {
+    const eff = getEffectiveAuthProtection();
+    return {
+      turnstileEnabled: eff.turnstileEnabled,
+      turnstileConfigured: eff.turnstileConfigured,
+      turnstileSiteKey: eff.turnstileSiteKey,
+      hasTurnstileSecret: Boolean(eff.turnstileSecretKey),
+      turnstileSecretMasked: maskSecretValue(eff.turnstileSecretKey),
+      turnstileLoginMode: eff.turnstileLoginMode,
+      turnstileAdaptiveThreshold: eff.turnstileAdaptiveThreshold,
+      turnstileAllowNativeFallback: eff.turnstileAllowNativeFallback,
+      loginRateLimitPerMin: eff.loginRateLimitPerMin,
+      loginMaxFailures: eff.loginMaxFailures,
+      loginLockMinutes: eff.loginLockMinutes,
+      forceDisabledByEnv: eff.forceDisabledByEnv,
+      source: eff.source,
+      updatedAt: eff.updatedAt,
+      updatedBy: eff.updatedBy,
+    };
+  };
+
+  const assertServerSuperAdmin = (principal: Principal, actionLabel: string) => {
+    if (principal.isServerAdmin === false) {
+      const err = new Error(`仅服务器超级管理员可${actionLabel}`);
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+  };
 
   const bootedAt = Date.now();
 
@@ -551,7 +708,7 @@ export async function createNebulaLoomServer(
       uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
       authMode: kernel.getIdentityProvider().mode,
       safeMode: kernel.safeMode,
-      turnstile: turnstilePublicConfig,
+      turnstile: getTurnstilePublicConfig(),
       dbDriver: kernel.db.backend.driverName,
       eventBusDriver: kernel.eventBus.driverName,
       ephemeralDriver: kernel.ephemeral.driverName,
@@ -1908,6 +2065,7 @@ export async function createNebulaLoomServer(
 
   app.get('/api/bootstrap', async (c) => {
     try {
+      await loadVaultAuthProtection();
       const token = extractToken(c);
       const preferredWs = extractPreferredWorkspaceId(c);
       const principal = await kernel.resolvePrincipal(token, preferredWs);
@@ -1927,7 +2085,7 @@ export async function createNebulaLoomServer(
         clientUpdateCdnBaseUrl,
         clientUpdateMirrorBaseUrl,
         clientUpdateBaseUrls,
-        turnstile: turnstilePublicConfig,
+        turnstile: getTurnstilePublicConfig(),
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
@@ -2075,11 +2233,13 @@ export async function createNebulaLoomServer(
       token: unknown,
       action: string
     ): Promise<void> => {
-      if (!turnstileEnabled) return;
+      await loadVaultAuthProtection();
+      const cfg = getEffectiveAuthProtection();
+      if (!cfg.turnstileEnabled) return;
       const cleanToken = typeof token === 'string' ? token.trim() : '';
       // Native Desktop (Tauri) / Mobile (Capacitor) WebViews run on custom/localhost origins
       // that cannot pass domain-bound Turnstile widgets; keep strict IP + account rate limiting active.
-      if (!cleanToken && turnstileAllowNativeFallback && isNativeClientRequest(c)) {
+      if (!cleanToken && cfg.turnstileAllowNativeFallback && isNativeClientRequest(c)) {
         return;
       }
       if (!cleanToken) {
@@ -2090,7 +2250,7 @@ export async function createNebulaLoomServer(
       }
       const ip = extractClientIp(c);
       const form = new URLSearchParams();
-      form.set('secret', turnstileSecretKey);
+      form.set('secret', cfg.turnstileSecretKey);
       form.set('response', cleanToken);
       if (ip && ip !== 'local') {
         form.set('remoteip', ip);
@@ -2156,11 +2316,13 @@ export async function createNebulaLoomServer(
       c: { req: { header: (k: string) => string | undefined } },
       usernameKey: string
     ): Promise<string> => {
+      await loadVaultAuthProtection();
+      const cfg = getEffectiveAuthProtection();
       const now = Date.now();
       const ip = extractClientIp(c);
 
       // 1. Account lockout check (even before wasting scrypt CPU)
-      if (usernameKey && Number.isFinite(loginMaxFailures) && loginMaxFailures > 0) {
+      if (usernameKey && Number.isFinite(cfg.loginMaxFailures) && cfg.loginMaxFailures > 0) {
         const acct = loginAccountStates.get(usernameKey);
         if (acct && acct.lockedUntil > now) {
           const remainSec = Math.max(1, Math.ceil((acct.lockedUntil - now) / 1000));
@@ -2184,10 +2346,10 @@ export async function createNebulaLoomServer(
       }
 
       // 2. IP per-minute sliding window rate limit
-      if (Number.isFinite(loginRateLimitPerMin) && loginRateLimitPerMin > 0) {
+      if (Number.isFinite(cfg.loginRateLimitPerMin) && cfg.loginRateLimitPerMin > 0) {
         const windowMs = 60 * 1000;
         const hits = (loginIpWindowBuckets.get(ip) ?? []).filter((ts) => now - ts < windowMs);
-        if (hits.length >= loginRateLimitPerMin) {
+        if (hits.length >= cfg.loginRateLimitPerMin) {
           const oldest = hits[0] ?? now;
           const remainSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
           await kernel.audit.record({
@@ -2216,6 +2378,7 @@ export async function createNebulaLoomServer(
     };
 
     const recordLoginFailure = async (ip: string, usernameKey: string): Promise<{ locked: boolean; retryAfterSec?: number; failures: number }> => {
+      const cfg = getEffectiveAuthProtection();
       const now = Date.now();
       const windowMs = 15 * 60 * 1000;
       const ipFails = (loginIpFailureBuckets.get(ip) ?? []).filter((ts) => now - ts < windowMs);
@@ -2223,13 +2386,13 @@ export async function createNebulaLoomServer(
       loginIpFailureBuckets.set(ip, ipFails);
 
       let failures = ipFails.length;
-      if (usernameKey && Number.isFinite(loginMaxFailures) && loginMaxFailures > 0) {
+      if (usernameKey && Number.isFinite(cfg.loginMaxFailures) && cfg.loginMaxFailures > 0) {
         const prev = loginAccountStates.get(usernameKey);
         const resetStale = prev && prev.lockedUntil > 0 && prev.lockedUntil <= now;
         const nextFailures = resetStale ? 1 : (prev?.failures ?? 0) + 1;
         failures = Math.max(failures, nextFailures);
-        const lockMs = Math.max(1, Number.isFinite(loginLockMinutes) ? loginLockMinutes : 10) * 60 * 1000;
-        const lockedUntil = nextFailures >= loginMaxFailures ? now + lockMs : 0;
+        const lockMs = Math.max(1, Number.isFinite(cfg.loginLockMinutes) ? cfg.loginLockMinutes : 10) * 60 * 1000;
+        const lockedUntil = nextFailures >= cfg.loginMaxFailures ? now + lockMs : 0;
         loginAccountStates.set(usernameKey, { failures: nextFailures, lockedUntil, lastAttemptAt: now });
         if (loginAccountStates.size > 5000) {
           for (const [k, st] of loginAccountStates.entries()) {
@@ -2356,24 +2519,26 @@ export async function createNebulaLoomServer(
     }
   });
 
-  app.get('/api/auth/config', (c) =>
-    c.json({
+  app.get('/api/auth/config', async (c) => {
+    await loadVaultAuthProtection();
+    return c.json({
       ok: true,
       authMode: kernel.getIdentityProvider().mode,
-      turnstile: turnstilePublicConfig,
-    })
-  );
+      turnstile: getTurnstilePublicConfig(),
+    });
+  });
 
   app.post('/api/auth/login', async (c) => {
     try {
       const body = (await c.req.json()) as Record<string, unknown>;
       const usernameKey = String(body.username ?? '').trim().toLowerCase();
       const ip = await assertLoginPreChecks(c, usernameKey);
+      const authCfg = getEffectiveAuthProtection();
 
-      if (turnstileEnabled) {
+      if (authCfg.turnstileEnabled) {
         const needTurnstile =
-          turnstileLoginMode === 'always' ||
-          getAdaptiveFailureCount(ip, usernameKey) >= turnstileAdaptiveThreshold;
+          authCfg.turnstileLoginMode === 'always' ||
+          getAdaptiveFailureCount(ip, usernameKey) >= authCfg.turnstileAdaptiveThreshold;
         if (needTurnstile) {
           await verifyTurnstileToken(c, body.turnstileToken, 'login');
         }
@@ -2400,11 +2565,12 @@ export async function createNebulaLoomServer(
           (lockErr as unknown as { retryAfterSec?: number }).retryAfterSec = failState.retryAfterSec;
           throw lockErr;
         }
+        const postCfg = getEffectiveAuthProtection();
         if (
-          turnstileEnabled &&
-          turnstileLoginMode === 'adaptive' &&
-          failState.failures >= turnstileAdaptiveThreshold &&
-          !(turnstileAllowNativeFallback && isNativeClientRequest(c))
+          postCfg.turnstileEnabled &&
+          postCfg.turnstileLoginMode === 'adaptive' &&
+          failState.failures >= postCfg.turnstileAdaptiveThreshold &&
+          !(postCfg.turnstileAllowNativeFallback && isNativeClientRequest(c))
         ) {
           const wrapped = authErr instanceof Error ? authErr : new Error(String(authErr));
           (wrapped as unknown as { requireTurnstile?: boolean }).requireTurnstile = true;
@@ -2986,6 +3152,231 @@ export async function createNebulaLoomServer(
   });
 
   // ==================== Security & Audit ====================
+
+  app.get('/api/security/auth-protection', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      assertServerSuperAdmin(principal, '查看登录防爆破与人机验证配置');
+      await loadVaultAuthProtection(true);
+      return c.json({ ok: true, config: getAdminAuthProtectionConfig() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/security/auth-protection', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      assertServerSuperAdmin(principal, '修改登录防爆破与人机验证配置');
+      await loadVaultAuthProtection(true);
+      const current = getEffectiveAuthProtection();
+      const body = (await c.req.json()) as {
+        turnstileEnabled?: boolean;
+        turnstileSiteKey?: string;
+        turnstileSecretKey?: string;
+        clearTurnstileSecret?: boolean;
+        turnstileLoginMode?: 'adaptive' | 'always';
+        turnstileAdaptiveThreshold?: number;
+        turnstileAllowNativeFallback?: boolean;
+        loginRateLimitPerMin?: number;
+        loginMaxFailures?: number;
+        loginLockMinutes?: number;
+      };
+
+      const nextSiteKey =
+        body.turnstileSiteKey !== undefined
+          ? String(body.turnstileSiteKey).trim()
+          : current.turnstileSiteKey;
+      const incomingSecret =
+        body.turnstileSecretKey !== undefined ? String(body.turnstileSecretKey).trim() : '';
+      const nextSecretKey = body.clearTurnstileSecret
+        ? ''
+        : incomingSecret || current.turnstileSecretKey;
+      const nextEnabled =
+        body.turnstileEnabled !== undefined
+          ? Boolean(body.turnstileEnabled)
+          : current.turnstileEnabled;
+
+      if (nextEnabled && (!nextSiteKey || !nextSecretKey)) {
+        return c.json(
+          { error: '请先填写 Cloudflare Turnstile Site Key 与 Secret Key 后再开启人机验证' },
+          400
+        );
+      }
+
+      const nextMode: 'adaptive' | 'always' =
+        body.turnstileLoginMode === 'always' || body.turnstileLoginMode === 'adaptive'
+          ? body.turnstileLoginMode
+          : current.turnstileLoginMode;
+
+      const nextStored: AuthProtectionStoredConfig = {
+        turnstileEnabled: nextEnabled && Boolean(nextSiteKey && nextSecretKey),
+        turnstileSiteKey: nextSiteKey,
+        turnstileSecretKey: nextSecretKey,
+        turnstileLoginMode: nextMode,
+        turnstileAdaptiveThreshold: clampInt(
+          body.turnstileAdaptiveThreshold,
+          current.turnstileAdaptiveThreshold,
+          1,
+          20
+        ),
+        turnstileAllowNativeFallback:
+          body.turnstileAllowNativeFallback !== undefined
+            ? Boolean(body.turnstileAllowNativeFallback)
+            : current.turnstileAllowNativeFallback,
+        loginRateLimitPerMin: clampInt(
+          body.loginRateLimitPerMin,
+          current.loginRateLimitPerMin,
+          0,
+          600
+        ),
+        loginMaxFailures: clampInt(body.loginMaxFailures, current.loginMaxFailures, 0, 50),
+        loginLockMinutes: clampInt(body.loginLockMinutes, current.loginLockMinutes, 1, 1440),
+        updatedAt: new Date().toISOString(),
+        updatedBy: principal.displayName || principal.username || principal.id,
+      };
+
+      await kernel.vault.setSecret('core', VAULT_AUTH_PROTECTION_KEY, JSON.stringify(nextStored));
+      cachedVaultAuthProtection = nextStored;
+      authProtectionLoadedAt = Date.now();
+
+      await kernel.audit.record({
+        workspaceId: 'system',
+        actorId: principal.id,
+        actorType: 'user',
+        action: 'auth.protection.updated',
+        resource: 'auth-protection',
+        decision: 'allow',
+        metadata: {
+          turnstileEnabled: nextStored.turnstileEnabled,
+          turnstileLoginMode: nextStored.turnstileLoginMode,
+          turnstileAdaptiveThreshold: nextStored.turnstileAdaptiveThreshold,
+          turnstileAllowNativeFallback: nextStored.turnstileAllowNativeFallback,
+          hasTurnstileSecret: Boolean(nextStored.turnstileSecretKey),
+          loginRateLimitPerMin: nextStored.loginRateLimitPerMin,
+          loginMaxFailures: nextStored.loginMaxFailures,
+          loginLockMinutes: nextStored.loginLockMinutes,
+        },
+      }).catch(() => {});
+
+      return c.json({ ok: true, config: getAdminAuthProtectionConfig() });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/security/auth-protection/test', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      assertServerSuperAdmin(principal, '测试 Cloudflare Turnstile 连通性与密钥');
+      await loadVaultAuthProtection(true);
+      const current = getEffectiveAuthProtection();
+      const body = (await c.req.json().catch(() => ({}))) as {
+        turnstileSiteKey?: string;
+        turnstileSecretKey?: string;
+        turnstileToken?: string;
+      };
+
+      const candidateSecret =
+        String(body.turnstileSecretKey ?? '').trim() || current.turnstileSecretKey;
+      const candidateToken = String(body.turnstileToken ?? '').trim();
+
+      if (!candidateSecret) {
+        return c.json(
+          {
+            ok: false,
+            reachable: false,
+            secretValid: false,
+            error: '请先填写或保存 Cloudflare Turnstile Secret Key 后再测试',
+          },
+          400
+        );
+      }
+
+      const form = new URLSearchParams();
+      form.set('secret', candidateSecret);
+      form.set('response', candidateToken || 'nebulaloom-connectivity-probe');
+      const ip = extractClientIp(c);
+      if (ip && ip !== 'local') {
+        form.set('remoteip', ip);
+      }
+
+      let verifyData: { success?: boolean; hostname?: string; 'error-codes'?: string[] } = {};
+      try {
+        const res = await turnstileVerifyFetch(
+          'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: form.toString(),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        verifyData = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          hostname?: string;
+          'error-codes'?: string[];
+        };
+      } catch (fetchErr) {
+        return c.json({
+          ok: false,
+          mode: candidateToken ? 'live-token' : 'probe',
+          reachable: false,
+          secretValid: false,
+          message: `无法连接 Cloudflare siteverify 服务（${fetchErr instanceof Error ? fetchErr.message : String(fetchErr)}），开启后可能导致全站无法登录`,
+        });
+      }
+
+      const errorCodes = Array.isArray(verifyData['error-codes']) ? verifyData['error-codes'] : [];
+      const secretInvalid =
+        errorCodes.includes('invalid-input-secret') || errorCodes.includes('missing-input-secret');
+
+      if (candidateToken) {
+        if (verifyData.success === true) {
+          return c.json({
+            ok: true,
+            mode: 'live-token',
+            reachable: true,
+            secretValid: true,
+            hostname: verifyData.hostname ?? null,
+            message: `实测人机验证通过${verifyData.hostname ? `（域名：${verifyData.hostname}）` : ''}，Site Key、Secret Key 与当前域名完全匹配，可安全开启`,
+          });
+        }
+        return c.json({
+          ok: false,
+          mode: 'live-token',
+          reachable: true,
+          secretValid: !secretInvalid,
+          errorCodes,
+          message: secretInvalid
+            ? 'Cloudflare 拒绝了当前 Secret Key（invalid-input-secret），请核对并重新粘贴完整密钥'
+            : `实测校验未通过（${errorCodes.join(', ') || 'unknown'}），请检查 Cloudflare 域名绑定或重新验证`,
+        });
+      }
+
+      if (secretInvalid) {
+        return c.json({
+          ok: false,
+          mode: 'probe',
+          reachable: true,
+          secretValid: false,
+          errorCodes,
+          message: 'Cloudflare 拒绝了当前 Secret Key（invalid-input-secret），请核对并重新粘贴完整密钥',
+        });
+      }
+
+      return c.json({
+        ok: true,
+        mode: 'probe',
+        reachable: true,
+        secretValid: true,
+        errorCodes,
+        message: 'Cloudflare 连通性与 Secret Key 格式校验通过；建议点击「现场试跑人机验证」确认域名绑定无误后再开启',
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
 
   app.get('/api/security/audit', async (c) => {
     try {

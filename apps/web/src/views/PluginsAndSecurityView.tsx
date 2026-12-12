@@ -27,6 +27,7 @@ import {
   type InstalledPlugin,
 } from '../api';
 import { useI18n } from '../i18n';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 
 interface RemoteHubPlugin {
   id: string;
@@ -131,6 +132,42 @@ export function PluginsAndSecurityView({
   const [fedDenyInput, setFedDenyInput] = useState('');
   const [fedSaving, setFedSaving] = useState(false);
   const [fedFlushing, setFedFlushing] = useState(false);
+
+  // Auth Brute-Force & Optional Cloudflare Turnstile Config (Server Admin only)
+  const [authProtConfig, setAuthProtConfig] = useState<{
+    turnstileEnabled: boolean;
+    turnstileConfigured: boolean;
+    turnstileSiteKey: string;
+    hasTurnstileSecret: boolean;
+    turnstileSecretMasked: string | null;
+    turnstileLoginMode: 'adaptive' | 'always';
+    turnstileAdaptiveThreshold: number;
+    turnstileAllowNativeFallback: boolean;
+    loginRateLimitPerMin: number;
+    loginMaxFailures: number;
+    loginLockMinutes: number;
+    forceDisabledByEnv: boolean;
+    source: 'vault' | 'env' | 'default';
+    updatedAt: string | null;
+    updatedBy: string | null;
+  } | null>(null);
+  const [apSiteKey, setApSiteKey] = useState('');
+  const [apSecretKey, setApSecretKey] = useState('');
+  const [apLoginMode, setApLoginMode] = useState<'adaptive' | 'always'>('adaptive');
+  const [apThreshold, setApThreshold] = useState(3);
+  const [apNativeFallback, setApNativeFallback] = useState(true);
+  const [apRateLimit, setApRateLimit] = useState(15);
+  const [apMaxFailures, setApMaxFailures] = useState(5);
+  const [apLockMinutes, setApLockMinutes] = useState(10);
+  const [apSaving, setApSaving] = useState(false);
+  const [apTesting, setApTesting] = useState(false);
+  const [apShowLiveWidget, setApShowLiveWidget] = useState(false);
+  const [apTestToken, setApTestToken] = useState('');
+  const [apTestResetKey, setApTestResetKey] = useState(0);
+  const [apTestResult, setApTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   // Live Hub Federation state
   const [hubUrl, setHubUrl] = useState('https://hub.nebulaloom.com');
@@ -607,10 +644,113 @@ export function PluginsAndSecurityView({
     }
   };
 
+  const loadAuthProtectionConfig = async () => {
+    if (!isServerAdmin) return;
+    try {
+      const res = await apiRequest<{
+        config: NonNullable<typeof authProtConfig>;
+      }>('/api/security/auth-protection');
+      const cfg = res.config;
+      setAuthProtConfig(cfg);
+      setApSiteKey(cfg.turnstileSiteKey || '');
+      setApSecretKey('');
+      setApLoginMode(cfg.turnstileLoginMode || 'adaptive');
+      setApThreshold(cfg.turnstileAdaptiveThreshold ?? 3);
+      setApNativeFallback(cfg.turnstileAllowNativeFallback !== false);
+      setApRateLimit(cfg.loginRateLimitPerMin ?? 15);
+      setApMaxFailures(cfg.loginMaxFailures ?? 5);
+      setApLockMinutes(cfg.loginLockMinutes ?? 10);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveAuthProtection = async (opts?: {
+    overrideEnabled?: boolean;
+    clearSecret?: boolean;
+  }) => {
+    if (!isServerAdmin || apSaving) return;
+    setApSaving(true);
+    try {
+      const nextEnabled =
+        opts?.overrideEnabled !== undefined
+          ? opts.overrideEnabled
+          : Boolean(authProtConfig?.turnstileEnabled);
+      const res = await apiRequest<{
+        config: NonNullable<typeof authProtConfig>;
+      }>('/api/security/auth-protection', {
+        method: 'PUT',
+        body: {
+          turnstileEnabled: nextEnabled,
+          turnstileSiteKey: apSiteKey.trim(),
+          ...(apSecretKey.trim() ? { turnstileSecretKey: apSecretKey.trim() } : {}),
+          ...(opts?.clearSecret ? { clearTurnstileSecret: true } : {}),
+          turnstileLoginMode: apLoginMode,
+          turnstileAdaptiveThreshold: apThreshold,
+          turnstileAllowNativeFallback: apNativeFallback,
+          loginRateLimitPerMin: apRateLimit,
+          loginMaxFailures: apMaxFailures,
+          loginLockMinutes: apLockMinutes,
+        },
+      });
+      setAuthProtConfig(res.config);
+      setApSiteKey(res.config.turnstileSiteKey || '');
+      setApSecretKey('');
+      onRefresh();
+      onToast(
+        res.config.turnstileEnabled
+          ? l(
+              '登录防爆破与 Cloudflare Turnstile 防护已保存并即时生效（AES-256 Vault 加密托管）',
+              'Auth protection & Cloudflare Turnstile saved and active immediately (Vault encrypted)'
+            )
+          : l(
+              '登录安全防护策略已保存（Turnstile 当前关闭，仅启用本地离线防爆破）',
+              'Auth protection saved (Turnstile off; local brute-force guard active)'
+            )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setApSaving(false);
+    }
+  };
+
+  const handleTestAuthProtection = async () => {
+    if (!isServerAdmin || apTesting) return;
+    setApTesting(true);
+    setApTestResult(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>(
+        '/api/security/auth-protection/test',
+        {
+          method: 'POST',
+          body: {
+            turnstileSiteKey: apSiteKey.trim() || undefined,
+            turnstileSecretKey: apSecretKey.trim() || undefined,
+            turnstileToken: apTestToken || undefined,
+          },
+        }
+      );
+      setApTestResult({ ok: Boolean(res.ok), message: res.message });
+      if (apTestToken) {
+        setApTestToken('');
+        setApTestResetKey((k) => k + 1);
+      }
+    } catch (err) {
+      setApTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setApTesting(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'security') {
       void loadAudit();
       void loadFederationConfig();
+      void loadAuthProtectionConfig();
     } else if (tab === 'hub') {
       void loadHub();
     }
@@ -1456,6 +1596,284 @@ export function PluginsAndSecurityView({
         </div>
       ) : (
         <div className="space-y-6">
+          {/* Login Brute-Force Guard & Optional Cloudflare Turnstile (Server Super-Admin Only) */}
+          {isServerAdmin && authProtConfig && (
+            <div className="rounded-xl border border-indigo-500/30 bg-slate-900/75 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-indigo-400" />
+                  <span className="text-sm font-semibold text-white">
+                    {l(
+                      '登录防爆破与 Cloudflare Turnstile 人机验证（服务器超管）',
+                      'Login Brute-Force Guard & Cloudflare Turnstile (Server Admin)'
+                    )}
+                  </span>
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${
+                      authProtConfig.forceDisabledByEnv
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : authProtConfig.turnstileEnabled
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {authProtConfig.forceDisabledByEnv
+                      ? l('环境变量熔断关闭中', 'Force-Disabled by ENV')
+                      : authProtConfig.turnstileEnabled
+                        ? authProtConfig.turnstileLoginMode === 'always'
+                          ? l('Turnstile 已开启 · 全量校验', 'Turnstile Active · Always')
+                          : l('Turnstile 已开启 · 智能触发', 'Turnstile Active · Adaptive')
+                        : l('Turnstile 未开启 · 仅本地防爆破', 'Turnstile Off · Local Guard Only')}
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-400 border border-slate-700/80">
+                    {authProtConfig.source === 'vault'
+                      ? l('AES-256 Vault 加密托管', 'AES-256 Vault Managed')
+                      : authProtConfig.source === 'env'
+                        ? l('环境变量 (.env) 生效', 'Loaded from .env')
+                        : l('默认零外链模式', 'Zero-Egress Default')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={apSaving || authProtConfig.forceDisabledByEnv}
+                  onClick={() =>
+                    void handleSaveAuthProtection({
+                      overrideEnabled: !authProtConfig.turnstileEnabled,
+                    })
+                  }
+                  className={`keep-white inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                    authProtConfig.turnstileEnabled
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {authProtConfig.turnstileEnabled
+                    ? l('关闭 Turnstile', 'Disable Turnstile')
+                    : l('开启 Turnstile 防护', 'Enable Turnstile')}
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                {l(
+                  '个人/内网站点默认关闭 Turnstile（零外部请求），仅运行本地 IP 限流与账号锁定防爆破；公网站点可在此直接配置 Cloudflare Turnstile Site Key / Secret Key（AES-256 加密存库、保存即时生效，无需修改 .env 或重启）。若误配导致锁死，可在宿主机设置 NEBULALOOM_TURNSTILE_FORCE_DISABLE=true 一键紧急恢复。',
+                  'Self-hosted/intranet sites keep Turnstile off by default (zero outbound requests) while local IP rate-limiting & account lockout always run. Configure Cloudflare Turnstile keys here (AES-256 Vault encrypted, hot-reloads immediately without editing .env or restarting).'
+                )}
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('Cloudflare Turnstile Site Key（公开站点密钥）', 'Cloudflare Turnstile Site Key')}</span>
+                  <input
+                    value={apSiteKey}
+                    onChange={(e) => setApSiteKey(e.target.value)}
+                    placeholder="0x4AAAAAAA..."
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <div className="flex items-center justify-between">
+                    <span>
+                      {l('Cloudflare Turnstile Secret Key（服务端私钥）', 'Cloudflare Turnstile Secret Key')}
+                    </span>
+                    {authProtConfig.hasTurnstileSecret && (
+                      <button
+                        type="button"
+                        disabled={apSaving}
+                        onClick={() =>
+                          void handleSaveAuthProtection({
+                            overrideEnabled: false,
+                            clearSecret: true,
+                          })
+                        }
+                        className="text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        {l('清除已存密钥', 'Clear Secret')}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={apSecretKey}
+                    onChange={(e) => setApSecretKey(e.target.value)}
+                    placeholder={
+                      authProtConfig.hasTurnstileSecret
+                        ? l(
+                            `已通过 AES-256 加密托管 (${authProtConfig.turnstileSecretMasked ?? '••••'}) · 留空保留原密钥`,
+                            `AES-256 Vault managed (${authProtConfig.turnstileSecretMasked ?? '••••'}) — leave blank to keep`
+                          )
+                        : '0x4AAAAAAA...'
+                    }
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                <label className="space-y-1 text-[11px] text-slate-300 lg:col-span-2">
+                  <span>{l('人机验证触发策略', 'Turnstile Trigger Mode')}</span>
+                  <select
+                    value={apLoginMode}
+                    onChange={(e) => setApLoginMode(e.target.value === 'always' ? 'always' : 'adaptive')}
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="adaptive">
+                      {l(
+                        '智能触发 (adaptive) — 注册/访客必验，登录失败达阈值后弹出',
+                        'Adaptive — Signup/Guest always; Login after N failures'
+                      )}
+                    </option>
+                    <option value="always">
+                      {l(
+                        '全量强制 (always) — 所有 Web 登录/注册/访客均校验',
+                        'Always — Require on every Web login/signup/guest'
+                      )}
+                    </option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('登录失败触发阈值（次）', 'Adaptive Threshold')}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={apThreshold}
+                    onChange={(e) => setApThreshold(Math.max(1, Number(e.target.value) || 3))}
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('IP 限流（次/分钟，0=关闭）', 'IP Rate Limit (/min)')}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={600}
+                    value={apRateLimit}
+                    onChange={(e) => setApRateLimit(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-slate-300">
+                  <span>{l('连续输错锁定（次 / 分钟）', 'Lockout (Fails / Mins)')}</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={apMaxFailures}
+                      onChange={(e) => setApMaxFailures(Math.max(0, Number(e.target.value) || 0))}
+                      title={l('最大连续失败次数', 'Max consecutive failures')}
+                      className="w-1/2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs font-mono text-white"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      value={apLockMinutes}
+                      onChange={(e) => setApLockMinutes(Math.max(1, Number(e.target.value) || 10))}
+                      title={l('锁定时长（分钟）', 'Lock duration (minutes)')}
+                      className="w-1/2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={apNativeFallback}
+                  onChange={(e) => setApNativeFallback(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 accent-indigo-500"
+                />
+                <span>
+                  {l(
+                    '桌面客户端 (Tauri) / 移动 App (Capacitor) 自动回落本地防爆破（避免原生 WebView 域名校验受阻）',
+                    'Allow Tauri Desktop & Capacitor Mobile clients to fall back to local IP/account brute-force guard'
+                  )}
+                </span>
+              </label>
+
+              {apShowLiveWidget && apSiteKey.trim() && (
+                <div className="rounded-lg border border-indigo-500/30 bg-slate-950/70 p-3 space-y-2">
+                  <div className="text-[11px] text-indigo-300">
+                    {l(
+                      '防锁死实测：请先在下方完成人机校验，再点击「验证 Token 与密钥」确认当前域名绑定无误：',
+                      'Anti-lockout check: complete the Turnstile widget below, then click Verify Token & Secret:'
+                    )}
+                  </div>
+                  <TurnstileWidget
+                    siteKey={apSiteKey.trim()}
+                    enabled={true}
+                    resetKey={apTestResetKey}
+                    onToken={setApTestToken}
+                  />
+                </div>
+              )}
+
+              {apTestResult && (
+                <div
+                  className={`rounded-lg px-3 py-2 text-xs border ${
+                    apTestResult.ok
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-950/60 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  {apTestResult.ok ? '✅ ' : '❌ '}
+                  {apTestResult.message}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                <div className="text-slate-400">
+                  {authProtConfig.updatedAt
+                    ? l(
+                        `最近更新：${new Date(authProtConfig.updatedAt).toLocaleString()}（${authProtConfig.updatedBy ?? 'admin'}）`,
+                        `Last updated: ${new Date(authProtConfig.updatedAt).toLocaleString()} by ${authProtConfig.updatedBy ?? 'admin'}`
+                      )
+                    : l(
+                        '提示：在 Cloudflare Dashboard → Turnstile 创建免费 Managed Widget 即可获取密钥',
+                        'Tip: Create a free Managed Turnstile widget in Cloudflare Dashboard to obtain keys'
+                      )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!apSiteKey.trim()}
+                    onClick={() => {
+                      setApShowLiveWidget((v) => !v);
+                      setApTestToken('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-40"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {apShowLiveWidget
+                      ? l('收起试跑组件', 'Hide Live Widget')
+                      : l('现场试跑人机验证', 'Test Live Widget')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={apTesting}
+                    onClick={() => void handleTestAuthProtection()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${apTesting ? 'animate-spin' : ''}`} />
+                    {apTestToken
+                      ? l('验证 Token 与密钥', 'Verify Token & Secret')
+                      : l('测试连通性与密钥', 'Test Connectivity & Key')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={apSaving}
+                    onClick={() => void handleSaveAuthProtection()}
+                    className="keep-white px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {l('保存防护策略', 'Save Protection Policy')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Cross-Site Encrypted Nebula Federation Controls (Server Admin Only) */}
           {isServerAdmin && fedConfig && (
             <div className="rounded-xl border border-amber-500/30 bg-slate-900/75 p-4 space-y-3.5">
