@@ -98,6 +98,7 @@ if [ ! -f seaweedfs-s3.json ]; then
   ]
 }
 EOF
+  chown 1000:1000 seaweedfs-s3.json
   chmod 600 seaweedfs-s3.json
 fi
 
