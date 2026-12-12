@@ -166,6 +166,7 @@ export function HarnessAndStudioView({
     l(DEFAULT_STUDIO_PROMPT_ZH, DEFAULT_STUDIO_PROMPT_EN)
   );
   const [studioRefineInput, setStudioRefineInput] = useState('');
+  const [pendingStudioUserMsg, setPendingStudioUserMsg] = useState<string | null>(null);
   const [studioDrafts, setStudioDrafts] = useState<Draft[]>([]);
   const [activeDraft, setActiveDraft] = useState<Draft | null>(null);
   const [studioBusy, setStudioBusy] = useState(false);
@@ -593,27 +594,39 @@ export function HarnessAndStudioView({
     e?.preventDefault();
     const prompt = (promptOverride ?? studioPrompt).trim();
     if (!prompt || studioBusy) return;
-    await consumeStudioSse(
-      '/api/studio/generate/stream',
-      { prompt, attachToImSlot: true, modelId: selectedModelId },
-      (draft) => {
-        setLiveStudioText('');
-        setLiveStudioReasoning('');
-        setStudioPaneTab(draft.sandboxCompileOk && draft.dryRunReport?.renderPageOk ? 'preview' : 'code');
-        onToast(
-          draft.status === 'validated'
-            ? l(
-                `✅ 「${draft.name}」已通过 VM 编译、Dry-Run 与安全扫描（${draft.scanReport?.score ?? 100} 分）`,
-                `✅ "${draft.name}" passed VM compile, Dry-Run & security scan (${draft.scanReport?.score ?? 100}/100)`
-              )
-            : l(
-                '草稿已生成，请检查沙箱诊断报告或点击「AI 自动修复」',
-                'Draft generated. Inspect sandbox diagnostics or click "AI Auto-Fix".'
-              ),
-          draft.status === 'validated' ? 'info' : 'error'
-        );
+    setStudioPrompt('');
+    setPendingStudioUserMsg(prompt);
+    let generatedOk = false;
+    try {
+      await consumeStudioSse(
+        '/api/studio/generate/stream',
+        { prompt, attachToImSlot: true, modelId: selectedModelId },
+        (draft) => {
+          generatedOk = true;
+          setPendingStudioUserMsg(null);
+          setLiveStudioText('');
+          setLiveStudioReasoning('');
+          setStudioPaneTab(draft.sandboxCompileOk && draft.dryRunReport?.renderPageOk ? 'preview' : 'code');
+          onToast(
+            draft.status === 'validated'
+              ? l(
+                  `✅ 「${draft.name}」已通过 VM 编译、Dry-Run 与安全扫描（${draft.scanReport?.score ?? 100} 分）`,
+                  `✅ "${draft.name}" passed VM compile, Dry-Run & security scan (${draft.scanReport?.score ?? 100}/100)`
+                )
+              : l(
+                  '草稿已生成，请检查沙箱诊断报告或点击「AI 自动修复」',
+                  'Draft generated. Inspect sandbox diagnostics or click "AI Auto-Fix".'
+                ),
+            draft.status === 'validated' ? 'info' : 'error'
+          );
+        }
+      );
+    } finally {
+      setPendingStudioUserMsg(null);
+      if (!generatedOk) {
+        setStudioPrompt((cur) => cur || prompt);
       }
-    );
+    }
   };
 
   const handleRefineDraft = async (instructionOverride?: string) => {
@@ -621,30 +634,36 @@ export function HarnessAndStudioView({
     const instruction = (instructionOverride ?? studioRefineInput).trim();
     if (!instruction) return;
     setStudioRefineInput('');
-    await consumeStudioSse(
-      `/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/refine/stream`,
-      {
-        instruction,
-        sourceCode: activeDraft.sourceCode,
-        modelId: selectedModelId,
-      },
-      (draft) => {
-        setLiveStudioText('');
-        setLiveStudioReasoning('');
-        onToast(
-          draft.status === 'validated'
-            ? l(
-                `✅ 迭代修改已通过全链路沙箱校验（v${draft.revisions?.length ?? 1}）`,
-                `✅ Refinement passed full sandbox verification (v${draft.revisions?.length ?? 1})`
-              )
-            : l(
-                '迭代已写入源码，但仍有待修复的校验错误',
-                'Changes written to source code, but validation errors remain'
-              ),
-          draft.status === 'validated' ? 'info' : 'error'
-        );
-      }
-    );
+    setPendingStudioUserMsg(instruction);
+    try {
+      await consumeStudioSse(
+        `/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/refine/stream`,
+        {
+          instruction,
+          sourceCode: activeDraft.sourceCode,
+          modelId: selectedModelId,
+        },
+        (draft) => {
+          setPendingStudioUserMsg(null);
+          setLiveStudioText('');
+          setLiveStudioReasoning('');
+          onToast(
+            draft.status === 'validated'
+              ? l(
+                  `✅ 迭代修改已通过全链路沙箱校验（v${draft.revisions?.length ?? 1}）`,
+                  `✅ Refinement passed full sandbox verification (v${draft.revisions?.length ?? 1})`
+                )
+              : l(
+                  '迭代已写入源码，但仍有待修复的校验错误',
+                  'Changes written to source code, but validation errors remain'
+                ),
+            draft.status === 'validated' ? 'info' : 'error'
+          );
+        }
+      );
+    } finally {
+      setPendingStudioUserMsg(null);
+    }
   };
 
   const handleRevertRevision = async (version: number) => {
@@ -1355,6 +1374,15 @@ export function HarnessAndStudioView({
                   </div>
                 ))}
 
+                {/* Optimistic User Prompt Bubble while Streaming (immediately reflects submitted message!) */}
+                {pendingStudioUserMsg && (
+                  <div className="flex justify-end">
+                    <div className="max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-indigo-600 text-white shadow-sm">
+                      <div className="whitespace-pre-wrap break-words">{pendingStudioUserMsg}</div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Live / Recorded Agent Execution Pipeline Steps */}
                 {(studioBusy ? liveStudioSteps : activeDraft?.agentSteps ?? []).length > 0 && (
                   <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
@@ -1479,10 +1507,33 @@ export function HarnessAndStudioView({
                       rows={3}
                       value={studioPrompt}
                       onChange={(e) => setStudioPrompt(e.target.value)}
+                      onCompositionStart={() => {
+                        studioComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        studioComposingRef.current = false;
+                        studioLastCompEndRef.current = performance.now();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          const justFinishedIme = performance.now() - studioLastCompEndRef.current < 80;
+                          if (
+                            e.repeat ||
+                            studioComposingRef.current ||
+                            e.nativeEvent.isComposing ||
+                            e.nativeEvent.keyCode === 229 ||
+                            justFinishedIme
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          void handleGeneratePlugin();
+                        }
+                      }}
                       disabled={studioBusy}
                       placeholder={l(
-                        '详细描述你要构建的插件业务场景、字段、筛选维度和 AI 分析/提醒能力...',
-                        'Describe the plugin use case, fields, filter tabs, and AI analytics or reminder capabilities...'
+                        '详细描述你要构建的插件业务场景、字段、筛选维度和 AI 分析/提醒能力（Enter 发送，Shift+Enter 换行）...',
+                        'Describe the plugin use case, fields, filter tabs, and AI analytics (Enter to send, Shift+Enter for newline)...'
                       )}
                       className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white resize-none focus:outline-none focus:border-indigo-500"
                     />

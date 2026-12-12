@@ -274,6 +274,7 @@ export function PluginStudioWorkbenchView({
   // Prompt & Streaming Agent
   const [prompt, setPrompt] = useState('');
   const [refineInput, setRefineInput] = useState('');
+  const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>(
     bootstrap.models.find((m) => m.isDefault)?.id ?? bootstrap.models[0]?.id ?? ''
   );
@@ -527,13 +528,19 @@ export function PluginStudioWorkbenchView({
 
   const handleCreateFromPrompt = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!prompt.trim() || streaming) return;
-    await runSseStudioTask('/api/studio/generate/stream', {
-      prompt: prompt.trim(),
-      attachToImSlot,
-      modelId: selectedModelId || undefined,
-    });
+    const submitted = prompt.trim();
+    if (!submitted || streaming) return;
     setPrompt('');
+    setPendingUserPrompt(submitted);
+    try {
+      await runSseStudioTask('/api/studio/generate/stream', {
+        prompt: submitted,
+        attachToImSlot,
+        modelId: selectedModelId || undefined,
+      });
+    } finally {
+      setPendingUserPrompt(null);
+    }
   };
 
   const handleCreateFromBlueprint = async (bp: StudioBlueprint) => {
@@ -588,13 +595,19 @@ export function PluginStudioWorkbenchView({
   };
 
   const handleRefine = async (instructionText: string) => {
-    if (!activeDraft || !instructionText.trim() || streaming) return;
+    const trimmed = instructionText.trim();
+    if (!activeDraft || !trimmed || streaming) return;
     setRefineInput('');
-    await runSseStudioTask(`/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/refine/stream`, {
-      instruction: instructionText.trim(),
-      sourceCode: editorSource,
-      modelId: selectedModelId || undefined,
-    });
+    setPendingUserPrompt(trimmed);
+    try {
+      await runSseStudioTask(`/api/studio/drafts/${encodeURIComponent(activeDraft.draftId)}/refine/stream`, {
+        instruction: trimmed,
+        sourceCode: editorSource,
+        modelId: selectedModelId || undefined,
+      });
+    } finally {
+      setPendingUserPrompt(null);
+    }
   };
 
   const handleInvokePreviewAction = async (
@@ -1059,7 +1072,13 @@ export function PluginStudioWorkbenchView({
               </form>
 
               {streaming && (
-                <div className="rounded-xl border border-indigo-500/30 bg-slate-950/80 p-3.5 space-y-2">
+                <div className="rounded-xl border border-indigo-500/30 bg-slate-950/80 p-3.5 space-y-2.5">
+                  {pendingUserPrompt && (
+                    <div className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-indigo-600/20 border border-indigo-500/35 text-indigo-100">
+                      <div className="text-[10px] text-indigo-300 mb-0.5">{l('你的需求', 'Your Request')}</div>
+                      <div className="whitespace-pre-wrap">{pendingUserPrompt}</div>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     {l('内置 Agent 正在自动构建、真库试跑并自我修复，请稍候...', 'Built-in Agent is building, testing on real DB, and self-healing...')}
@@ -1293,6 +1312,15 @@ export function PluginStudioWorkbenchView({
                   <div className="whitespace-pre-wrap">{m.content}</div>
                 </div>
               ))}
+
+              {pendingUserPrompt && (
+                <div className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-indigo-600/20 border border-indigo-500/35 text-indigo-100 ml-6">
+                  <div className="text-[10px] text-slate-400 mb-1 flex items-center gap-1">
+                    {l('你的需求', 'You')}
+                  </div>
+                  <div className="whitespace-pre-wrap">{pendingUserPrompt}</div>
+                </div>
+              )}
 
               {streaming && (
                 <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 p-3 space-y-1.5 text-xs">
