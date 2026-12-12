@@ -40,6 +40,8 @@ export function AuthGate({
   demoBanner = null,
   noticeBanner = null,
   initialUsername,
+  invitation = '',
+  onInvitation,
   turnstile,
   oauthProviders,
   emailVerificationRequired = false,
@@ -52,6 +54,8 @@ export function AuthGate({
   demoBanner?: string | null;
   noticeBanner?: string | null;
   initialUsername?: string;
+  invitation?: string;
+  onInvitation?: (value: string) => void;
   turnstile?: {
     enabled: boolean;
     siteKey: string | null;
@@ -74,9 +78,9 @@ export function AuthGate({
     requiresSetupAdmin ? (isEn ? 'Super Admin' : '超级管理员') : ''
   );
   const [password, setPassword] = useState('');
-  const [orgMode, setOrgMode] = useState<SignupOrgMode>('create');
+  const [orgMode, setOrgMode] = useState<SignupOrgMode>(invitation ? 'join' : 'create');
   const [orgName, setOrgName] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
+  const [inviteCode, setInviteCode] = useState(invitation);
   const [fedHomeDomain, setFedHomeDomain] = useState(() => {
     try {
       return window.localStorage.getItem('nebulaloom_last_fed_home_domain') || '';
@@ -98,17 +102,8 @@ export function AuthGate({
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [adaptiveChallengeRequired, setAdaptiveChallengeRequired] = useState(false);
 
-  // Pick up ?inviteCode=..., ?authError=..., ?emailVerified=1 from invite links or OAuth redirects
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const inv = (params.get('inviteCode') || params.get('code') || '').trim().toUpperCase();
-    const authErr = params.get('authError');
-    if (inv && publicSignupEnabled) {
-      setInviteCode(inv);
-      setOrgMode('join');
-      setAuthTab('register');
-    }
+    const authErr = new URLSearchParams(window.location.search).get('authError');
     if (authErr) {
       setError(authErr);
     }
@@ -148,14 +143,14 @@ export function AuthGate({
     const qs = new URLSearchParams();
     if (isRegisterMode) {
       if (orgMode === 'join' && inviteCode.trim()) {
-        qs.set('inviteCode', inviteCode.trim().toUpperCase());
+        qs.set('createOrg', 'false');
       } else if (orgMode === 'create' && orgName.trim()) {
         qs.set('orgName', orgName.trim());
       } else if (orgMode === 'none') {
         qs.set('createOrg', 'false');
       }
     } else if (inviteCode.trim()) {
-      qs.set('inviteCode', inviteCode.trim().toUpperCase());
+      qs.set('createOrg', 'false');
     }
     const base = resolveApiUrl(`/api/auth/oauth/${provider}`);
     const query = qs.toString();
@@ -223,7 +218,7 @@ export function AuthGate({
           password,
           orgName: orgMode === 'create' ? orgName.trim() || undefined : undefined,
           createOrg: orgMode === 'create',
-          inviteCode: orgMode === 'join' ? inviteCode.trim().toUpperCase() || undefined : undefined,
+
           turnstileToken: turnstileToken || undefined,
         });
         if (res.requiresEmailVerification && res.email) {
@@ -334,7 +329,7 @@ export function AuthGate({
               <p className="text-xs text-slate-400">
                 {requiresSetupAdmin
                   ? l('创建首个平台超级管理员账号', 'Create the first super admin account')
-                  : l('自由自治组织 · 跨站点安全互联', 'Autonomous Organizations · Open Federation')}
+                  : l('连接你的团队与合作伙伴', 'Connect with teams and partners')}
               </p>
             </div>
           </div>
@@ -526,6 +521,57 @@ export function AuthGate({
               </div>
             )}
 
+            {invitation && <p className="text-xs text-emerald-300 mb-3">{l('登录后查看团队邀请，确认前不会加入。','Sign in to review your invitation. You decide whether to join.')}</p>}
+            {invitation && !pendingVerifyEmail && /^[a-z0-9-]+$/i.test(inviteCode.trim()) && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol) && (
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/25 p-2.5 space-y-2">
+                <div className="text-[11px] font-medium text-cyan-200 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>
+                    {l(
+                      '用已有站点的账号加入，无需重复注册',
+                      'Already have a self-hosted NebulaLoom account? Join without re-signing up'
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={fedHomeDomain}
+                    onChange={(e) => setFedHomeDomain(e.target.value)}
+                    placeholder={l('输入你的站点域名，如 openloom.tytalk.cn', 'Your site domain, e.g. openloom.tytalk.cn')}
+                    className="flex-1 min-w-0 rounded-md bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-white focus:outline-none focus:border-cyan-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleaned = fedHomeDomain
+                        .trim()
+                        .toLowerCase()
+                        .replace(/^https?:\/\//, '')
+                        .replace(/\/.*$/, '');
+                      if (!cleaned || !/^[a-z0-9.-]+(:\d+)?$/.test(cleaned)) {
+                        setError(
+                          l('请输入有效的自建站域名（例如 openloom.tytalk.cn）', 'Enter a valid site domain')
+                        );
+                        return;
+                      }
+                      try {
+                        window.localStorage.setItem('nebulaloom_last_fed_home_domain', cleaned);
+                      } catch {
+                        // ignore
+                      }
+                      const hostDomain = window.location.host;
+                      const portable = `nl-fed://${hostDomain}/${inviteCode.trim().toUpperCase()}`;
+                      const proto = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned) ? 'http' : 'https';
+                      window.location.href = `${proto}://${cleaned}/?autoFedJoin=${encodeURIComponent(portable)}`;
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-md bg-cyan-600 hover:bg-cyan-500 text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    {l('前往登录 →', 'Sign in →')}
+                  </button>
+                </div>
+              </div>
+            )}
             {/* 1-Click Google & GitHub OAuth Buttons */}
             {hasOAuth && (
               <div className="mb-4 space-y-2.5">
@@ -683,7 +729,7 @@ export function AuthGate({
                   <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
                     <button
                       type="button"
-                      onClick={() => setOrgMode('create')}
+                      onClick={() => {setOrgMode('create'); onInvitation?.('');}}
                       className={`py-1 rounded-md font-medium cursor-pointer transition ${
                         orgMode === 'create'
                           ? 'bg-indigo-600 text-white'
@@ -694,7 +740,7 @@ export function AuthGate({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setOrgMode('join')}
+                      onClick={() => {setOrgMode('join'); onInvitation?.(inviteCode);}}
                       className={`py-1 rounded-md font-medium cursor-pointer transition ${
                         orgMode === 'join'
                           ? 'bg-emerald-600 text-white'
@@ -705,7 +751,7 @@ export function AuthGate({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setOrgMode('none')}
+                      onClick={() => {setOrgMode('none'); onInvitation?.('');}}
                       className={`py-1 rounded-md font-medium cursor-pointer transition ${
                         orgMode === 'none'
                           ? 'bg-slate-700 text-white'
@@ -731,62 +777,12 @@ export function AuthGate({
                         <KeyRound className="w-3.5 h-3.5 text-emerald-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <input
                           value={inviteCode}
-                          onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                          onChange={(e) => {setInviteCode(e.target.value); onInvitation?.(e.target.value);}}
                           required={orgMode === 'join'}
                           placeholder="NL-XXXX-XXXX"
                           className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-8 pr-3 py-1.5 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-emerald-500"
                         />
                       </div>
-                      {inviteCode.trim() && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol) && (
-                        <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/25 p-2.5 space-y-2">
-                          <div className="text-[11px] font-medium text-cyan-200 flex items-center gap-1.5">
-                            <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                            <span>
-                              {l(
-                                '已有自建站账号？（无需重新注册，用自建站账号免密联邦加入）',
-                                'Already have a self-hosted NebulaLoom account? Join without re-signing up'
-                              )}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={fedHomeDomain}
-                              onChange={(e) => setFedHomeDomain(e.target.value)}
-                              placeholder={l('输入你的站点域名，如 openloom.tytalk.cn', 'Your site domain, e.g. openloom.tytalk.cn')}
-                              className="flex-1 min-w-0 rounded-md bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-white focus:outline-none focus:border-cyan-500"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const cleaned = fedHomeDomain
-                                  .trim()
-                                  .toLowerCase()
-                                  .replace(/^https?:\/\//, '')
-                                  .replace(/\/.*$/, '');
-                                if (!cleaned || !/^[a-z0-9.-]+(:\d+)?$/.test(cleaned)) {
-                                  setError(
-                                    l('请输入有效的自建站域名（例如 openloom.tytalk.cn）', 'Enter a valid site domain')
-                                  );
-                                  return;
-                                }
-                                try {
-                                  window.localStorage.setItem('nebulaloom_last_fed_home_domain', cleaned);
-                                } catch {
-                                  // ignore
-                                }
-                                const hostDomain = window.location.host;
-                                const portable = `nl-fed://${hostDomain}/${inviteCode.trim().toUpperCase()}`;
-                                const proto = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleaned) ? 'http' : 'https';
-                                window.location.href = `${proto}://${cleaned}/?autoFedJoin=${encodeURIComponent(portable)}`;
-                              }}
-                              className="shrink-0 px-2.5 py-1 rounded-md bg-cyan-600 hover:bg-cyan-500 text-[11px] font-semibold text-white cursor-pointer"
-                            >
-                              {l('免密授权 →', 'SSO Join →')}
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
                   {orgMode === 'none' && (
@@ -828,7 +824,7 @@ export function AuthGate({
                       ? emailVerificationRequired
                         ? l('注册并发送邮箱激活码', 'Register & Send Activation Code')
                         : orgMode === 'join'
-                          ? l('注册并直接加入组织', 'Register & Join Organization')
+                          ? l('注册后查看邀请', 'Register to review invite')
                           : orgMode === 'none'
                             ? l('注册个人账号', 'Create Personal Account')
                             : l('注册并创建我的组织', 'Create Account & Organization')
@@ -843,8 +839,8 @@ export function AuthGate({
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
               {l(
-                'HttpOnly + SameSite=Strict 会话保护 · 组织数据独立隔离 · 支持跨站联邦互联',
-                'HttpOnly sessions · Autonomous org isolation · Open cross-site federation'
+                '使用一个账号，与不同团队协作',
+                'One account for collaboration across teams'
               )}
             </span>
           </div>

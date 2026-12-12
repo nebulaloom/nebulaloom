@@ -84,6 +84,7 @@ describe('NebulaLoom In-Meeting File Sharing & Stage Presentation', () => {
         return { messageId: `cardmsg_${sentCards.length}` };
       },
       updateInteractiveCard: async () => {},
+      listChannelsForUser: async () => [{ id: 'chn_general', type: 'group', name: 'General', memberIds: ['*'] }],
       createChannel: async () => ({ channelId: 'chn_general' }),
     };
 

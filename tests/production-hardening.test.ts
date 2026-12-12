@@ -195,12 +195,18 @@ describe('NebulaLoom Phase 3 Production Hardening', () => {
       permissions: ['*'],
     };
 
+    // Readers can search their own requests, not another applicant's expenses.
+    await bundle.kernel.invokeAction('official.oa-approval', 'create_approval',
+      { title: '财务部实习生报销', amount: 20, reason: '交通' },
+      { ...intern, permissions: [...intern.permissions, 'oa.approval.create'] });
     const internHits = await bundle.kernel.search.search('财务', intern);
-    expect(internHits.some((h) => h.title.includes('财务部差旅报销'))).toBe(true);
+    expect(internHits.some((h) => h.title.includes('财务部实习生报销'))).toBe(true);
+    expect(internHits.some((h) => h.title.includes('财务部差旅报销'))).toBe(false);
     expect(internHits.some((h) => h.id === 'sec_report_1')).toBe(false);
     expect(internHits.some((h) => h.id === 'ceo_memo_1')).toBe(false);
 
     const ceoHits = await bundle.kernel.search.search('财务', ceo);
+    expect(ceoHits.some((h) => h.title.includes('财务部差旅报销'))).toBe(true);
     expect(ceoHits.some((h) => h.id === 'sec_report_1')).toBe(true);
     expect(ceoHits.some((h) => h.id === 'ceo_memo_1')).toBe(true);
 

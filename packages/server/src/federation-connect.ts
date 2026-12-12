@@ -10,6 +10,7 @@ import {
 
 export interface FederationConnectDeps {
   kernel: NebulaLoomKernel;
+  extractToken: (c: Context) => string | null;
   requirePrincipal: (
     c: Context,
     opts?: { allowMustChangePassword?: boolean }
@@ -245,6 +246,7 @@ export function registerFederationConnectRoutes(
         ...signedHeaders,
       },
       body: rawBody,
+      redirect: 'error',
       signal: AbortSignal.timeout(12_000),
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -423,12 +425,17 @@ export function registerFederationConnectRoutes(
 
   const inboundJoinRate = new Map<string, number[]>();
 
-  app.post('/api/federation/v1/org-join', async (c) => {
+  // Never relay private quota details or arbitrary upstream diagnostics in a preview.
+  const previewError = (c: Context, err: unknown) => {
+    const code = err instanceof Error ? err.name : '';
+    if (code === 'UnauthorizedError') return c.json({ error: '请先完成身份验证' }, 401);
+    if (code === 'PermissionDeniedError') return c.json({ error: '当前策略不允许加入该团队' }, 403);
+    return c.json({ error: '邀请无效、暂不可用或目标站点不支持预览' }, 400);
+  };
+
+  const inboundInvite = (path: string, preview: boolean) => app.post(path, async (c) => {
     try {
-      const { originDomain, parsedBody } = await verifyInboundSignedRequest(
-        c,
-        '/api/federation/v1/org-join'
-      );
+      const { originDomain, parsedBody } = await verifyInboundSignedRequest(c, path);
       // Anti-abuse per-origin rate limit (30/min)
       const now = Date.now();
       const hist = (inboundJoinRate.get(originDomain) ?? []).filter((ts) => now - ts < 60_000);
@@ -448,6 +455,13 @@ export function registerFederationConnectRoutes(
         displayName?: string;
       };
       const localId = await kernel.getInstanceIdentity();
+      if (preview) {
+        if (!idp.previewFederatedOrgInvite) return c.json({ error: '目标站点不支持邀请预览' }, 400);
+        const { name } = await idp.previewFederatedOrgInvite({
+          inviteCode, originDomain,
+        });
+        return c.json({ ok: true, name, domain: normalizeDomain(localId.publicDomain || '') });
+      }
       const result = await idp.acceptFederatedOrgJoin({
         inviteCode,
         originDomain,
@@ -472,16 +486,19 @@ export function registerFederationConnectRoutes(
         .catch(() => {});
       return c.json({ ok: true, ...result });
     } catch (err) {
-      return handleError(c, err);
+      return preview ? previewError(c, err) : handleError(c, err);
     }
   });
 
-  /** Universal invite accept: seamlessly handles BOTH local invite codes AND cross-site `nl-fed://domain/code` */
-  app.post('/api/federation/org-invites/accept', async (c) => {
+  inboundInvite('/api/federation/v1/org-join', false);
+  inboundInvite('/api/federation/v1/org-invite-preview', true);
+
+  const userInvite = (action: 'accept' | 'preview') => app.post(`/api/federation/org-invites/${action}`, async (c) => {
     try {
       const principal = await requirePrincipal(c);
       const body = (await c.req.json().catch(() => ({}))) as { invite?: string; inviteCode?: string };
-      const parsed = parseUniversalOrgInvite(body.invite || body.inviteCode || '');
+      const raw = body?.invite || body?.inviteCode;
+      const parsed = typeof raw === 'string' ? parseUniversalOrgInvite(raw) : null;
       if (!parsed) {
         return c.json({ error: '请输入有效的组织邀请码或跨站邀请链接（nl-fed://域名/邀请码）' }, 400);
       }
@@ -495,8 +512,27 @@ export function registerFederationConnectRoutes(
         if (!idp.joinWorkspaceByInviteCode) {
           return c.json({ error: '当前服务器不支持邀请码加入组织' }, 400);
         }
-        const joined = await idp.joinWorkspaceByInviteCode(principal, parsed.inviteCode);
+        if (action === 'preview') {
+          if (!idp.previewWorkspaceInvite) return c.json({ error: '当前服务器不支持邀请预览' }, 400);
+          const { name } = await idp.previewWorkspaceInvite(principal, parsed.inviteCode);
+          return c.json({ ok: true, kind: 'local', name, domain: localDomainNorm });
+        }
+        const joined = await idp.joinWorkspaceByInviteCode(principal, parsed.inviteCode, deps.extractToken(c));
         return c.json({ ok: true, kind: 'local', workspace: joined.workspace, principal: joined.principal });
+      }
+
+      // Never fall back to org-join: older hosts must fail closed without joining.
+      if (action === 'preview') {
+        const remote = await sendSignedS2sPost<{ ok?: unknown; name?: unknown; domain?: unknown }>(
+          parsed.remoteDomain, '/api/federation/v1/org-invite-preview', {
+            inviteCode: parsed.inviteCode,
+          }
+        );
+        if (remote?.ok !== true || typeof remote.name !== 'string' || !remote.name.trim() ||
+            remote.domain !== parsed.remoteDomain) {
+          return c.json({ error: '对方站点返回的邀请预览无效' }, 502);
+        }
+        return c.json({ ok: true, kind: 'federated', name: remote.name, domain: parsed.remoteDomain });
       }
 
       // Cross-site federated org join!
@@ -545,9 +581,12 @@ export function registerFederationConnectRoutes(
         alreadyMember: remoteRes.alreadyMember,
       });
     } catch (err) {
-      return handleError(c, err);
+      return action === 'preview' ? previewError(c, err) : handleError(c, err);
     }
   });
+
+  userInvite('preview');
+  userInvite('accept');
 
   app.get('/api/federation/joined-orgs', async (c) => {
     try {

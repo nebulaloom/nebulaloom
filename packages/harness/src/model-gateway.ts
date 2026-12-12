@@ -146,6 +146,11 @@ export class ModelGateway {
       actor.isServerAdmin || actor.isLocalSingleUser || actor.type === 'system'
     );
     const isWsAdmin = this.kernel.isWorkspaceAdmin(actor);
+    if (!isServerAdmin && (await this.kernel.getIdentityProvider().getPublicDemoConfig?.())?.deploymentMode === 'sandbox') {
+      const err = new Error('体验环境仅允许站点管理员配置 AI 模型');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
     if (!isServerAdmin && !isWsAdmin) {
       const err = new Error('需要组织管理员或服务器管理员权限才能配置 AI 模型');
       err.name = 'PermissionDeniedError';

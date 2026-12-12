@@ -911,7 +911,7 @@ export const authOrgPlugin = definePlugin({
       const currentCount = Number(rows[0]?.cnt ?? 0);
       if (currentCount + additionalCount > limit) {
         throw new Error(
-          `当前团队成员数已达上限（最多 ${limit} 人）。如需扩大成员配额，请联系平台管理员扩容或使用私有化部署。`
+          `当前团队成员数已达上限（最多支持 ${limit} 名成员）。如需扩大成员配额，请联系平台管理员扩容或使用私有化部署。`
         );
       }
     };
@@ -1479,7 +1479,74 @@ export const authOrgPlugin = definePlugin({
       return { token, principal, expiresAt };
     };
 
+    const resolveLocalInvite = async (actor: Principal, inviteCodeRaw: string) => {
+      await assertNotOrgManagedForMultiOrg(actor.id);
+      const code = String(inviteCodeRaw ?? '').trim().toUpperCase();
+      if (!code) throw new Error('请输入有效的团队邀请码');
+      const wsRows = await ctx.db.query<WorkspaceRow>(
+        `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active'`,
+        [code]
+      );
+      const ws = wsRows[0];
+      if (!ws) throw new Error('邀请码无效或团队不存在，请向团队管理员确认最新邀请码');
+
+      const existing = await loadMemberRow(ws.id, actor.id);
+      if (existing) {
+        if (existing.status !== 'active') {
+          throw new Error('您在该团队中的成员状态已被停用，请联系该团队管理员恢复');
+        }
+      } else {
+        await assertWorkspaceMemberLimit(ws.id, actor, 1);
+      }
+      return { ws, existing };
+    };
+
+    const resolveFederatedInvite = async (
+      input: Pick<FederatedOrgJoinInput, 'inviteCode' | 'originDomain'>
+    ) => {
+      const code = String(input.inviteCode ?? '').trim().toUpperCase();
+      const originDomain = String(input.originDomain ?? '').trim().toLowerCase();
+      if (!code || !originDomain) {
+        throw new Error('缺少跨站入组必要参数（inviteCode / originDomain / remoteUsername）');
+      }
+      const wsRows = await ctx.db.query<WorkspaceRow>(
+        `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active' LIMIT 1`,
+        [code]
+      );
+      const ws = wsRows[0];
+      if (!ws) {
+        throw new Error('组织邀请码无效或目标组织未启用');
+      }
+      const policy = await identityProvider.getWorkspaceFederationPolicy!(ws.id);
+      if (!policy.allowExternalJoin || policy.mode === 'closed') {
+        const err = new Error('目标组织已关闭外部站点联邦接入');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      if (policy.denylistDomains.includes(originDomain)) {
+        const err = new Error(`目标组织已屏蔽来源站点 ${originDomain}`);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      if (policy.mode === 'allowlist' && !policy.allowlistDomains.includes(originDomain)) {
+        const err = new Error(`来源站点 ${originDomain} 不在目标组织的外部接入白名单中`);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      return { ws, policy, originDomain };
+    };
+
     const identityProvider: IdentityProviderContract = {
+      previewWorkspaceInvite: async (actor, code) => {
+        const { ws } = await resolveLocalInvite(actor, code);
+        return { name: ws.name };
+      },
+      previewFederatedOrgInvite: async (input) => {
+        // Capacity depends on existing membership. Never send user identity until consent.
+        const { ws } = await resolveFederatedInvite(input);
+        return { name: ws.name };
+      },
       mode: 'multi-user',
       hasUsers: async () => {
         const rows = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users');
@@ -1928,23 +1995,8 @@ export const authOrgPlugin = definePlugin({
         inviteCodeRaw: string,
         sessionToken?: string | null
       ) => {
-        await assertNotOrgManagedForMultiOrg(actor.id);
-        const code = String(inviteCodeRaw ?? '').trim().toUpperCase();
-        if (!code) throw new Error('请输入有效的团队邀请码');
-        const wsRows = await ctx.db.query<WorkspaceRow>(
-          `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active'`,
-          [code]
-        );
-        const ws = wsRows[0];
-        if (!ws) throw new Error('邀请码无效或团队不存在，请向团队管理员确认最新邀请码');
-
-        const existing = await loadMemberRow(ws.id, actor.id);
-        if (existing) {
-          if (existing.status !== 'active') {
-            throw new Error('您在该团队中的成员状态已被停用，请联系该团队管理员恢复');
-          }
-        } else {
-          await assertWorkspaceMemberLimit(ws.id, actor, 1);
+        const { ws, existing } = await resolveLocalInvite(actor, inviteCodeRaw);
+        if (!existing) {
           await seedWorkspaceBaseline(ws.id, ws.name);
           await syncNewPluginDefaultPermissions(ws.id);
           await ctx.db.query(
@@ -2423,41 +2475,9 @@ export const authOrgPlugin = definePlugin({
         return next;
       },
       acceptFederatedOrgJoin: async (input: FederatedOrgJoinInput): Promise<FederatedOrgJoinResult> => {
-        const code = String(input.inviteCode ?? '').trim().toUpperCase();
-        const originDomain = String(input.originDomain ?? '').trim().toLowerCase();
+        const { ws, policy, originDomain } = await resolveFederatedInvite(input);
         const remoteUsername = String(input.remoteUsername ?? '').trim().toLowerCase();
-        const remoteDisplayName = String(input.remoteDisplayName ?? remoteUsername).trim().slice(0, 60);
-        if (!code || !originDomain || !remoteUsername) {
-          throw new Error('缺少跨站入组必要参数（inviteCode / originDomain / remoteUsername）');
-        }
-        const wsRows = await ctx.db.query<WorkspaceRow>(
-          `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active' LIMIT 1`,
-          [code]
-        );
-        const ws = wsRows[0];
-        if (!ws) {
-          throw new Error('组织邀请码无效或目标组织未启用');
-        }
-        const policy = await identityProvider.getWorkspaceFederationPolicy!(ws.id);
-        if (!policy.allowExternalJoin || policy.mode === 'closed') {
-          const err = new Error('目标组织已关闭外部站点联邦接入');
-          err.name = 'PermissionDeniedError';
-          throw err;
-        }
-        if (policy.denylistDomains.includes(originDomain)) {
-          const err = new Error(`目标组织已屏蔽来源站点 ${originDomain}`);
-          err.name = 'PermissionDeniedError';
-          throw err;
-        }
-        if (policy.mode === 'allowlist' && !policy.allowlistDomains.includes(originDomain)) {
-          const err = new Error(`来源站点 ${originDomain} 不在目标组织的外部接入白名单中`);
-          err.name = 'PermissionDeniedError';
-          throw err;
-        }
-
-        await seedWorkspaceBaseline(ws.id, ws.name);
-        await ensureExternalCollaboratorRole(ws.id);
-
+        if (!remoteUsername) throw new Error('缺少跨站用户身份');
         // ZERO-TRUST SECURITY: Anchor federated user strictly by (originDomain, @username@originDomain),
         // NEVER auto-merging by unverified remote-claimed email to prevent cross-site spoofing!
         const fedHandle = formatUserHandle(remoteUsername, originDomain);
@@ -2465,7 +2485,12 @@ export const authOrgPlugin = definePlugin({
           `SELECT id FROM users WHERE LOWER(federated_handle) = $1 AND account_scope = 'federated' LIMIT 1`,
           [fedHandle.toLowerCase()]
         );
-        let shadowUserId = shadowRows[0]?.id;
+        const shadowId = shadowRows[0]?.id;
+        const remoteDisplayName = String(input.remoteDisplayName ?? remoteUsername).trim().slice(0, 60);
+        await seedWorkspaceBaseline(ws.id, ws.name);
+        await ensureExternalCollaboratorRole(ws.id);
+
+        let shadowUserId = shadowId;
         if (!shadowUserId) {
           shadowUserId = `usr_fed_${randomUUID().slice(0, 10)}`;
           const shadowLogin = `fed_${remoteUsername.replace(/[^a-z0-9._-]+/g, '_').slice(0, 16)}_${randomUUID().slice(0, 6)}`;
@@ -3552,7 +3577,7 @@ export const authOrgPlugin = definePlugin({
       if (!current) throw new Error('目标成员不存在');
 
       const nextDisplayName =
-        payload.displayName !== undefined ? String(payload.displayName).trim() : current.display_name;
+        payload.displayName !== undefined ? String(payload.displayName).trim() : (current.org_display_name || current.display_name);
       if (!nextDisplayName || nextDisplayName.length > 60) {
         throw new Error('显示姓名不能为空且不超过 60 字');
       }
@@ -3633,7 +3658,7 @@ export const authOrgPlugin = definePlugin({
              email = $2,
              phone = $3
          WHERE id = $4`,
-        [nextDisplayName, nextEmail, nextPhone, userId]
+        [current.account_scope === 'org_managed' ? nextDisplayName : current.display_name, nextEmail, nextPhone, userId]
       );
       await ctx.db.query(
         `UPDATE workspace_memberships
@@ -3643,7 +3668,8 @@ export const authOrgPlugin = definePlugin({
              roles_json = $4,
              direct_grants_json = $5,
              direct_denies_json = $6,
-             status = $7
+             status = $7,
+             org_display_name = COALESCE($10, org_display_name)
          WHERE workspace_id = $8 AND user_id = $9`,
         [
           nextJobTitle,
@@ -3655,6 +3681,7 @@ export const authOrgPlugin = definePlugin({
           nextStatus,
           principal.workspaceId,
           userId,
+          payload.displayName !== undefined ? nextDisplayName : null,
         ]
       );
 
@@ -4359,6 +4386,10 @@ export const authOrgPlugin = definePlugin({
       await ctx.db.query(
         'UPDATE users SET display_name = $1, email = COALESCE($2, email) WHERE id = $3',
         [displayName, email ?? null, principal.id]
+      );
+      await ctx.db.query(
+        'UPDATE workspace_memberships SET org_display_name = $1 WHERE workspace_id = $2 AND user_id = $3',
+        [displayName, principal.workspaceId, principal.id]
       );
       await ctx.security.audit({
         principal,

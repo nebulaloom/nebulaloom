@@ -173,7 +173,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '0.1.12';
+    return '1.0.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -728,6 +728,7 @@ export async function createNebulaLoomServer(
   await authProvidersRuntime.loadConfig(true);
 
   registerFederationConnectRoutes(app, {
+    extractToken,
     kernel,
     requirePrincipal,
     assertServerSuperAdmin,

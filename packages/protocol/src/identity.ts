@@ -354,6 +354,11 @@ export interface IdentityProviderContract {
     input: CreateWorkspaceInput,
     sessionToken?: string | null
   ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
+  /** Read-only join preflight; do not create membership or change sessions. */
+  previewWorkspaceInvite?(actor: Principal, inviteCode: string): Promise<{ name: string }>;
+  previewFederatedOrgInvite?(
+    input: Pick<FederatedOrgJoinInput, 'inviteCode' | 'originDomain'>
+  ): Promise<{ name: string }>;
   joinWorkspaceByInviteCode?(
     actor: Principal,
     inviteCode: string,

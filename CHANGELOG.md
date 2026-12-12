@@ -3,6 +3,12 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.0.0] - 2026-12-12
+
+- 团队邀请支持先预览再确认：核对团队、目标站点和当前账号，取消不会创建成员关系。
+- 加入本站团队后保持在新团队；外部团队进入失败可单独重试，不重复提交加入申请。
+- 跨站预览不传个人用户名和显示名。使用新邀请流程前，请将来源和目标服务端均升级至 1.0.0；旧站不支持预览时不会自动加入。
+
 ## [v0.1.12] - 2026-12-11
 
 - 屏幕共享音画同步与流畅度全面升级：新增基于 WebRTC 实时 `getStats()` 的共享音轨（`music`）动态播放延迟对齐（人声 `mic` 保持 `0ms` 超低延迟），视频接收缓冲由 `220ms` 优化至 `100ms`，彻底解决共享屏幕声音快于画面的不同步问题

@@ -481,6 +481,29 @@ export function resendEmailVerificationApi(email: string): Promise<{
   });
 }
 
+export function teamInviteFromSearch(search: string): string {
+  const params = new URLSearchParams(search);
+  return (params.get('autoFedJoin') || params.get('inviteCode') || params.get('fedInvite') || '').trim();
+}
+
+export interface TeamPreview {
+  ok: true;
+  kind: 'local' | 'federated';
+  name: string;
+  domain: string;
+}
+
+export async function previewTeamInvite(invite: string): Promise<TeamPreview> {
+  const team = await apiRequest<TeamPreview>('/api/federation/org-invites/preview', {
+    method: 'POST', body: { invite: invite.trim() },
+  });
+  if (team?.ok !== true || !team.name?.trim() || !['local', 'federated'].includes(team.kind) ||
+      (team.kind === 'federated' && !team.domain?.trim())) {
+    throw new Error(tl('无法核实团队，请联系邀请人。', 'Cannot verify this team. Contact the inviter.'));
+  }
+  return team;
+}
+
 export function acceptUniversalOrgInviteApi(invite: string): Promise<{
   ok: boolean;
   kind: 'local' | 'federated';
@@ -513,7 +536,7 @@ export function launchFederatedOrgSsoApi(joinedOrgId: string): Promise<{
  * Seamlessly opens a joined federated organization:
  * - In Tauri Desktop / Capacitor Mobile App: exchanges the 60s Ed25519 ticket over HTTPS,
  *   persists the remote site in the multi-server profile list, and switches right inside the App!
- * - In Web browsers: opens the 1-click SSO redirect URL in a new tab (setting the remote HttpOnly cookie).
+ * - In Web browsers: uses the current tab to avoid popup blocking (setting the remote HttpOnly cookie).
  */
 export async function openFederatedOrgSeamless(joinedOrgId: string): Promise<{
   mode: 'in_app' | 'browser_tab';
@@ -543,7 +566,14 @@ export async function openFederatedOrgSeamless(joinedOrgId: string): Promise<{
       remoteWorkspaceName: res.remoteWorkspaceName,
     };
   }
-  window.open(res.launchUrl, '_blank', 'noopener,noreferrer');
+  const destination = new URL(res.launchUrl, res.remoteBaseUrl);
+  if (destination.host !== res.remoteDomain || destination.pathname !== '/api/auth/federated-sso' ||
+      destination.username || destination.password || !destination.searchParams.get('ticket') ||
+      (destination.protocol !== 'https:' && !(destination.protocol === 'http:' &&
+        ['localhost', '127.0.0.1'].includes(destination.hostname)))) {
+    throw new Error(tl('无法确认团队地址', 'Could not verify the team address'));
+  }
+  window.location.assign(destination.href);
   return {
     mode: 'browser_tab',
     remoteDomain: res.remoteDomain,
