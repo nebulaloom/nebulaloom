@@ -394,6 +394,41 @@ export async function createNebulaLoomHub(options?: {
   const handleErr = (c: { json: (b: unknown, s?: number) => Response }, err: unknown, status = 400) =>
     c.json({ error: err instanceof Error ? err.message : String(err) }, status);
 
+  const hubRateBuckets = new Map<string, number[]>();
+  const extractHubClientIp = (c: { req: { header: (k: string) => string | undefined } }): string => {
+    const cf = c.req.header('cf-connecting-ip')?.trim();
+    if (cf) return cf;
+    const xff = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    if (xff) return xff;
+    return c.req.header('x-real-ip')?.trim() || 'local';
+  };
+  const checkHubRateLimit = (
+    c: { req: { header: (k: string) => string | undefined } },
+    bucket: string,
+    maxHits: number,
+    windowMs: number
+  ): { limited: boolean; retryAfterSec?: number } => {
+    if (!Number.isFinite(maxHits) || maxHits <= 0) return { limited: false };
+    const now = Date.now();
+    const key = `${bucket}:${extractHubClientIp(c)}`;
+    const hits = (hubRateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+    if (hits.length >= maxHits) {
+      const oldest = hits[0] ?? now;
+      return { limited: true, retryAfterSec: Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000)) };
+    }
+    hits.push(now);
+    hubRateBuckets.set(key, hits);
+    if (hubRateBuckets.size > 4000) {
+      for (const [k, v] of hubRateBuckets.entries()) {
+        if (v.every((ts) => now - ts >= windowMs)) hubRateBuckets.delete(k);
+      }
+    }
+    return { limited: false };
+  };
+  const hubTurnstileSiteKey = (process.env.NEBULALOOM_TURNSTILE_SITE_KEY ?? '').trim();
+  const hubTurnstileSecretKey = (process.env.NEBULALOOM_TURNSTILE_SECRET_KEY ?? '').trim();
+  const hubTurnstileEnabled = Boolean(hubTurnstileSiteKey && hubTurnstileSecretKey);
+
   // ==================== Developer Portal HTML ====================
 
   app.get('/', (c) => c.html(renderHubPortalHtml(hubId, keyPair.publicKeyPem)));
@@ -414,12 +449,42 @@ export async function createNebulaLoomHub(options?: {
 
   app.post('/hub/api/auth/register', async (c) => {
     try {
+      const maxReg = Number(process.env.NEBULALOOM_HUB_SIGNUP_RATE_LIMIT ?? 10);
+      const rl = checkHubRateLimit(c, 'register', maxReg, 10 * 60 * 1000);
+      if (rl.limited) {
+        return c.json(
+          { error: `注册请求过于频繁，请 ${rl.retryAfterSec} 秒后再试`, retryAfterSec: rl.retryAfterSec },
+          429
+        );
+      }
       const body = (await c.req.json()) as {
         username?: string;
         displayName?: string;
         email?: string;
         password?: string;
+        turnstileToken?: string;
       };
+      if (hubTurnstileEnabled) {
+        const tok = String(body.turnstileToken ?? '').trim();
+        if (!tok) {
+          return c.json({ error: '请先完成人机安全验证后再注册', requireTurnstile: true }, 403);
+        }
+        const form = new URLSearchParams();
+        form.set('secret', hubTurnstileSecretKey);
+        form.set('response', tok);
+        const ip = extractHubClientIp(c);
+        if (ip && ip !== 'local') form.set('remoteip', ip);
+        const vr = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+          signal: AbortSignal.timeout(8000),
+        });
+        const vj = (await vr.json().catch(() => ({}))) as { success?: boolean };
+        if (vj.success !== true) {
+          return c.json({ error: '人机验证未通过或已过期，请重试', requireTurnstile: true }, 403);
+        }
+      }
       const username = String(body.username ?? '').trim().toLowerCase();
       if (!/^[a-z0-9_-]{3,32}$/.test(username)) {
         return c.json({ error: '用户名需为 3-32 位小写字母、数字、下划线或短横线' }, 400);
@@ -451,6 +516,14 @@ export async function createNebulaLoomHub(options?: {
 
   app.post('/hub/api/auth/login', async (c) => {
     try {
+      const maxLogin = Number(process.env.NEBULALOOM_HUB_LOGIN_RATE_LIMIT ?? 15);
+      const rl = checkHubRateLimit(c, 'login', maxLogin, 60 * 1000);
+      if (rl.limited) {
+        return c.json(
+          { error: `登录尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试`, retryAfterSec: rl.retryAfterSec },
+          429
+        );
+      }
       const body = (await c.req.json()) as { username?: string; password?: string };
       const username = String(body.username ?? '').trim().toLowerCase();
       const password = String(body.password ?? '');

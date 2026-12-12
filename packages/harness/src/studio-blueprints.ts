@@ -10,6 +10,7 @@ export interface StudioBlueprintMeta {
   icon: string;
   accent: string;
   highlights: string[];
+  highlightsEn?: string[];
   usesRealWorkspaceData?: boolean;
 }
 
@@ -24,6 +25,7 @@ export const STUDIO_BLUEPRINTS: StudioBlueprintMeta[] = [
     icon: 'sparkles',
     accent: 'indigo',
     highlights: ['读取本机真实任务', '读取真实文档', '群聊互动卡片', '一键生成汇总'],
+    highlightsEn: ['Live Local Tasks', 'Live Workspace Docs', 'Interactive IM Cards', '1-Click Digest'],
     usesRealWorkspaceData: true,
   },
   {
@@ -31,11 +33,12 @@ export const STUDIO_BLUEPRINTS: StudioBlueprintMeta[] = [
     name: '客户线索与商机跟进 CRM',
     nameEn: 'CRM Sales Pipeline',
     tagline: '含看板/表格/列表三视图、预计金额统计、同事负责人选择与成单群播报',
-    taglineEn: 'Kanban/Table/List views, revenue stats, teammate assignment, and deal-won IM alerts',
+    taglineEn: 'Board/Table/List views, revenue stats, teammate assignment, and deal-won IM alerts',
     category: 'crm',
     icon: 'users',
     accent: 'emerald',
     highlights: ['看板阶段流转', '金额自动统计', '选真实同事负责', '成单发群卡片'],
+    highlightsEn: ['Stage Board Flow', 'Auto Revenue Stats', 'Teammate Picker', 'Deal-Won IM Card'],
   },
   {
     id: 'it-helpdesk',
@@ -47,17 +50,19 @@ export const STUDIO_BLUEPRINTS: StudioBlueprintMeta[] = [
     icon: 'check-square',
     accent: 'amber',
     highlights: ['优先级分流', '进度条可视化', '一键接单/结单', 'AI 工单汇总'],
+    highlightsEn: ['Priority Triage', 'Progress Bars', '1-Click Resolve', 'AI Ticket Summary'],
   },
   {
     id: 'expense-tracker',
     name: '团队费用报销与台账',
     nameEn: 'Expense & Reimbursement Ledger',
     tagline: '报销金额自动汇总、类目筛选、待审核/已批准/已驳回流转与权限管控',
-    taglineEn: 'Auto-totaled expenses, category filters, approval transitions, and RBAC protection',
+    taglineEn: 'Auto-totaled expenses, category filters, approval transitions, and role-based access',
     category: 'finance',
     icon: 'stamp',
     accent: 'rose',
     highlights: ['金额实时统计', '状态审批流转', '仅管理员审批', '支持表格导出'],
+    highlightsEn: ['Live Expense Totals', 'Approval Workflow', 'Admin-Only Signoff', 'CSV/Table Export'],
   },
   {
     id: 'asset-inventory',
@@ -69,6 +74,7 @@ export const STUDIO_BLUEPRINTS: StudioBlueprintMeta[] = [
     icon: 'table-2',
     accent: 'sky',
     highlights: ['借出/在库看板', '数量库存追踪', '真实同事领用', '数据主权导出'],
+    highlightsEn: ['Checkout Board', 'Stock Tracking', 'Teammate Assignment', 'Data Export'],
   },
   {
     id: 'custom-blank',
@@ -80,6 +86,7 @@ export const STUDIO_BLUEPRINTS: StudioBlueprintMeta[] = [
     icon: 'sparkles',
     accent: 'slate',
     highlights: ['极简结构', '自带 CRUD 表单', '随时对话扩展', '100% 沙箱安全'],
+    highlightsEn: ['Clean Starter', 'Built-in Forms', 'Refine via Chat', '100% Sandboxed'],
   },
 ];
 
@@ -87,7 +94,7 @@ export const STUDIO_QUICK_ENHANCEMENTS: Array<{ id: string; label: string; label
   {
     id: 'add-kanban',
     label: '+ 看板视图',
-    labelEn: '+ Kanban View',
+    labelEn: '+ Board View',
     prompt: '为当前插件增加看板（kanban）和表格（table）视图切换，并配置清晰的 kanbanColumns 状态列与快捷状态流转按钮。',
   },
   {

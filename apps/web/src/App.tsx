@@ -1284,6 +1284,7 @@ function AuthenticatedWorkspaceApp() {
         demoBanner={bootstrap.demoBanner ? localizeText(bootstrap.demoBanner) : null}
         noticeBanner={sessionExpiredNotice || null}
         initialUsername={lastKnownUsername || undefined}
+        turnstile={bootstrap.turnstile}
         onAuthenticated={() => {
           setSessionExpiredNotice('');
           void loadBootstrap();

@@ -101,6 +101,11 @@ export interface BootstrapData {
   clientUpdateCdnBaseUrl?: string | null;
   clientUpdateMirrorBaseUrl?: string | null;
   clientUpdateBaseUrls?: string[];
+  turnstile?: {
+    enabled: boolean;
+    siteKey: string | null;
+    loginMode: 'adaptive' | 'always';
+  };
   authMode: 'local-single-user' | 'multi-user';
   safeMode: boolean;
   instanceFingerprint: string;
@@ -241,11 +246,24 @@ export function setApiBaseUrl(url: string): void {
   }
 }
 
+function isNativeClientRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location?.protocol?.toLowerCase() ?? '';
+  const host = window.location?.hostname?.toLowerCase() ?? '';
+  if (proto === 'tauri:' || proto === 'capacitor:' || host === 'tauri.localhost') return true;
+  if ('__TAURI_INTERNALS__' in window || '__TAURI__' in window) return true;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
+}
+
 export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'Accept-Language': getCurrentLocale(),
     ...(extra ?? {}),
   };
+  if (isNativeClientRuntime()) {
+    headers['X-NebulaLoom-Client'] = 'native';
+  }
   const token = getActiveServerToken();
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -291,7 +309,11 @@ export async function apiRequest<T = unknown>(
     headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    requireTurnstile?: boolean;
+    retryAfterSec?: number;
+  };
   if (!res.ok) {
     const errMsg = data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`);
     if (res.status === 401 && !path.startsWith('/api/auth/')) {
@@ -304,7 +326,15 @@ export async function apiRequest<T = unknown>(
       authErr.name = 'SessionExpiredError';
       throw authErr;
     }
-    throw new Error(errMsg);
+    const reqErr = new Error(errMsg) as Error & {
+      status?: number;
+      requireTurnstile?: boolean;
+      retryAfterSec?: number;
+    };
+    reqErr.status = res.status;
+    if (data.requireTurnstile) reqErr.requireTurnstile = true;
+    if (typeof data.retryAfterSec === 'number') reqErr.retryAfterSec = data.retryAfterSec;
+    throw reqErr;
   }
   return data;
 }
@@ -373,6 +403,7 @@ export function registerPublicAccountApi(input: {
   username: string;
   displayName?: string;
   password: string;
+  turnstileToken?: string;
 }): Promise<{
   session: { token: string; principal: Principal; expiresAt: string };
   workspace: WorkspaceSummary;
@@ -383,14 +414,20 @@ export function registerPublicAccountApi(input: {
   });
 }
 
-export function createGuestDemoSessionApi(displayName?: string): Promise<{
+export function createGuestDemoSessionApi(
+  displayName?: string,
+  turnstileToken?: string
+): Promise<{
   session: { token: string; principal: Principal; expiresAt: string };
   workspace: WorkspaceSummary;
   credentials?: { username: string; password: string };
 }> {
+  const body: Record<string, string> = {};
+  if (displayName) body.displayName = displayName;
+  if (turnstileToken) body.turnstileToken = turnstileToken;
   return apiRequest('/api/auth/guest', {
     method: 'POST',
-    body: displayName ? { displayName } : {},
+    body,
   });
 }
 

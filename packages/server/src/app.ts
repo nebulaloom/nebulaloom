@@ -109,6 +109,17 @@ export interface CreateServerOptions {
   /** Enable local-only 0600 Unix socket so container CLI can reset passwords live without PGlite lock conflicts */
   enableLocalAdminSocket?: boolean;
   localAdminSocketPath?: string;
+  /** Optional Cloudflare Turnstile human verification (zero external calls when omitted) */
+  turnstileSiteKey?: string;
+  turnstileSecretKey?: string;
+  turnstileLoginMode?: 'adaptive' | 'always';
+  turnstileAllowNativeFallback?: boolean;
+  turnstileVerifyFn?: typeof fetch;
+  /** Brute-force login protection overrides */
+  loginRateLimitPerMin?: number;
+  loginMaxFailures?: number;
+  loginLockMinutes?: number;
+  turnstileAdaptiveThreshold?: number;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -344,6 +355,7 @@ export async function createNebulaLoomServer(
     'X-NebulaLoom-Workspace',
     'X-NebulaLoom-Locale',
     'X-NebulaLoom-Org-Token',
+    'X-NebulaLoom-Client',
   ];
   const BASE_CORS_ALLOW_HEADERS_STR = BASE_CORS_ALLOW_HEADERS.join(', ');
 
@@ -483,8 +495,39 @@ export async function createNebulaLoomServer(
     if (Array.isArray(missingCaps)) extra.missingCapabilities = missingCaps;
     const rolledBack = (e as unknown as { rolledBack?: boolean }).rolledBack;
     if (rolledBack !== undefined) extra.rolledBack = rolledBack;
+    const requireTurnstile = (e as unknown as { requireTurnstile?: boolean }).requireTurnstile;
+    if (requireTurnstile) extra.requireTurnstile = true;
+    const retryAfterSec = (e as unknown as { retryAfterSec?: number }).retryAfterSec;
+    if (typeof retryAfterSec === 'number') extra.retryAfterSec = retryAfterSec;
     return c.json({ error: e.message, code: e.name, ...extra }, status);
   };
+
+  // ==================== Auth Security & Optional Cloudflare Turnstile ====================
+  const turnstileSiteKey = (options.turnstileSiteKey ?? process.env.NEBULALOOM_TURNSTILE_SITE_KEY ?? '').trim();
+  const turnstileSecretKey = (options.turnstileSecretKey ?? process.env.NEBULALOOM_TURNSTILE_SECRET_KEY ?? '').trim();
+  const turnstileEnabled = Boolean(turnstileSiteKey && turnstileSecretKey);
+  const rawTurnstileMode = (options.turnstileLoginMode ?? process.env.NEBULALOOM_TURNSTILE_LOGIN_MODE ?? 'adaptive')
+    .trim()
+    .toLowerCase();
+  const turnstileLoginMode: 'adaptive' | 'always' = rawTurnstileMode === 'always' ? 'always' : 'adaptive';
+  const turnstileAllowNativeFallback =
+    options.turnstileAllowNativeFallback ??
+    process.env.NEBULALOOM_TURNSTILE_ALLOW_NATIVE_FALLBACK !== 'false';
+  const turnstileVerifyFetch = options.turnstileVerifyFn ?? fetch;
+  const turnstilePublicConfig = {
+    enabled: turnstileEnabled,
+    siteKey: turnstileEnabled ? turnstileSiteKey : null,
+    loginMode: turnstileLoginMode,
+  };
+
+  const loginRateLimitPerMin =
+    options.loginRateLimitPerMin ?? Number(process.env.NEBULALOOM_LOGIN_RATE_LIMIT ?? 15);
+  const loginMaxFailures =
+    options.loginMaxFailures ?? Number(process.env.NEBULALOOM_LOGIN_MAX_FAILURES ?? 5);
+  const loginLockMinutes =
+    options.loginLockMinutes ?? Number(process.env.NEBULALOOM_LOGIN_LOCK_MINUTES ?? 10);
+  const turnstileAdaptiveThreshold =
+    options.turnstileAdaptiveThreshold ?? Number(process.env.NEBULALOOM_TURNSTILE_ADAPTIVE_THRESHOLD ?? 3);
 
   const bootedAt = Date.now();
 
@@ -508,6 +551,7 @@ export async function createNebulaLoomServer(
       uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
       authMode: kernel.getIdentityProvider().mode,
       safeMode: kernel.safeMode,
+      turnstile: turnstilePublicConfig,
       dbDriver: kernel.db.backend.driverName,
       eventBusDriver: kernel.eventBus.driverName,
       ephemeralDriver: kernel.ephemeral.driverName,
@@ -1883,6 +1927,7 @@ export async function createNebulaLoomServer(
         clientUpdateCdnBaseUrl,
         clientUpdateMirrorBaseUrl,
         clientUpdateBaseUrls,
+        turnstile: turnstilePublicConfig,
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
@@ -2005,6 +2050,216 @@ export async function createNebulaLoomServer(
       }
     };
 
+    // Dual-dimension login brute-force sliding window (IP/min + Username failure lockout)
+    const loginIpWindowBuckets = new Map<string, number[]>();
+    const loginIpFailureBuckets = new Map<string, number[]>();
+    const loginAccountStates = new Map<string, { failures: number; lockedUntil: number; lastAttemptAt: number }>();
+
+    const isNativeClientRequest = (c: { req: { header: (k: string) => string | undefined } }): boolean => {
+      const origin = (c.req.header('origin') ?? '').trim().toLowerCase();
+      if (
+        origin === 'tauri://localhost' ||
+        origin === 'http://tauri.localhost' ||
+        origin === 'https://tauri.localhost' ||
+        origin === 'capacitor://localhost' ||
+        origin === 'https://localhost'
+      ) {
+        return true;
+      }
+      const clientHint = (c.req.header('x-nebulaloom-client') ?? '').trim().toLowerCase();
+      return clientHint === 'native' || clientHint === 'desktop' || clientHint === 'mobile';
+    };
+
+    const verifyTurnstileToken = async (
+      c: { req: { header: (k: string) => string | undefined } },
+      token: unknown,
+      action: string
+    ): Promise<void> => {
+      if (!turnstileEnabled) return;
+      const cleanToken = typeof token === 'string' ? token.trim() : '';
+      // Native Desktop (Tauri) / Mobile (Capacitor) WebViews run on custom/localhost origins
+      // that cannot pass domain-bound Turnstile widgets; keep strict IP + account rate limiting active.
+      if (!cleanToken && turnstileAllowNativeFallback && isNativeClientRequest(c)) {
+        return;
+      }
+      if (!cleanToken) {
+        const err = new Error('请先完成人机安全验证后再继续');
+        err.name = 'PermissionDeniedError';
+        (err as unknown as { requireTurnstile?: boolean }).requireTurnstile = true;
+        throw err;
+      }
+      const ip = extractClientIp(c);
+      const form = new URLSearchParams();
+      form.set('secret', turnstileSecretKey);
+      form.set('response', cleanToken);
+      if (ip && ip !== 'local') {
+        form.set('remoteip', ip);
+      }
+      let verifyData: { success?: boolean; 'error-codes'?: string[] } = {};
+      try {
+        const res = await turnstileVerifyFetch(
+          'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: form.toString(),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        verifyData = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          'error-codes'?: string[];
+        };
+      } catch (fetchErr) {
+        await kernel.audit.record({
+          workspaceId: 'system',
+          actorId: `ip:${ip}`,
+          actorType: 'system',
+          action: 'auth.turnstile.failed',
+          resource: action,
+          decision: 'deny',
+          metadata: { ip, reason: fetchErr instanceof Error ? fetchErr.message : String(fetchErr) },
+        }).catch(() => {});
+        const err = new Error('人机验证服务暂时不可达，请稍后重试');
+        err.name = 'PermissionDeniedError';
+        (err as unknown as { requireTurnstile?: boolean }).requireTurnstile = true;
+        throw err;
+      }
+      if (verifyData.success !== true) {
+        await kernel.audit.record({
+          workspaceId: 'system',
+          actorId: `ip:${ip}`,
+          actorType: 'system',
+          action: 'auth.turnstile.failed',
+          resource: action,
+          decision: 'deny',
+          metadata: { ip, errorCodes: verifyData['error-codes'] ?? [] },
+        }).catch(() => {});
+        const err = new Error('人机验证未通过或已过期，请重新验证');
+        err.name = 'PermissionDeniedError';
+        (err as unknown as { requireTurnstile?: boolean }).requireTurnstile = true;
+        throw err;
+      }
+    };
+
+    const getAdaptiveFailureCount = (ip: string, usernameKey: string): number => {
+      const now = Date.now();
+      const windowMs = 15 * 60 * 1000;
+      const ipFails = (loginIpFailureBuckets.get(ip) ?? []).filter((ts) => now - ts < windowMs);
+      if (ipFails.length > 0) loginIpFailureBuckets.set(ip, ipFails);
+      else loginIpFailureBuckets.delete(ip);
+      const acctFails = usernameKey ? (loginAccountStates.get(usernameKey)?.failures ?? 0) : 0;
+      return Math.max(ipFails.length, acctFails);
+    };
+
+    const assertLoginPreChecks = async (
+      c: { req: { header: (k: string) => string | undefined } },
+      usernameKey: string
+    ): Promise<string> => {
+      const now = Date.now();
+      const ip = extractClientIp(c);
+
+      // 1. Account lockout check (even before wasting scrypt CPU)
+      if (usernameKey && Number.isFinite(loginMaxFailures) && loginMaxFailures > 0) {
+        const acct = loginAccountStates.get(usernameKey);
+        if (acct && acct.lockedUntil > now) {
+          const remainSec = Math.max(1, Math.ceil((acct.lockedUntil - now) / 1000));
+          const remainMin = Math.ceil(remainSec / 60);
+          await kernel.audit.record({
+            workspaceId: 'system',
+            actorId: `user:${usernameKey}`,
+            actorType: 'user',
+            action: 'auth.login.locked',
+            resource: usernameKey,
+            decision: 'deny',
+            metadata: { ip, failures: acct.failures, retryAfterSec: remainSec },
+          }).catch(() => {});
+          const err = new Error(
+            `该账号连续密码错误次数过多，已临时锁定，请 ${remainMin} 分钟（约 ${remainSec} 秒）后再试`
+          );
+          err.name = 'RateLimitError';
+          (err as unknown as { retryAfterSec?: number }).retryAfterSec = remainSec;
+          throw err;
+        }
+      }
+
+      // 2. IP per-minute sliding window rate limit
+      if (Number.isFinite(loginRateLimitPerMin) && loginRateLimitPerMin > 0) {
+        const windowMs = 60 * 1000;
+        const hits = (loginIpWindowBuckets.get(ip) ?? []).filter((ts) => now - ts < windowMs);
+        if (hits.length >= loginRateLimitPerMin) {
+          const oldest = hits[0] ?? now;
+          const remainSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+          await kernel.audit.record({
+            workspaceId: 'system',
+            actorId: `ip:${ip}`,
+            actorType: 'system',
+            action: 'auth.login.rate_limited',
+            resource: usernameKey || ip,
+            decision: 'deny',
+            metadata: { ip, attemptsInWindow: hits.length, retryAfterSec: remainSec },
+          }).catch(() => {});
+          const err = new Error(`登录尝试过于频繁，请 ${remainSec} 秒后再试（IP 防爆破保护）`);
+          err.name = 'RateLimitError';
+          (err as unknown as { retryAfterSec?: number }).retryAfterSec = remainSec;
+          throw err;
+        }
+        hits.push(now);
+        loginIpWindowBuckets.set(ip, hits);
+        if (loginIpWindowBuckets.size > 4000) {
+          for (const [k, v] of loginIpWindowBuckets.entries()) {
+            if (v.every((ts) => now - ts >= windowMs)) loginIpWindowBuckets.delete(k);
+          }
+        }
+      }
+      return ip;
+    };
+
+    const recordLoginFailure = async (ip: string, usernameKey: string): Promise<{ locked: boolean; retryAfterSec?: number; failures: number }> => {
+      const now = Date.now();
+      const windowMs = 15 * 60 * 1000;
+      const ipFails = (loginIpFailureBuckets.get(ip) ?? []).filter((ts) => now - ts < windowMs);
+      ipFails.push(now);
+      loginIpFailureBuckets.set(ip, ipFails);
+
+      let failures = ipFails.length;
+      if (usernameKey && Number.isFinite(loginMaxFailures) && loginMaxFailures > 0) {
+        const prev = loginAccountStates.get(usernameKey);
+        const resetStale = prev && prev.lockedUntil > 0 && prev.lockedUntil <= now;
+        const nextFailures = resetStale ? 1 : (prev?.failures ?? 0) + 1;
+        failures = Math.max(failures, nextFailures);
+        const lockMs = Math.max(1, Number.isFinite(loginLockMinutes) ? loginLockMinutes : 10) * 60 * 1000;
+        const lockedUntil = nextFailures >= loginMaxFailures ? now + lockMs : 0;
+        loginAccountStates.set(usernameKey, { failures: nextFailures, lockedUntil, lastAttemptAt: now });
+        if (loginAccountStates.size > 5000) {
+          for (const [k, st] of loginAccountStates.entries()) {
+            if (now - st.lastAttemptAt > 60 * 60 * 1000 && st.lockedUntil <= now) {
+              loginAccountStates.delete(k);
+            }
+          }
+        }
+        if (lockedUntil > now) {
+          const retryAfterSec = Math.ceil(lockMs / 1000);
+          await kernel.audit.record({
+            workspaceId: 'system',
+            actorId: `user:${usernameKey}`,
+            actorType: 'user',
+            action: 'auth.login.locked',
+            resource: usernameKey,
+            decision: 'deny',
+            metadata: { ip, failures: nextFailures, retryAfterSec },
+          }).catch(() => {});
+          return { locked: true, retryAfterSec, failures: nextFailures };
+        }
+      }
+      return { locked: false, failures };
+    };
+
+    const clearLoginFailures = (ip: string, usernameKey: string): void => {
+      if (usernameKey) loginAccountStates.delete(usernameKey);
+      loginIpFailureBuckets.delete(ip);
+    };
+
   app.post('/api/workspaces/join', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -2101,17 +2356,62 @@ export async function createNebulaLoomServer(
     }
   });
 
+  app.get('/api/auth/config', (c) =>
+    c.json({
+      ok: true,
+      authMode: kernel.getIdentityProvider().mode,
+      turnstile: turnstilePublicConfig,
+    })
+  );
+
   app.post('/api/auth/login', async (c) => {
     try {
       const body = (await c.req.json()) as Record<string, unknown>;
-      const session = await kernel.invokeAction<{ token: string; principal: Principal; expiresAt: string }>(
-        'official.auth-org',
-        'login',
-        body,
-        bootPrincipal
-      );
-      applySessionCookie(c, session.token);
-      return c.json({ session });
+      const usernameKey = String(body.username ?? '').trim().toLowerCase();
+      const ip = await assertLoginPreChecks(c, usernameKey);
+
+      if (turnstileEnabled) {
+        const needTurnstile =
+          turnstileLoginMode === 'always' ||
+          getAdaptiveFailureCount(ip, usernameKey) >= turnstileAdaptiveThreshold;
+        if (needTurnstile) {
+          await verifyTurnstileToken(c, body.turnstileToken, 'login');
+        }
+      }
+
+      try {
+        const session = await kernel.invokeAction<{ token: string; principal: Principal; expiresAt: string }>(
+          'official.auth-org',
+          'login',
+          body,
+          bootPrincipal
+        );
+        clearLoginFailures(ip, usernameKey);
+        applySessionCookie(c, session.token);
+        return c.json({ session });
+      } catch (authErr) {
+        const failState = await recordLoginFailure(ip, usernameKey);
+        if (failState.locked) {
+          const remainMin = Math.ceil((failState.retryAfterSec ?? 600) / 60);
+          const lockErr = new Error(
+            `密码错误次数过多，账号已临时锁定 ${remainMin} 分钟，请稍后再试`
+          );
+          lockErr.name = 'RateLimitError';
+          (lockErr as unknown as { retryAfterSec?: number }).retryAfterSec = failState.retryAfterSec;
+          throw lockErr;
+        }
+        if (
+          turnstileEnabled &&
+          turnstileLoginMode === 'adaptive' &&
+          failState.failures >= turnstileAdaptiveThreshold &&
+          !(turnstileAllowNativeFallback && isNativeClientRequest(c))
+        ) {
+          const wrapped = authErr instanceof Error ? authErr : new Error(String(authErr));
+          (wrapped as unknown as { requireTurnstile?: boolean }).requireTurnstile = true;
+          throw wrapped;
+        }
+        throw authErr;
+      }
     } catch (err) {
       return handleError(c, err);
     }
@@ -2129,7 +2429,9 @@ export async function createNebulaLoomServer(
         displayName?: string;
         email?: string;
         password?: string;
+        turnstileToken?: string;
       };
+      await verifyTurnstileToken(c, body.turnstileToken, 'register');
       const res = await idp.registerPublicUser({
         username: String(body.username ?? ''),
         displayName: body.displayName ? String(body.displayName) : undefined,
@@ -2150,12 +2452,13 @@ export async function createNebulaLoomServer(
       if (!idp.createGuestDemoSession) {
         return c.json({ error: '当前服务器未开启一键访客体验模式' }, 403);
       }
-      let body: { displayName?: string } = {};
+      let body: { displayName?: string; turnstileToken?: string } = {};
       try {
-        body = (await c.req.json()) as { displayName?: string };
+        body = (await c.req.json()) as { displayName?: string; turnstileToken?: string };
       } catch {
         body = {};
       }
+      await verifyTurnstileToken(c, body.turnstileToken, 'guest');
       const res = await idp.createGuestDemoSession({
         displayName: body.displayName ? String(body.displayName) : undefined,
       });

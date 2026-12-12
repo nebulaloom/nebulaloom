@@ -57,6 +57,7 @@ interface StudioBlueprint {
   icon: string;
   accent: string;
   highlights: string[];
+  highlightsEn?: string[];
   usesRealWorkspaceData?: boolean;
 }
 
@@ -262,8 +263,7 @@ export function PluginStudioWorkbenchView({
   onNavigate: (route: string) => void;
   onRefreshBootstrap: () => Promise<void>;
 }) {
-  const { locale, l } = useI18n();
-  const isZh = locale === 'zh-CN';
+  const { isZh, l, localizeText } = useI18n();
 
   // Catalog & Drafts
   const [catalog, setCatalog] = useState<CatalogDto | null>(null);
@@ -1013,7 +1013,7 @@ export function PluginStudioWorkbenchView({
                       >
                         {bootstrap.models.map((m) => (
                           <option key={m.id} value={m.id}>
-                            {m.name} ({m.provider})
+                            {localizeText(m.name)} ({m.provider})
                           </option>
                         ))}
                       </select>
@@ -1100,7 +1100,7 @@ export function PluginStudioWorkbenchView({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="text-sm font-semibold text-white">
-                        {isZh ? bp.name : bp.nameEn}
+                        {isZh ? localizeText(bp.name) : bp.nameEn}
                       </div>
                       {bp.usesRealWorkspaceData && (
                         <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[10px] font-semibold">
@@ -1109,15 +1109,15 @@ export function PluginStudioWorkbenchView({
                       )}
                     </div>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      {isZh ? bp.tagline : bp.taglineEn}
+                      {isZh ? localizeText(bp.tagline) : bp.taglineEn}
                     </p>
                     <div className="flex flex-wrap gap-1">
-                      {bp.highlights.map((h) => (
+                      {(isZh ? bp.highlights : bp.highlightsEn ?? bp.highlights).map((h) => (
                         <span
                           key={h}
                           className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300"
                         >
-                          {h}
+                          {isZh ? localizeText(h) : h}
                         </span>
                       ))}
                     </div>

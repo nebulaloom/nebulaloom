@@ -111,6 +111,93 @@
       gap: 10px;
     }
 
+    /* Grouped Regional Language Dropdown */
+    .lang-picker { position: relative; }
+    .lang-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 11px;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .lang-trigger:hover, .lang-picker.open .lang-trigger {
+      border-color: var(--border-strong);
+      color: #fff;
+      background: rgba(30, 41, 59, 0.9);
+    }
+    .lang-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      width: 280px;
+      max-height: 76vh;
+      overflow-y: auto;
+      padding: 8px;
+      border-radius: 15px;
+      background: rgba(9, 14, 30, 0.97);
+      border: 1px solid rgba(129, 140, 248, 0.34);
+      box-shadow: 0 28px 70px -16px rgba(2, 6, 23, 0.95);
+      backdrop-filter: blur(20px);
+      z-index: 120;
+    }
+    .lang-picker.open .lang-menu { display: block; }
+    .lang-group-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #818cf8;
+      padding: 8px 10px 4px;
+    }
+    .lang-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-soft);
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .lang-item:hover { background: rgba(30, 41, 59, 0.78); color: #fff; }
+    .lang-item.active {
+      background: rgba(99, 102, 241, 0.2);
+      border-color: rgba(129, 140, 248, 0.44);
+      color: #fff;
+    }
+    .lang-item-main { display: flex; flex-direction: column; min-width: 0; }
+    .lang-item-name { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; font-weight: 600; }
+    .lang-item-region { font-size: 0.7rem; color: var(--text-muted); }
+    .lang-brand-tag {
+      font-size: 0.65rem;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(99, 102, 241, 0.22);
+      color: #c7d2fe;
+      font-weight: 700;
+    }
+    .lang-check { color: #818cf8; font-weight: 800; font-size: 0.8rem; }
+    video::cue {
+      background: rgba(5, 8, 22, 0.82);
+      color: #f8fafc;
+      font-size: 0.96rem;
+      line-height: 1.45;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    }
+
     /* Buttons */
     .btn {
       display: inline-flex;
@@ -848,22 +935,29 @@
           <g transform="translate(256 256) rotate(45)"><rect x="-136" y="-60" width="272" height="120" rx="40" stroke="url(#nl-a)" stroke-width="36"/></g>
           <circle cx="256" cy="256" r="16" fill="#7DD3FC"/>
         </svg>
-        <span data-zh="星织 · NebulaLoom" data-en="NebulaLoom">星织 · Nebula<em>Loom</em></span>
+        <span id="brandText">星织 · Nebula<em>Loom</em></span>
       </a>
 
       <nav class="nav-links">
-        <a href="#demo" data-zh="实机演示" data-en="Demo">实机演示</a>
-        <a href="#showcase" data-zh="核心场景" data-en="Tour">核心场景</a>
-        <a href="#plugins" data-zh="14+ 模块" data-en="Modules">14+ 模块</a>
-        <a href="#federation" data-zh="星云互联" data-en="Federation">星云互联</a>
-        <a href="#calculator" data-zh="成本对比" data-en="TCO">成本对比</a>
-        <a href="#download" data-zh="客户端下载" data-en="Download">客户端下载</a>
+        <a href="#demo" data-i18n="nav.demo" data-zh="实机演示" data-en="Demo">实机演示</a>
+        <a href="#showcase" data-i18n="nav.showcase" data-zh="六大场景" data-en="6 Workflows">六大场景</a>
+        <a href="#plugins" data-i18n="nav.plugins" data-zh="14+ 模块" data-en="Modules">14+ 模块</a>
+        <a href="#federation" data-i18n="nav.federation" data-zh="星云互联" data-en="Federation">星云互联</a>
+        <a href="#calculator" data-i18n="nav.calculator" data-zh="成本对比" data-en="TCO">成本对比</a>
+        <a href="#download" data-i18n="nav.download" data-zh="客户端下载" data-en="Download">客户端下载</a>
       </nav>
 
       <div class="nav-actions">
-        <button id="langToggle" class="btn btn-ghost btn-sm" type="button">EN</button>
+        <div class="lang-picker" id="langPicker">
+          <button id="langTrigger" class="lang-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span id="langTriggerLabel">English</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="lang-menu" id="langMenu" role="listbox"></div>
+        </div>
         <a class="btn btn-ghost btn-sm hide-sm" href="https://github.com/nebulaloom/nebulaloom" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="1 秒在线体验 →" data-en="Live Demo →">1 秒在线体验 →</a>
+        <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="nav.liveDemo" data-zh="1 秒在线体验 →" data-en="Live Demo →">1 秒在线体验 →</a>
       </div>
     </div>
   </header>
@@ -874,48 +968,49 @@
       <div class="container">
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="releaseBadge" data-zh="星织 NebulaLoom v0.1.12 · 官方多组织云站 + 1 分钟私有自部署 · 12 地区语言 · 跨站星云互联" data-en="NebulaLoom v0.1.12 · Multi-Org Cloud &amp; 1-Min Self-Hosting · 12 Locales · Federated">星织 NebulaLoom v0.1.12 · 官方多组织云站 + 1 分钟私有自部署 · 12 地区语言 · 跨站星云互联</span>
+          <span id="releaseBadge">NebulaLoom v0.1.12 · Multi-Org Cloud &amp; 1-Min Self-Hosting · 15 Locales · Cross-Site Federation</span>
         </div>
 
-        <h1 data-zh="官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台" data-en="AI-Native Modular Collaboration — Cloud Ready or 1-Min Self-Hosted">官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台</h1>
+        <h1 data-i18n="hero.h1" data-zh="官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台" data-en="AI-Native Modular Collaboration — Cloud Ready or 1-Min Self-Hosted">官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台</h1>
 
         <p class="hero-sub"
-           data-zh="一个统一客户端融合消息、文档与真公式表格、免权限会中投屏与扫码入会、AI 对话零代码生成插件及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。"
-           data-en="One unified client for messages, collaborative docs &amp; spreadsheets, zero-login QR meetings with live document stage, AI plugin authoring, and multi-owner OpenClaw bots. Start in 10 seconds on cloud or self-host in 1 minute — and connect across organizations via encrypted federation.">
-          一个统一客户端融合消息、文档与真公式表格、免权限会中投屏与扫码入会、AI 对话零代码生成插件及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。
+           data-i18n="hero.sub"
+           data-zh="一个统一客户端融合消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。"
+           data-en="One unified client for team messaging, collaborative docs &amp; formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or self-host in 1 minute — and connect across organizations via encrypted federation.">
+          一个统一客户端融合消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。
         </p>
 
         <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://app.nebulaloom.com" target="_blank" rel="noopener" data-zh="10 秒免费建组织（官方云）" data-en="Create Free Cloud Workspace">10 秒免费建组织（官方云）</a>
-          <a class="btn btn-secondary btn-lg" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="1 秒免注册试玩" data-en="1-Sec Instant Sandbox">1 秒免注册试玩</a>
-          <a class="btn btn-ghost btn-lg" href="#download" data-zh="下载七端客户端" data-en="Download Clients">下载七端客户端</a>
+          <a class="btn btn-primary btn-lg" href="https://app.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="hero.ctaCloud" data-zh="10 秒免费建组织（官方云）" data-en="Create Free Cloud Workspace">10 秒免费建组织（官方云）</a>
+          <a class="btn btn-secondary btn-lg" href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="hero.ctaSandbox" data-zh="1 秒免注册试玩" data-en="1-Sec Instant Sandbox">1 秒免注册试玩</a>
+          <a class="btn btn-ghost btn-lg" href="#download" data-i18n="hero.ctaDownload" data-zh="下载七端客户端" data-en="Download Clients">下载七端客户端</a>
         </div>
 
         <!-- Clear 3-Path Onboarding Strip -->
         <div class="dual-paths" style="margin-bottom:36px;">
           <div class="path-card primary-path">
             <div>
-              <span class="path-tag" data-zh="路径 1 · 零运维直接开用" data-en="PATH 1 · ZERO SETUP">路径 1 · 零运维直接开用</span>
-              <h3 data-zh="官方云端创建组织" data-en="Create Cloud Workspace">官方云端创建组织</h3>
-              <p data-zh="10 秒注册创建专属隔离组织，组织级独立启停插件与自带 AI Key (BYOK)，长期持久化并支持跨站点星云互联。" data-en="Spin up a persistent isolated workspace in 10s with per-workspace plugin switches, BYOK AI keys, and cross-site federation.">10 秒注册创建专属隔离组织，组织级独立启停插件与自带 AI Key (BYOK)，长期持久化并支持跨站点星云互联。</p>
+              <span class="path-tag" data-i18n="paths.0.tag" data-zh="路径 1 · 零运维直接开用" data-en="PATH 1 · ZERO SETUP">路径 1 · 零运维直接开用</span>
+              <h3 data-i18n="paths.0.h3" data-zh="官方云端创建组织" data-en="Create Cloud Workspace">官方云端创建组织</h3>
+              <p data-i18n="paths.0.p" data-zh="10 秒注册创建专属隔离组织，组织级独立启停插件与自带 AI Key (BYOK)，长期持久化并支持跨站点星云互联。" data-en="Spin up a persistent isolated workspace in 10s with per-workspace plugin switches, BYOK AI keys, and cross-site federation.">10 秒注册创建专属隔离组织，组织级独立启停插件与自带 AI Key (BYOK)，长期持久化并支持跨站点星云互联。</p>
             </div>
-            <a class="btn btn-primary btn-sm" href="https://app.nebulaloom.com" target="_blank" rel="noopener" data-zh="前往 app.nebulaloom.com 建组织 →" data-en="Open app.nebulaloom.com →">前往 app.nebulaloom.com 建组织 →</a>
+            <a class="btn btn-primary btn-sm" href="https://app.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="paths.0.btn" data-zh="前往 app.nebulaloom.com 建组织 →" data-en="Open app.nebulaloom.com →">前往 app.nebulaloom.com 建组织 →</a>
           </div>
           <div class="path-card">
             <div>
-              <span class="path-tag" data-zh="路径 2 · 100% 数据主权" data-en="PATH 2 · 100% DATA SOVEREIGNTY">路径 2 · 100% 数据主权</span>
-              <h3 data-zh="1 分钟 Docker 私有自部署" data-en="1-Min Docker Self-Hosting">1 分钟 Docker 私有自部署</h3>
-              <p data-zh="单条命令部署到自有服务器或纯内网，内置 PGlite 零外置依赖，按需横向扩展 PostgreSQL + Redis + S3。" data-en="Deploy on your own server or air-gapped intranet in 60 seconds; scale smoothly to PostgreSQL + Redis + S3.">单条命令部署到自有服务器或纯内网，内置 PGlite 零外置依赖，按需横向扩展 PostgreSQL + Redis + S3。</p>
+              <span class="path-tag" data-i18n="paths.1.tag" data-zh="路径 2 · 100% 数据主权" data-en="PATH 2 · 100% DATA SOVEREIGNTY">路径 2 · 100% 数据主权</span>
+              <h3 data-i18n="paths.1.h3" data-zh="1 分钟 Docker 私有自部署" data-en="1-Min Docker Self-Hosting">1 分钟 Docker 私有自部署</h3>
+              <p data-i18n="paths.1.p" data-zh="单条命令部署到自有服务器或纯内网，内置 PGlite 零外置依赖，按需横向扩展 PostgreSQL + Redis + S3。" data-en="Deploy on your own server or air-gapped intranet in 60 seconds; scale smoothly to PostgreSQL + Redis + S3.">单条命令部署到自有服务器或纯内网，内置 PGlite 零外置依赖，按需横向扩展 PostgreSQL + Redis + S3。</p>
             </div>
-            <a class="btn btn-secondary btn-sm" href="#architecture" data-zh="查看部署命令与文档 →" data-en="View Self-Host Guide →">查看部署命令与文档 →</a>
+            <a class="btn btn-secondary btn-sm" href="#architecture" data-i18n="paths.1.btn" data-zh="查看部署命令与文档 →" data-en="View Self-Host Guide →">查看部署命令与文档 →</a>
           </div>
           <div class="path-card">
             <div>
-              <span class="path-tag" data-zh="路径 3 · 扩展无限业务" data-en="PATH 3 · OPEN ECOSYSTEM">路径 3 · 扩展无限业务</span>
-              <h3 data-zh="AI 生成插件 &amp; Hub 市场" data-en="AI Plugin Studio &amp; Hub">AI 生成插件 &amp; Hub 市场</h3>
-              <p data-zh="用自然语言生成可运行的完整业务模块并本机实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。" data-en="Describe any custom business tool in plain language, test it live, or install Ed25519-signed plugins from Hub.">用自然语言生成可运行的完整业务模块并本机实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。</p>
+              <span class="path-tag" data-i18n="paths.2.tag" data-zh="路径 3 · 扩展无限业务" data-en="PATH 3 · OPEN ECOSYSTEM">路径 3 · 扩展无限业务</span>
+              <h3 data-i18n="paths.2.h3" data-zh="AI 插件工坊 &amp; Hub 市场" data-en="AI Plugin Studio &amp; Hub">AI 插件工坊 &amp; Hub 市场</h3>
+              <p data-i18n="paths.2.p" data-zh="用自然语言生成可运行的完整业务模块并连本机真数据实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。" data-en="Describe any custom business tool in plain language, test it on live workspace data, or install Ed25519-signed plugins from Hub.">用自然语言生成可运行的完整业务模块并连本机真数据实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。</p>
             </div>
-            <a class="btn btn-ghost btn-sm" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-zh="浏览 hub.nebulaloom.com →" data-en="Explore Plugin Hub →">浏览 hub.nebulaloom.com →</a>
+            <a class="btn btn-ghost btn-sm" href="https://hub.nebulaloom.com" target="_blank" rel="noopener" data-i18n="paths.2.btn" data-zh="浏览 hub.nebulaloom.com →" data-en="Explore Plugin Hub →">浏览 hub.nebulaloom.com →</a>
           </div>
         </div>
 
@@ -926,30 +1021,37 @@
             <div class="cinema-inner">
               <div class="cinema-bar">
                 <div class="traffic"><i></i><i></i><i></i></div>
-                <span class="cinema-bar-title" data-zh="NebulaLoom 1080p 实机效果演示 · 42 秒速览全栈协作能力" data-en="NebulaLoom 1080p Live Product Walkthrough · 42s Overview">NebulaLoom 1080p 实机效果演示 · 42 秒速览全栈协作能力</span>
+                <span class="cinema-bar-title" data-i18n="cinema.barTitle" data-zh="星织 NebulaLoom 1080p 实机演示 · 32 秒速览六大核心场景" data-en="NebulaLoom 1080p Live Product Walkthrough · 32s Overview">星织 NebulaLoom 1080p 实机演示 · 32 秒速览六大核心场景</span>
                 <span style="color:#34d399;font-weight:600;white-space:nowrap;">● HD 1080p</span>
               </div>
               <div class="cinema-stage">
                 <video
                   id="demoVideo"
-                  src="/nebulaloom-demo.mp4"
-                  poster="/demo-poster.jpg"
+                  src="/videos/demo-en.mp4"
+                  poster="/videos/poster-en.webp"
                   playsinline
                   muted
                   loop
                   autoplay
                   preload="metadata"
-                ></video>
+                  crossorigin="anonymous"
+                >
+                  <track id="demoSubTrack" kind="subtitles" srclang="en" label="English" src="/videos/subs-en.vtt" default />
+                </video>
               </div>
               <div class="cinema-controls">
                 <div class="cinema-ctrl-group">
                   <button id="playPauseBtn" class="ctrl-btn" type="button">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-                    <span id="playPauseLabel" data-zh="暂停" data-en="Pause">暂停</span>
+                    <span id="playPauseLabel">暂停</span>
                   </button>
                   <button id="muteBtn" class="ctrl-btn" type="button">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
-                    <span id="muteLabel" data-zh="开启配乐" data-en="Unmute">开启配乐</span>
+                    <span id="muteLabel">开启配乐</span>
+                  </button>
+                  <button id="ccBtn" class="ctrl-btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M9 10H7v4h2M17 10h-2v4h2"/></svg>
+                    <span id="ccLabel">CC</span>
                   </button>
                 </div>
 
@@ -957,17 +1059,17 @@
                   <div class="cinema-scrub" id="videoScrub" title="Seek">
                     <div class="cinema-scrub-fill" id="videoScrubFill"></div>
                   </div>
-                  <span class="cinema-time" id="videoTime">0:00 / 0:42</span>
+                  <span class="cinema-time" id="videoTime">0:00 / 0:32</span>
                 </div>
 
                 <div class="cinema-ctrl-group">
                   <button id="fullscreenBtn" class="ctrl-btn" type="button">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-                    <span data-zh="全屏" data-en="Fullscreen">全屏</span>
+                    <span data-i18n="cinema.fullscreen" data-zh="全屏" data-en="Fullscreen">全屏</span>
                   </button>
-                  <a class="ctrl-btn" href="/nebulaloom-demo.mp4" download="NebulaLoom-Product-Demo-1080p.mp4">
+                  <a id="downloadMp4Link" class="ctrl-btn" href="/videos/demo-en.mp4" download="NebulaLoom-Demo-1080p.mp4">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    <span data-zh="下载 MP4" data-en="Download MP4">下载 MP4</span>
+                    <span data-i18n="cinema.downloadMp4" data-zh="下载 MP4" data-en="Download MP4">下载 MP4</span>
                   </a>
                 </div>
               </div>
@@ -978,20 +1080,20 @@
         <!-- Concise Metrics Strip -->
         <div class="metrics-strip">
           <div class="metric-item">
-            <div class="metric-val">533 KB</div>
-            <div class="metric-lbl" data-zh="极速首屏 JS（23× 提速 · 0ms 热缓存）" data-en="Initial JS bundle (23x faster · 0ms hot cache)">极速首屏 JS（23× 提速 · 0ms 热缓存）</div>
+            <div class="metric-val" data-i18n="metrics.0.val">533 KB</div>
+            <div class="metric-lbl" data-i18n="metrics.0.lbl" data-zh="极速首屏 JS（23× 提速 · 0ms 热缓存）" data-en="Initial JS bundle (23× faster · 0ms hot cache)">极速首屏 JS（23× 提速 · 0ms 热缓存）</div>
           </div>
           <div class="metric-item">
-            <div class="metric-val">14 <span style="font-size:0.9rem;font-weight:600;" data-zh="大模块" data-en="Modules">大模块</span></div>
-            <div class="metric-lbl" data-zh="官方插件开箱即用，可按需自由启停扩展" data-en="Official hot-pluggable modules out of the box">官方插件开箱即用，可按需自由启停扩展</div>
+            <div class="metric-val" data-i18n="metrics.1.val">15 Locales</div>
+            <div class="metric-lbl" data-i18n="metrics.1.lbl" data-zh="东亚 / 东南亚 / 南亚 / 中亚 / 欧美原生本地化" data-en="East Asia, SE Asia, South Asia, Central Asia/CIS &amp; Global">东亚 / 东南亚 / 南亚 / 中亚 / 欧美原生本地化</div>
           </div>
           <div class="metric-item">
-            <div class="metric-val">7 <span style="font-size:0.9rem;font-weight:600;" data-zh="大平台" data-en="Platforms">大平台</span></div>
-            <div class="metric-lbl" data-zh="macOS / Win / Linux / Android / iOS / Web / PWA" data-en="Native Desktop, Mobile, Web & PWA clients">macOS / Win / Linux / Android / iOS / Web / PWA</div>
+            <div class="metric-val" data-i18n="metrics.2.val">7 Platforms</div>
+            <div class="metric-lbl" data-i18n="metrics.2.lbl" data-zh="macOS / Win / Linux / Android / iOS / Web / PWA" data-en="Native Desktop, Mobile, Web &amp; PWA clients">macOS / Win / Linux / Android / iOS / Web / PWA</div>
           </div>
           <div class="metric-item">
-            <div class="metric-val" data-zh="零成本" data-en="Zero-Cost">零成本</div>
-            <div class="metric-lbl" data-zh="内置免费 WebRTC P2P 直连与个人自部署免费" data-en="Built-in Free WebRTC P2P + free non-commercial self-hosting">内置免费 WebRTC P2P 直连与个人自部署免费</div>
+            <div class="metric-val" data-i18n="metrics.3.val">Zero-Cost</div>
+            <div class="metric-lbl" data-i18n="metrics.3.lbl" data-zh="内置免费 WebRTC P2P 直连与个人自部署免费" data-en="Built-in Free WebRTC P2P + free non-commercial self-hosting">内置免费 WebRTC P2P 直连与个人自部署免费</div>
           </div>
         </div>
       </div>
@@ -1002,8 +1104,8 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">INTERACTIVE WALKTHROUGH</span>
-          <h2 data-zh="五大高频核心场景，真实界面一屏尽览" data-en="Five Everyday Workflows in One Crisp Interface">五大高频核心场景，真实界面一屏尽览</h2>
-          <p data-zh="点击切换不同业务场景，查看 NebulaLoom 线上真实运行效果与隐私权限设计。" data-en="Switch tabs below to inspect real screenshots from a live NebulaLoom workspace.">点击切换不同业务场景，查看 NebulaLoom 线上真实运行效果与隐私权限设计。</p>
+          <h2 data-i18n="tour.h2" data-zh="六大高频核心场景，真实界面一屏尽览" data-en="Six Everyday Workflows in One Crisp Interface">六大高频核心场景，真实界面一屏尽览</h2>
+          <p data-i18n="tour.sub" data-zh="点击切换不同业务场景，查看当前语言下的实机运行效果与隐私权限设计。" data-en="Switch tabs below to inspect real screenshots from a live NebulaLoom workspace in your language.">点击切换不同业务场景，查看当前语言下的实机运行效果与隐私权限设计。</p>
         </div>
 
         <div class="tour-shell">
@@ -1013,9 +1115,9 @@
                 <span class="tour-tab-icon">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
                 </span>
-                <span data-zh="可定制工作台与导航栏" data-en="Customizable Home &amp; Sidebar">可定制工作台与导航栏</span>
+                <span data-i18n="tour.tabs.workbench.title" data-zh="可定制工作台与导航栏" data-en="Customizable Home &amp; Sidebar">可定制工作台与导航栏</span>
               </div>
-              <div class="tour-tab-desc" data-zh="左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。" data-en="Drag-reorder or pin/unpin any sidebar app, instant 0ms hot-cache reloads, and unified KPIs.">左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。</div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.workbench.desc" data-zh="左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。" data-en="Drag-reorder or pin/unpin any sidebar app, instant 0ms hot-cache reloads, and unified KPIs.">左侧所有入口均可拖拽排序与自由增减，0ms 热缓存刷新直达，一屏总览待办、审批与会议。</div>
             </button>
 
             <button class="tour-tab" type="button" data-tour="im">
@@ -1023,9 +1125,9 @@
                 <span class="tour-tab-icon">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 </span>
-                <span data-zh="团队消息与 A2UI 卡片" data-en="Team Chat & A2UI Cards">团队消息与 A2UI 卡片</span>
+                <span data-i18n="tour.tabs.im.title" data-zh="团队消息与 A2UI 卡片" data-en="Team Chat &amp; A2UI Cards">团队消息与 A2UI 卡片</span>
               </div>
-              <div class="tour-tab-desc" data-zh="单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。" data-en="DMs, groups, read receipts, Range video playback, and inline A2UI approval & meeting cards.">单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。</div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.im.desc" data-zh="单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。" data-en="DMs, groups, read receipts, Range video playback, and inline A2UI approval &amp; meeting cards.">单聊群聊、已读回执、历史视频永久流畅拖动播放，直接在聊天流中点击审批或加入会议。</div>
             </button>
 
             <button class="tour-tab" type="button" data-tour="docs">
@@ -1033,9 +1135,9 @@
                 <span class="tour-tab-icon">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                 </span>
-                <span data-zh="多格式协同知识库" data-en="Docs, Excel & PDF">多格式协同知识库</span>
+                <span data-i18n="tour.tabs.docs.title" data-zh="多格式协同知识库" data-en="Docs, Excel &amp; PDF">多格式协同知识库</span>
               </div>
-              <div class="tour-tab-desc" data-zh="文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。" data-en="Nested document-as-folder trees with rich text, Word (.docx), Univer Excel, and PDF annotation.">文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。</div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.docs.desc" data-zh="文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。" data-en="Nested document-as-folder trees with rich text, Word (.docx), Univer Excel, and PDF annotation.">文档即目录树形管理，支持富文本、Word (.docx)、Univer 真公式 Excel 与 PDF 批注。</div>
             </button>
 
             <button class="tour-tab" type="button" data-tour="meetings">
@@ -1043,9 +1145,9 @@
                 <span class="tour-tab-icon">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
                 </span>
-                <span data-zh="高清会议与扫码免登录入会" data-en="HD Meetings & QR Guest Join">高清会议与扫码免登录入会</span>
+                <span data-i18n="tour.tabs.meetings.title" data-zh="高清会议与扫码免登录入会" data-en="HD Meetings &amp; QR Guest Join">高清会议与扫码免登录入会</span>
               </div>
-              <div class="tour-tab-desc" data-zh="内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。" data-en="Free WebRTC P2P + TyTalk Cloud meetings with offline QR code & zero-login Chrome join.">内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。</div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.meetings.desc" data-zh="内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。" data-en="Free WebRTC P2P + TyTalk Cloud meetings with offline QR code &amp; zero-login Chrome join.">内置免费 WebRTC P2P 与 TyTalk 云会议，一键生成本地二维码，Chrome 外部访客扫码即入。</div>
             </button>
 
             <button class="tour-tab" type="button" data-tour="openclaw">
@@ -1053,19 +1155,29 @@
                 <span class="tour-tab-icon">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
                 </span>
-                <span data-zh="OpenClaw 多主体接入与控权" data-en="Multi-Owner OpenClaw Bots">OpenClaw 多主体接入与控权</span>
+                <span data-i18n="tour.tabs.openclaw.title" data-zh="OpenClaw 多主体接入与控权" data-en="Multi-Owner OpenClaw Bots">OpenClaw 多主体接入与控权</span>
               </div>
-              <div class="tour-tab-desc" data-zh="每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。" data-en="Every member can connect multiple OpenClaw bots with private/shared scopes & 5-tier DM ACLs.">每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。</div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.openclaw.desc" data-zh="每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。" data-en="Every member can connect multiple OpenClaw bots with private/shared scopes &amp; 5-tier DM ACLs.">每位成员均可接入多个专属 OpenClaw，自由配置私有/共享与 5 档单聊白名单，群内随时 @协作。</div>
+            </button>
+
+            <button class="tour-tab" type="button" data-tour="studio">
+              <div class="tour-tab-head">
+                <span class="tour-tab-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M15 9h0M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5"/></svg>
+                </span>
+                <span data-i18n="tour.tabs.studio.title" data-zh="零代码 AI 插件工坊" data-en="Zero-Code AI Plugin Studio">零代码 AI 插件工坊</span>
+              </div>
+              <div class="tour-tab-desc" data-i18n="tour.tabs.studio.desc" data-zh="无需外部 IDE 与代码基础，自然语言生成完整插件，直连本机真实任务与文档验收并一键安装。" data-en="Describe any plugin in plain language, verify against live local data, and install in 1 click.">无需外部 IDE 与代码基础，自然语言生成完整插件，直连本机真实任务与文档验收并一键安装。</div>
             </button>
           </div>
 
           <div class="tour-stage">
             <div class="tour-stage-media">
-              <img id="tourImg" src="/screens/workbench.jpg" alt="NebulaLoom Workspace Preview" />
+              <img id="tourImg" src="/screens/en/workbench.webp" alt="NebulaLoom Workspace Preview" />
             </div>
             <div class="tour-stage-foot">
               <div class="tour-pills" id="tourPills"></div>
-              <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="亲自上手体验 →" data-en="Try It Live →">亲自上手体验 →</a>
+              <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="tour.tryBtn" data-zh="亲自上手体验 →" data-en="Try It Live →">亲自上手体验 →</a>
             </div>
           </div>
         </div>
@@ -1077,8 +1189,8 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">MODULAR PLUGIN ECOSYSTEM</span>
-          <h2 data-zh="14 大官方模块，全部基于标准插件协议" data-en="14 Official Modules Built on Open Plugin Contracts">14 大官方模块，全部基于标准插件协议</h2>
-          <p data-zh="所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。" data-en="Every official module runs on the versioned cap:*/v1 capability bus — enable what you need, extend cleanly, or install community plugins from Hub.">所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。</p>
+          <h2 data-i18n="sections.pluginsH2" data-zh="14 大官方模块，全部基于标准插件协议" data-en="14 Official Modules Built on Open Plugin Contracts">14 大官方模块，全部基于标准插件协议</h2>
+          <p data-i18n="sections.pluginsSub" data-zh="所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。" data-en="Every official module runs on the versioned cap:*/v1 capability bus — enable what you need, extend cleanly, or install community plugins from Hub.">所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。</p>
         </div>
 
         <div class="cluster-grid">
@@ -1212,8 +1324,8 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">NEBULA FEDERATION</span>
-          <h2 data-zh="私有站不再是孤岛：跨组织与跨站点星云互联" data-en="Self-Hosted Without Silos: Cross-Org &amp; Cross-Site Federation">私有站不再是孤岛：跨组织与跨站点星云互联</h2>
-          <p data-zh="如同电子邮件协议，官方多组织云站与每台个人/企业私有服务器运行同一套开源代码；打开联邦即可用 @user@domain 加密互联，关闭即回归 100% 物理孤岛。" data-en="Like email for modern collaboration: official cloud and self-hosted nodes run the exact same open codebase. Enable Ed25519 federation to connect via @user@domain, or toggle it off for strict air-gapped sovereignty.">如同电子邮件协议，官方多组织云站与每台个人/企业私有服务器运行同一套开源代码；打开联邦即可用 @user@domain 加密互联，关闭即回归 100% 物理孤岛。</p>
+          <h2 data-i18n="sections.fedH2" data-zh="私有站不再是孤岛：跨组织与跨站点星云互联" data-en="Self-Hosted Without Silos: Cross-Org &amp; Cross-Site Federation">私有站不再是孤岛：跨组织与跨站点星云互联</h2>
+          <p data-i18n="sections.fedSub" data-zh="如同电子邮件协议，官方多组织云站与每台个人/企业私有服务器运行同一套开源代码；打开联邦即可用 @user@domain 加密互联，关闭即回归 100% 物理孤岛。" data-en="Like email for modern collaboration: official cloud and self-hosted nodes run the exact same open codebase. Enable Ed25519 federation to connect via @user@domain, or toggle it off for strict air-gapped sovereignty.">如同电子邮件协议，官方多组织云站与每台个人/企业私有服务器运行同一套开源代码；打开联邦即可用 @user@domain 加密互联，关闭即回归 100% 物理孤岛。</p>
         </div>
 
         <div class="fed-diagram">
@@ -1284,16 +1396,16 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">TRANSPARENT TCO ESTIMATOR</span>
-          <h2 data-zh="团队协同软件年度成本直观对比" data-en="Estimate Your Annual Collaboration Savings">团队协同软件年度成本直观对比</h2>
-          <p data-zh="拖动滑块选择团队人数，对比按人头叠加购买多套 SaaS 工具（IM + 文档 + 会议 + 多维表 + AI 插件）与自部署统一工作台的年度支出差异。" data-en="Slide to your team size to compare fragmented per-seat SaaS stacks (chat + docs + meetings + tables + AI add-ons) against a unified self-hosted NebulaLoom deployment.">拖动滑块选择团队人数，对比按人头叠加购买多套 SaaS 工具（IM + 文档 + 会议 + 多维表 + AI 插件）与自部署统一工作台的年度支出差异。</p>
+          <h2 data-i18n="sections.calcH2" data-zh="团队协同软件年度成本直观对比" data-en="Estimate Your Annual Collaboration Savings">团队协同软件年度成本直观对比</h2>
+          <p data-i18n="sections.calcSub" data-zh="拖动滑块选择团队人数，对比按人头叠加购买多套 SaaS 工具（IM + 文档 + 会议 + 多维表 + AI 插件）与自部署统一工作台的年度支出差异。" data-en="Slide to your team size to compare fragmented per-seat SaaS stacks (chat + docs + meetings + tables + AI add-ons) against a unified self-hosted NebulaLoom deployment.">拖动滑块选择团队人数，对比按人头叠加购买多套 SaaS 工具（IM + 文档 + 会议 + 多维表 + AI 插件）与自部署统一工作台的年度支出差异。</p>
         </div>
 
         <div class="calc-shell">
           <div class="calc-panel">
             <div>
               <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px;">
-                <label for="seatSlider" style="font-weight:700;font-size:0.98rem;" data-zh="团队成员规模" data-en="Team Size">团队成员规模</label>
-                <span style="font-family:ui-monospace,monospace;font-size:1.35rem;font-weight:800;color:#818cf8;"><span id="seatCountVal">50</span> <span style="font-size:0.85rem;" data-zh="人" data-en="seats">人</span></span>
+                <label for="seatSlider" style="font-weight:700;font-size:0.98rem;" data-i18n="sections.calcTeam" data-zh="团队成员规模" data-en="Team Size">团队成员规模</label>
+                <span style="font-family:ui-monospace,monospace;font-size:1.35rem;font-weight:800;color:#818cf8;"><span id="seatCountVal">50</span> <span id="seatsUnitVal" style="font-size:0.85rem;">seats</span></span>
               </div>
               <input id="seatSlider" class="calc-slider" type="range" min="5" max="500" step="5" value="50" />
               <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);margin-top:6px;">
@@ -1302,25 +1414,25 @@
             </div>
             <div class="calc-rows">
               <div class="calc-row">
-                <span data-zh="传统分散 SaaS（IM + 文档 + 表格 + 会议 + AI 附加席位）" data-en="Fragmented SaaS Stack (Chat + Docs + Tables + Video + AI)">传统分散 SaaS（IM + 文档 + 表格 + 会议 + AI 附加席位）</span>
-                <strong id="saasAnnualVal" style="color:#fda4af;font-family:ui-monospace,monospace;">¥72,000 / 年</strong>
+                <span data-i18n="sections.calcSaas" data-zh="传统分散 SaaS（IM + 文档 + 表格 + 会议 + AI 附加席位）" data-en="Fragmented SaaS Stack (Chat + Docs + Tables + Video + AI)">传统分散 SaaS（IM + 文档 + 表格 + 会议 + AI 附加席位）</span>
+                <strong id="saasAnnualVal" style="color:#fda4af;font-family:ui-monospace,monospace;">$16,800 / yr</strong>
               </div>
               <div class="calc-row">
-                <span data-zh="NebulaLoom 自部署（仅自有云主机 + 自带 AI Token BYOK）" data-en="NebulaLoom Self-Hosted (Own VPS + BYOK AI Usage)">NebulaLoom 自部署（仅自有云主机 + 自带 AI Token BYOK）</span>
-                <strong id="nlAnnualVal" style="color:#6ee7b7;font-family:ui-monospace,monospace;">¥3,600 / 年</strong>
+                <span data-i18n="sections.calcNl" data-zh="NebulaLoom 自部署（仅自有云主机 + 自带 AI Token BYOK）" data-en="NebulaLoom Self-Hosted (Own VPS + BYOK AI Usage)">NebulaLoom 自部署（仅自有云主机 + 自带 AI Token BYOK）</span>
+                <strong id="nlAnnualVal" style="color:#6ee7b7;font-family:ui-monospace,monospace;">$480 / yr</strong>
               </div>
             </div>
           </div>
 
           <div class="calc-panel highlight">
             <div>
-              <div style="font-size:0.82rem;color:#c7d2fe;font-weight:600;margin-bottom:8px;" data-zh="预计每年可节省软件席位开销" data-en="Estimated Annual Seat Cost Saved">预计每年可节省软件席位开销</div>
-              <div id="savingsVal" class="calc-big">¥68,400 / 年</div>
-              <p style="font-size:0.84rem;color:var(--text-soft);margin-top:12px;" data-zh="无需为每个员工按月叠加支付 4–5 套独立 SaaS 席位费，数据 100% 留在自有数据库，并可免费使用内置 P2P 与 TyTalk 会议。" data-en="Stop paying 4–5 stacked per-seat SaaS subscriptions per employee while keeping 100% of your data on your own infrastructure.">无需为每个员工按月叠加支付 4–5 套独立 SaaS 席位费，数据 100% 留在自有数据库，并可免费使用内置 P2P 与 TyTalk 会议。</p>
+              <div style="font-size:0.82rem;color:#c7d2fe;font-weight:600;margin-bottom:8px;" data-i18n="sections.calcSavedTitle" data-zh="预计每年可节省软件席位开销" data-en="Estimated Annual Seat Cost Saved">预计每年可节省软件席位开销</div>
+              <div id="savingsVal" class="calc-big">$16,320 / yr</div>
+              <p style="font-size:0.84rem;color:var(--text-soft);margin-top:12px;" data-i18n="sections.calcSavedDesc" data-zh="无需为每个员工按月叠加支付 4–5 套独立 SaaS 席位费，数据 100% 留在自有数据库，并可免费使用内置 P2P 与 TyTalk 会议。" data-en="Stop paying 4–5 stacked per-seat SaaS subscriptions per employee while keeping 100% of your data on your own infrastructure.">无需为每个员工按月叠加支付 4–5 套独立 SaaS 席位费，数据 100% 留在自有数据库，并可免费使用内置 P2P 与 TyTalk 会议。</p>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:10px;">
-              <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="10 秒体验完整套件 →" data-en="Try Full Suite Free →">10 秒体验完整套件 →</a>
-              <a class="btn btn-ghost btn-sm" href="#architecture" data-zh="一键自部署" data-en="Self-Host Now">一键自部署</a>
+              <a class="btn btn-primary btn-sm" href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-i18n="sections.calcTry" data-zh="10 秒体验完整套件 →" data-en="Try Full Suite Free →">10 秒体验完整套件 →</a>
+              <a class="btn btn-ghost btn-sm" href="#architecture" data-i18n="sections.calcSelfHost" data-zh="一键自部署" data-en="Self-Host Now">一键自部署</a>
             </div>
           </div>
         </div>
@@ -1332,8 +1444,8 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">SECURITY &amp; ARCHITECTURE</span>
-          <h2 data-zh="面向真实企业办公的隐私与纵深安全架构" data-en="Privacy-First Architecture Built for Real Organizations">面向真实企业办公的隐私与纵深安全架构</h2>
-          <p data-zh="从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。" data-en="Start locally with zero setup, scale smoothly to HA PostgreSQL + Redis + S3 — always keeping full data sovereignty.">从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。</p>
+          <h2 data-i18n="sections.archH2" data-zh="面向真实企业办公的隐私与纵深安全架构" data-en="Privacy-First Architecture Built for Real Organizations">面向真实企业办公的隐私与纵深安全架构</h2>
+          <p data-i18n="sections.archSub" data-zh="从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。" data-en="Start locally with zero setup, scale smoothly to HA PostgreSQL + Redis + S3 — always keeping full data sovereignty.">从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。</p>
         </div>
 
         <div class="grid-3">
@@ -1367,7 +1479,7 @@
             <span class="prompt">$</span>
             <code id="quickCmd">git clone https://github.com/nebulaloom/nebulaloom.git &amp;&amp; cd nebulaloom &amp;&amp; pnpm install &amp;&amp; pnpm build &amp;&amp; pnpm start</code>
           </div>
-          <button id="copyCmdBtn" class="btn btn-secondary btn-sm" type="button" data-zh="复制一键自部署命令" data-en="Copy Quickstart">复制一键自部署命令</button>
+          <button id="copyCmdBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="sections.copyCmd" data-zh="复制一键自部署命令" data-en="Copy Quickstart">复制一键自部署命令</button>
         </div>
 
         <div class="grid-2" style="margin-top:24px;">
@@ -1378,7 +1490,7 @@
               <p data-zh="1 秒点击免注册生成你的专属隔离体验空间，完整体验建群、知识库、真公式表格、免费 P2P / TyTalk 扫码会议与 OpenClaw 接入。" data-en="Generate an isolated sandbox workspace in 1 click without registration — test team chat, docs & Excel, QR meetings, and OpenClaw bots immediately.">1 秒点击免注册生成你的专属隔离体验空间，完整体验建群、知识库、真公式表格、免费 P2P / TyTalk 扫码会议与 OpenClaw 接入。</p>
             </div>
             <div>
-              <a class="btn btn-primary" href="https://test.nebulaloom.com" target="_blank" rel="noopener" data-zh="立即打开 test.nebulaloom.com →" data-en="Open test.nebulaloom.com →">立即打开 test.nebulaloom.com →</a>
+              <a class="btn btn-primary" href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener" data-zh="立即打开 test.nebulaloom.com →" data-en="Open test.nebulaloom.com →">立即打开 test.nebulaloom.com →</a>
             </div>
           </div>
 
@@ -1401,8 +1513,8 @@
       <div class="container">
         <div class="sec-head">
           <span class="sec-eyebrow">UNIFIED NATIVE CLIENTS</span>
-          <h2 data-zh="全平台原生客户端下载" data-en="Native Clients for Every Device">全平台原生客户端下载</h2>
-          <p data-zh="一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。" data-en="Switch freely between self-hosted servers in one unified app, with automatic update detection, release highlights, and 1-click in-app installation.">一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。</p>
+          <h2 data-i18n="sections.dlH2" data-zh="全平台原生客户端下载" data-en="Native Clients for Every Device">全平台原生客户端下载</h2>
+          <p data-i18n="sections.dlSub" data-zh="一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。" data-en="Switch freely between self-hosted servers in one unified app, with automatic update detection, release highlights, and 1-click in-app installation.">一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。</p>
         </div>
 
         <div class="grid-3">
@@ -1493,57 +1605,163 @@
       </div>
       <div class="footer-links">
         <a href="https://nebulaloom.com">nebulaloom.com</a>
-        <a href="https://app.nebulaloom.com" target="_blank" rel="noopener">app.nebulaloom.com</a>
-        <a href="https://test.nebulaloom.com" target="_blank" rel="noopener">test.nebulaloom.com</a>
+        <a href="https://app.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener">app.nebulaloom.com</a>
+        <a href="https://test.nebulaloom.com" data-lang-link="true" target="_blank" rel="noopener">test.nebulaloom.com</a>
         <a href="https://hub.nebulaloom.com" target="_blank" rel="noopener">hub.nebulaloom.com</a>
         <a href="https://github.com/nebulaloom/nebulaloom" target="_blank" rel="noopener">GitHub</a>
-        <a href="mailto:stephen@orangelab.cn" data-zh="商业联系" data-en="Contact">商业联系</a>
+        <a href="mailto:stephen@orangelab.cn" data-i18n="sections.contact" data-zh="商业联系" data-en="Contact">商业联系</a>
       </div>
     </div>
   </footer>
 
+  <script src="/i18n-packs.js"></script>
   <script>
     (function () {
-      let lang = (navigator.language || 'zh-CN').toLowerCase().startsWith('zh') ? 'zh' : 'en';
-      const toggleBtn = document.getElementById('langToggle');
+      const I18N = window.NEBULALOOM_PORTAL_I18N;
+      const STORAGE_KEY = 'nebulaloom_portal_locale';
+      let latestTag = 'v0.1.12';
+      let captionsEnabled = true;
 
-      const TOUR_DATA = {
-        workbench: {
-          img: '/screens/workbench.jpg',
-          pillsZh: ['左侧栏全项可拖拽排序与移除', '0ms 热缓存刷新无闪屏', '全局 ⌘K 命令面板', '14 模块一站式启动'],
-          pillsEn: ['Drag-sort & unpin any nav item', '0ms hot-cache reload', 'Global ⌘K Command Palette', '14-module unified launcher'],
-        },
-        im: {
-          img: '/screens/im.jpg',
-          pillsZh: ['A2UI 群内交互审批与会议卡片', '已读/未读明细弹卡', '历史视频/图片永久播放', '跨成员私聊严格隔离'],
-          pillsEn: ['Inline A2UI approval & meeting cards', 'Compact read-receipt popover', 'Permanent historical media playback', 'Strict private DM isolation'],
-        },
-        docs: {
-          img: '/screens/docs.jpg',
-          pillsZh: ['文档即目录多级树', 'Word (.docx) 双向导入导出', 'Univer 真公式在线 Excel', 'PDF 原生批注与版本回滚'],
-          pillsEn: ['Nested doc-as-folder tree', 'Word (.docx) import/export', 'Univer formula Excel (.xlsx)', 'PDF annotation & version history'],
-        },
-        meetings: {
-          img: '/screens/meetings-qr.jpg',
-          pillsZh: ['TyTalk 云会议 + 免费 WebRTC P2P', '离线二维码与 /meet/:token 链接', 'Chrome 免登录扫码入会', '窗口 + 系统音频同步共享'],
-          pillsEn: ['TyTalk Cloud + Free WebRTC P2P', 'Offline QR & /meet/:token link', 'Zero-login Chrome guest join', 'Window + system audio share'],
-        },
-        openclaw: {
-          img: '/screens/openclaw.jpg',
-          pillsZh: ['每位成员可接多个 OpenClaw', '私有 / 指定共享 / 全员三级可见', '5 档单聊权限白名单', '群内随时 @协作 · 日志零正文脱敏'],
-          pillsEn: ['Multiple personal bots per member', 'Private / Shared / Workspace scopes', '5-tier 1-on-1 DM allowlists', 'Group @mention · Zero-plaintext logs'],
-        },
-      };
+      function detectInitialLocale() {
+        try {
+          const qs = new URLSearchParams(window.location.search).get('lang');
+          const fromQs = I18N.normalize(qs);
+          if (fromQs) return fromQs;
+        } catch {}
+        try {
+          const saved = I18N.normalize(window.localStorage.getItem(STORAGE_KEY));
+          if (saved) return saved;
+        } catch {}
+        const langs = Array.isArray(navigator.languages) && navigator.languages.length
+          ? navigator.languages
+          : [navigator.language || 'en'];
+        for (const raw of langs) {
+          const m = I18N.normalize(raw);
+          if (m) return m;
+        }
+        return 'en';
+      }
 
+      let activeLocale = detectInitialLocale();
       let activeTour = 'workbench';
+      let lastMediaLocale = '';
+
+      const langPicker = document.getElementById('langPicker');
+      const langTrigger = document.getElementById('langTrigger');
+      const langTriggerLabel = document.getElementById('langTriggerLabel');
+      const langMenu = document.getElementById('langMenu');
+      const brandText = document.getElementById('brandText');
+      const releaseBadge = document.getElementById('releaseBadge');
       const tourImg = document.getElementById('tourImg');
       const tourPills = document.getElementById('tourPills');
+      const video = document.getElementById('demoVideo');
+      const subTrack = document.getElementById('demoSubTrack');
+      const playPauseBtn = document.getElementById('playPauseBtn');
+      const playPauseLabel = document.getElementById('playPauseLabel');
+      const muteBtn = document.getElementById('muteBtn');
+      const muteLabel = document.getElementById('muteLabel');
+      const ccBtn = document.getElementById('ccBtn');
+      const ccLabel = document.getElementById('ccLabel');
+      const fullscreenBtn = document.getElementById('fullscreenBtn');
+      const downloadMp4Link = document.getElementById('downloadMp4Link');
+      const scrub = document.getElementById('videoScrub');
+      const scrubFill = document.getElementById('videoScrubFill');
+      const timeLabel = document.getElementById('videoTime');
+      const seatSlider = document.getElementById('seatSlider');
+      const seatCountVal = document.getElementById('seatCountVal');
+      const seatsUnitVal = document.getElementById('seatsUnitVal');
+      const saasAnnualVal = document.getElementById('saasAnnualVal');
+      const nlAnnualVal = document.getElementById('nlAnnualVal');
+      const savingsVal = document.getElementById('savingsVal');
+
+      function getOpt() {
+        return I18N.LOCALE_MAP[activeLocale] || I18N.LOCALE_MAP.en;
+      }
+
+      function getPack() {
+        const opt = getOpt();
+        return I18N.PACKS[opt.ui] || I18N.PACKS.en;
+      }
+
+      function resolveKey(obj, path) {
+        return path.split('.').reduce((acc, k) => (acc != null ? acc[k] : undefined), obj);
+      }
+
+      const TOUR_FILE_MAP = {
+        workbench: 'workbench',
+        im: 'im',
+        docs: 'docs',
+        meetings: 'meetings-qr',
+        openclaw: 'openclaw',
+        studio: 'studio',
+      };
+
+      function renderLangMenu() {
+        const opt = getOpt();
+        const uiLoc = opt.ui;
+        langMenu.innerHTML = I18N.GROUPS.map((g) => {
+          const groupTitle = g.label[uiLoc] || g.label.en;
+          const items = g.locales
+            .map((loc) => {
+              const isAct = loc.code === activeLocale;
+              const tagHtml = loc.brandTag ? `<span class="lang-brand-tag">${loc.brandTag}</span>` : '';
+              return `<button type="button" role="option" aria-selected="${isAct}" class="lang-item${isAct ? ' active' : ''}" data-locale="${loc.code}">
+                <span class="lang-item-main">
+                  <span class="lang-item-name">${loc.native}${tagHtml}</span>
+                  <span class="lang-item-region">${loc.region}</span>
+                </span>
+                ${isAct ? '<span class="lang-check">✓</span>' : ''}
+              </button>`;
+            })
+            .join('');
+          return `<div class="lang-group-label">${groupTitle}</div>${items}`;
+        }).join('');
+
+        langMenu.querySelectorAll('.lang-item').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.getAttribute('data-locale');
+            if (next && I18N.LOCALE_MAP[next]) {
+              activeLocale = next;
+              try {
+                window.localStorage.setItem(STORAGE_KEY, activeLocale);
+              } catch {}
+              applyLang();
+            }
+            langPicker.classList.remove('open');
+            langTrigger.setAttribute('aria-expanded', 'false');
+          });
+        });
+      }
+
+      langTrigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const opening = !langPicker.classList.contains('open');
+        langPicker.classList.toggle('open', opening);
+        langTrigger.setAttribute('aria-expanded', String(opening));
+      });
+      document.addEventListener('click', (e) => {
+        if (!langPicker.contains(e.target)) {
+          langPicker.classList.remove('open');
+          langTrigger.setAttribute('aria-expanded', 'false');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          langPicker.classList.remove('open');
+          langTrigger.setAttribute('aria-expanded', 'false');
+        }
+      });
 
       function renderTour() {
-        const item = TOUR_DATA[activeTour] || TOUR_DATA.workbench;
-        tourImg.src = item.img;
-        const list = lang === 'zh' ? item.pillsZh : item.pillsEn;
-        tourPills.innerHTML = list.map((t) => `<span class="mini-pill">✓ ${t}</span>`).join('');
+        const opt = getOpt();
+        const pack = getPack();
+        const fileKey = TOUR_FILE_MAP[activeTour] || 'workbench';
+        const targetSrc = `/screens/${opt.media}/${fileKey}.webp`;
+        if (tourImg.getAttribute('src') !== targetSrc) {
+          tourImg.src = targetSrc;
+        }
+        const tabInfo = pack.tour.tabs[activeTour] || pack.tour.tabs.workbench;
+        tourPills.innerHTML = tabInfo.pills.map((t) => `<span class="mini-pill">✓ ${t}</span>`).join('');
         document.querySelectorAll('.tour-tab').forEach((btn) => {
           btn.classList.toggle('active', btn.getAttribute('data-tour') === activeTour);
         });
@@ -1556,74 +1774,126 @@
         });
       });
 
-      function applyLang() {
-        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-        toggleBtn.textContent = lang === 'zh' ? 'EN' : '中文';
-        document.querySelectorAll('[data-zh][data-en]').forEach((el) => {
-          el.textContent = el.getAttribute(lang === 'zh' ? 'data-zh' : 'data-en');
-        });
-        updateVideoLabels();
-        renderTour();
-        renderCalculator();
+      function syncVideoMedia() {
+        const opt = getOpt();
+        const mediaLoc = opt.media;
+        const targetMp4 = `/videos/demo-${mediaLoc}.mp4`;
+        const targetPoster = `/videos/poster-${mediaLoc}.webp`;
+        const targetSub = `/videos/subs-${activeLocale}.vtt`;
+
+        if (downloadMp4Link) {
+          downloadMp4Link.href = targetMp4;
+          downloadMp4Link.setAttribute('download', `NebulaLoom-Demo-${mediaLoc}-1080p.mp4`);
+        }
+
+        if (lastMediaLocale !== mediaLoc) {
+          const wasPaused = video.paused;
+          const prevTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+          video.poster = targetPoster;
+          video.src = targetMp4;
+          lastMediaLocale = mediaLoc;
+          if (subTrack) {
+            subTrack.src = targetSub;
+            subTrack.srclang = activeLocale;
+            subTrack.label = opt.native;
+          }
+          video.load();
+          video.addEventListener(
+            'loadedmetadata',
+            () => {
+              if (prevTime > 0 && prevTime < (video.duration || 32) - 1) {
+                try { video.currentTime = prevTime; } catch {}
+              }
+              applyTrackMode();
+              if (!wasPaused) void video.play().catch(() => {});
+            },
+            { once: true }
+          );
+        } else if (subTrack && subTrack.getAttribute('src') !== targetSub) {
+          subTrack.src = targetSub;
+          subTrack.srclang = activeLocale;
+          subTrack.label = opt.native;
+          applyTrackMode();
+        }
       }
 
-      // Interactive SaaS TCO Calculator
-      const seatSlider = document.getElementById('seatSlider');
-      const seatCountVal = document.getElementById('seatCountVal');
-      const saasAnnualVal = document.getElementById('saasAnnualVal');
-      const nlAnnualVal = document.getElementById('nlAnnualVal');
-      const savingsVal = document.getElementById('savingsVal');
+      function applyTrackMode() {
+        if (!video.textTracks || video.textTracks.length === 0) return;
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = captionsEnabled ? 'showing' : 'hidden';
+        }
+      }
+
+      function updateVideoLabels() {
+        const pack = getPack();
+        if (playPauseLabel) playPauseLabel.textContent = video.paused ? pack.cinema.play : pack.cinema.pause;
+        if (muteLabel) muteLabel.textContent = video.muted ? pack.cinema.unmute : pack.cinema.mute;
+        if (ccLabel) ccLabel.textContent = captionsEnabled ? pack.cinema.ccOn : pack.cinema.ccOff;
+      }
 
       function renderCalculator() {
         if (!seatSlider) return;
+        const opt = getOpt();
+        const cur = I18N.CURRENCIES[opt.ui] || I18N.CURRENCIES.en;
         const seats = Number(seatSlider.value) || 50;
         if (seatCountVal) seatCountVal.textContent = String(seats);
-        if (lang === 'zh') {
-          const saasAnnual = seats * 120 * 12; // ~¥120/seat/mo across fragmented tools
-          const infraAnnual = seats <= 50 ? 3600 : seats <= 200 ? 9600 : 21600;
-          const saved = Math.max(0, saasAnnual - infraAnnual);
-          if (saasAnnualVal) saasAnnualVal.textContent = `¥${saasAnnual.toLocaleString()} / 年`;
-          if (nlAnnualVal) nlAnnualVal.textContent = `¥${infraAnnual.toLocaleString()} / 年`;
-          if (savingsVal) savingsVal.textContent = `¥${saved.toLocaleString()} / 年`;
-        } else {
-          const saasAnnual = seats * 28 * 12; // ~$28/seat/mo across fragmented SaaS
-          const infraAnnual = seats <= 50 ? 480 : seats <= 200 ? 1440 : 3000;
-          const saved = Math.max(0, saasAnnual - infraAnnual);
-          if (saasAnnualVal) saasAnnualVal.textContent = `$${saasAnnual.toLocaleString()} / yr`;
-          if (nlAnnualVal) nlAnnualVal.textContent = `$${infraAnnual.toLocaleString()} / yr`;
-          if (savingsVal) savingsVal.textContent = `$${saved.toLocaleString()} / yr`;
-        }
+        if (seatsUnitVal) seatsUnitVal.textContent = cur.seatsUnit;
+        const saasAnnual = seats * cur.saasPerSeatMo * 12;
+        const infraAnnual = seats <= 50 ? cur.infra[0] : seats <= 200 ? cur.infra[1] : cur.infra[2];
+        const saved = Math.max(0, saasAnnual - infraAnnual);
+        if (saasAnnualVal) saasAnnualVal.textContent = `${cur.symbol}${saasAnnual.toLocaleString()} ${cur.perYr}`;
+        if (nlAnnualVal) nlAnnualVal.textContent = `${cur.symbol}${infraAnnual.toLocaleString()} ${cur.perYr}`;
+        if (savingsVal) savingsVal.textContent = `${cur.symbol}${saved.toLocaleString()} ${cur.perYr}`;
       }
-      if (seatSlider) seatSlider.addEventListener('input', renderCalculator);
 
-      // Cinema Video Player Controls
-      const video = document.getElementById('demoVideo');
-      const playPauseBtn = document.getElementById('playPauseBtn');
-      const playPauseLabel = document.getElementById('playPauseLabel');
-      const muteBtn = document.getElementById('muteBtn');
-      const muteLabel = document.getElementById('muteLabel');
-      const fullscreenBtn = document.getElementById('fullscreenBtn');
-      const scrub = document.getElementById('videoScrub');
-      const scrubFill = document.getElementById('videoScrubFill');
-      const timeLabel = document.getElementById('videoTime');
+      function updateAppLinksWithLang() {
+        document.querySelectorAll('a[data-lang-link="true"]').forEach((a) => {
+          const base = a.getAttribute('data-base-href') || a.getAttribute('href') || '';
+          if (!a.getAttribute('data-base-href')) {
+            a.setAttribute('data-base-href', base.split('?')[0]);
+          }
+          const cleanBase = a.getAttribute('data-base-href');
+          if (cleanBase) {
+            a.setAttribute('href', `${cleanBase}?lang=${encodeURIComponent(activeLocale)}`);
+          }
+        });
+      }
+
+      function applyLang() {
+        const opt = getOpt();
+        const pack = getPack();
+        const isZh = activeLocale === 'zh-CN' || activeLocale === 'zh-TW';
+
+        document.documentElement.lang = opt.intl;
+        document.title = pack.title;
+        if (brandText) brandText.innerHTML = pack.brandHtml;
+        if (langTriggerLabel) langTriggerLabel.textContent = opt.native;
+        if (releaseBadge) releaseBadge.textContent = I18N.buildBadge(opt.ui, latestTag);
+
+        // First apply generic data-zh / data-en for secondary cards
+        document.querySelectorAll('[data-zh][data-en]').forEach((el) => {
+          el.textContent = el.getAttribute(isZh ? 'data-zh' : 'data-en');
+        });
+        // Then override with rich 8-region UI pack keys
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const val = resolveKey(pack, el.getAttribute('data-i18n'));
+          if (typeof val === 'string') el.textContent = val;
+        });
+
+        renderLangMenu();
+        renderTour();
+        syncVideoMedia();
+        updateVideoLabels();
+        renderCalculator();
+        updateAppLinksWithLang();
+      }
+
+      if (seatSlider) seatSlider.addEventListener('input', renderCalculator);
 
       function fmtTime(sec) {
         if (!Number.isFinite(sec)) return '0:00';
         const s = Math.max(0, Math.floor(sec));
         return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-      }
-
-      function updateVideoLabels() {
-        if (playPauseLabel) {
-          playPauseLabel.textContent = video.paused
-            ? (lang === 'zh' ? '播放' : 'Play')
-            : (lang === 'zh' ? '暂停' : 'Pause');
-        }
-        if (muteLabel) {
-          muteLabel.textContent = video.muted
-            ? (lang === 'zh' ? '开启配乐' : 'Unmute')
-            : (lang === 'zh' ? '静音' : 'Mute');
-        }
       }
 
       playPauseBtn.addEventListener('click', () => {
@@ -1641,6 +1911,11 @@
         if (!video.muted && video.paused) void video.play();
         updateVideoLabels();
       });
+      ccBtn.addEventListener('click', () => {
+        captionsEnabled = !captionsEnabled;
+        applyTrackMode();
+        updateVideoLabels();
+      });
       fullscreenBtn.addEventListener('click', () => {
         if (video.requestFullscreen) void video.requestFullscreen();
         else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
@@ -1648,7 +1923,7 @@
       video.addEventListener('play', updateVideoLabels);
       video.addEventListener('pause', updateVideoLabels);
       video.addEventListener('timeupdate', () => {
-        const dur = video.duration || 42;
+        const dur = video.duration || 32;
         const pct = Math.min(100, Math.max(0, (video.currentTime / dur) * 100));
         scrubFill.style.width = `${pct.toFixed(2)}%`;
         timeLabel.textContent = `${fmtTime(video.currentTime)} / ${fmtTime(dur)}`;
@@ -1661,20 +1936,17 @@
         }
       });
 
-      toggleBtn.addEventListener('click', () => {
-        lang = lang === 'zh' ? 'en' : 'zh';
-        applyLang();
-      });
       applyLang();
 
       const copyBtn = document.getElementById('copyCmdBtn');
       const cmdEl = document.getElementById('quickCmd');
       copyBtn.addEventListener('click', async () => {
         try {
+          const pack = getPack();
           await navigator.clipboard.writeText(cmdEl.textContent.trim());
-          copyBtn.textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+          copyBtn.textContent = pack.sections.copiedCmd;
           setTimeout(() => {
-            copyBtn.textContent = lang === 'zh' ? '复制一键自部署命令' : 'Copy Quickstart';
+            copyBtn.textContent = getPack().sections.copyCmd;
           }, 1800);
         } catch {}
       });
@@ -1686,12 +1958,9 @@
         .then((r) => (r.ok ? r.json() : null))
         .then((rel) => {
           if (!rel || !Array.isArray(rel.assets) || !rel.tag_name) return;
-          const tag = rel.tag_name;
-          const badge = document.getElementById('releaseBadge');
-          if (badge) {
-            badge.setAttribute('data-zh', `星织 NebulaLoom ${tag} · 官方多组织云站 + 1 分钟私有自部署 · 12 地区语言 · 跨站星云互联`);
-            badge.setAttribute('data-en', `NebulaLoom ${tag} · Multi-Org Cloud & 1-Min Self-Hosting · 12 Locales · Federated`);
-            applyLang();
+          latestTag = rel.tag_name;
+          if (releaseBadge) {
+            releaseBadge.textContent = I18N.buildBadge(getOpt().ui, latestTag);
           }
           const findAsset = (suffix) => rel.assets.find((a) => typeof a.name === 'string' && a.name.endsWith(suffix));
           const map = [

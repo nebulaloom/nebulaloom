@@ -8,6 +8,9 @@ export type Locale =
   | 'vi'
   | 'id'
   | 'ms'
+  | 'hi'
+  | 'ru'
+  | 'kk'
   | 'es'
   | 'fr'
   | 'de';
@@ -111,6 +114,33 @@ export const LOCALE_OPTIONS: LocaleOption[] = [
     brandTagline: 'Ruang Kerja Kolaborasi Modular',
   },
   {
+    code: 'hi',
+    nativeName: 'हिन्दी',
+    shortCode: 'HI',
+    region: 'भारत / South Asia',
+    intlTag: 'hi-IN',
+    brandName: 'NebulaLoom',
+    brandTagline: 'ओपन मॉड्यूलर सहयोग कार्यक्षेत्र',
+  },
+  {
+    code: 'ru',
+    nativeName: 'Русский',
+    shortCode: 'RU',
+    region: 'Центральная Азия / CIS',
+    intlTag: 'ru-RU',
+    brandName: 'NebulaLoom',
+    brandTagline: 'Модульная платформа совместной работы',
+  },
+  {
+    code: 'kk',
+    nativeName: 'Қазақша',
+    shortCode: 'KK',
+    region: 'Қазақстан',
+    intlTag: 'kk-KZ',
+    brandName: 'NebulaLoom',
+    brandTagline: 'Модульдік бірлескен жұмыс кеңістігі',
+  },
+  {
     code: 'es',
     nativeName: 'Español',
     shortCode: 'ES',
@@ -187,13 +217,56 @@ export function normalizeLocaleTag(raw: string | null | undefined): Locale | nul
   if (lang === 'vi' || lang.startsWith('vi-')) return 'vi';
   if (lang === 'id' || lang.startsWith('id-') || lang === 'in' || lang.startsWith('in-')) return 'id';
   if (lang === 'ms' || lang.startsWith('ms-')) return 'ms';
+  if (lang === 'hi' || lang.startsWith('hi-')) return 'hi';
+  if (lang === 'ru' || lang.startsWith('ru-')) return 'ru';
+  if (lang === 'kk' || lang.startsWith('kk-') || lang === 'kz' || lang.startsWith('kz-')) return 'kk';
   if (lang === 'es' || lang.startsWith('es-')) return 'es';
   if (lang === 'fr' || lang.startsWith('fr-')) return 'fr';
   if (lang === 'de' || lang.startsWith('de-')) return 'de';
   return null;
 }
 
-export function detectInitialLocale(navigatorLanguages?: readonly string[]): Locale {
+export function detectLocaleFromSearch(search?: string | null): Locale | null {
+  const rawSearch =
+    search !== undefined
+      ? search
+      : typeof window !== 'undefined' && window.location
+        ? window.location.search
+        : '';
+  if (!rawSearch) return null;
+  try {
+    const params = new URLSearchParams(rawSearch);
+    const paramLang = params.get('lang') || params.get('locale');
+    if (!paramLang) return null;
+    if (isSupportedLocale(paramLang)) return paramLang;
+    return normalizeLocaleTag(paramLang);
+  } catch {
+    return null;
+  }
+}
+
+export function detectInitialLocale(
+  navigatorLanguages?: readonly string[],
+  search?: string | null
+): Locale {
+  // 1. Explicit URL ?lang=<locale> always takes highest priority (e.g. arriving from nebulaloom.com portal)
+  const fromQuery =
+    search !== undefined
+      ? detectLocaleFromSearch(search)
+      : !navigatorLanguages
+        ? detectLocaleFromSearch()
+        : null;
+  if (fromQuery) {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem(STORAGE_KEY, fromQuery);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+    return fromQuery;
+  }
+
   if (!navigatorLanguages) {
     try {
       const saved = window.localStorage?.getItem(STORAGE_KEY);

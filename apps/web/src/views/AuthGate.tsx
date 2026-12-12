@@ -9,6 +9,7 @@ import {
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
 import { LocaleSelector } from '../components/LocaleSelector';
 import { ClientUpdateStrip } from '../components/ClientUpdateStrip';
+import { TurnstileWidget, isWebTurnstileSupported } from '../components/TurnstileWidget';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
 import { getActiveServerProfile, getActiveServerUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
@@ -21,6 +22,7 @@ export function AuthGate({
   demoBanner = null,
   noticeBanner = null,
   initialUsername,
+  turnstile,
   onAuthenticated,
   onSwitchServer,
 }: {
@@ -30,6 +32,11 @@ export function AuthGate({
   demoBanner?: string | null;
   noticeBanner?: string | null;
   initialUsername?: string;
+  turnstile?: {
+    enabled: boolean;
+    siteKey: string | null;
+    loginMode: 'adaptive' | 'always';
+  };
   onAuthenticated: () => void;
   onSwitchServer?: () => void;
 }) {
@@ -44,8 +51,19 @@ export function AuthGate({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [adaptiveChallengeRequired, setAdaptiveChallengeRequired] = useState(false);
 
   const isRegisterMode = !requiresSetupAdmin && publicSignupEnabled && authTab === 'register';
+  const webTurnstileActive = Boolean(turnstile?.enabled && turnstile?.siteKey && isWebTurnstileSupported());
+  const shouldShowTurnstile =
+    !requiresSetupAdmin &&
+    webTurnstileActive &&
+    (isRegisterMode ||
+      guestQuickTryEnabled ||
+      turnstile?.loginMode === 'always' ||
+      adaptiveChallengeRequired);
 
   const activeProfile = getActiveServerProfile();
   const activeUrl = getActiveServerUrl();
@@ -71,11 +89,16 @@ export function AuthGate({
           username,
           displayName: displayName.trim() || undefined,
           password,
+          turnstileToken: turnstileToken || undefined,
         });
       } else {
         res = await apiRequest<{ session?: { token?: string } }>('/api/auth/login', {
           method: 'POST',
-          body: { username, password },
+          body: {
+            username,
+            password,
+            ...(turnstileToken ? { turnstileToken } : {}),
+          },
         });
       }
       if (res.session?.token) {
@@ -83,6 +106,13 @@ export function AuthGate({
       }
       onAuthenticated();
     } catch (err) {
+      if ((err as { requireTurnstile?: boolean })?.requireTurnstile) {
+        setAdaptiveChallengeRequired(true);
+      }
+      if (shouldShowTurnstile) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -93,12 +123,19 @@ export function AuthGate({
     setError('');
     setGuestBusy(true);
     try {
-      const res = await createGuestDemoSessionApi();
+      const res = await createGuestDemoSessionApi(undefined, turnstileToken || undefined);
       if (res.session?.token) {
         setActiveServerToken(res.session.token);
       }
       onAuthenticated();
     } catch (err) {
+      if ((err as { requireTurnstile?: boolean })?.requireTurnstile) {
+        setAdaptiveChallengeRequired(true);
+      }
+      if (shouldShowTurnstile) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setGuestBusy(false);
@@ -307,6 +344,15 @@ export function AuthGate({
               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
             />
           </div>
+
+          {shouldShowTurnstile && (
+            <TurnstileWidget
+              enabled={Boolean(turnstile?.enabled)}
+              siteKey={turnstile?.siteKey}
+              resetKey={turnstileResetKey}
+              onToken={setTurnstileToken}
+            />
+          )}
 
           {error && (
             <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-300">

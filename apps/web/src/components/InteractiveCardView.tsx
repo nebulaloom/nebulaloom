@@ -27,7 +27,7 @@ export function InteractiveCardView({
   onActionDone?: (result?: unknown) => void;
   onError?: (msg: string) => void;
 }) {
-  const { l } = useI18n();
+  const { l, localizeText } = useI18n();
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const handleAction = async (
@@ -53,9 +53,9 @@ export function InteractiveCardView({
     >
       <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-white/10">
         <div>
-          <div className="text-sm font-semibold text-white">{card.header.title}</div>
+          <div className="text-sm font-semibold text-white">{localizeText(card.header.title)}</div>
           {card.header.subtitle && (
-            <div className="text-xs text-slate-400 mt-0.5">{card.header.subtitle}</div>
+            <div className="text-xs text-slate-400 mt-0.5">{localizeText(card.header.subtitle)}</div>
           )}
         </div>
         {card.header.badge && (
@@ -64,7 +64,7 @@ export function InteractiveCardView({
               TONE_BADGE[card.header.tone] ?? TONE_BADGE.info
             }`}
           >
-            {card.header.badge}
+            {localizeText(card.header.badge)}
           </span>
         )}
       </div>
@@ -77,7 +77,7 @@ export function InteractiveCardView({
                 key={idx}
                 className={`text-xs leading-relaxed ${block.muted ? 'text-slate-400' : 'text-slate-200'}`}
               >
-                {block.content}
+                {localizeText(block.content)}
               </p>
             );
           }
@@ -86,8 +86,8 @@ export function InteractiveCardView({
               <div key={idx} className="grid grid-cols-2 gap-2 text-xs">
                 {block.items.map((item, fIdx) => (
                   <div key={fIdx} className="bg-slate-800/60 rounded-lg px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">{item.label}</div>
-                    <div className="text-slate-100 font-medium mt-0.5 truncate">{item.value}</div>
+                    <div className="text-[10px] text-slate-400">{localizeText(item.label)}</div>
+                    <div className="text-slate-100 font-medium mt-0.5 truncate">{localizeText(item.value)}</div>
                   </div>
                 ))}
               </div>
@@ -104,7 +104,7 @@ export function InteractiveCardView({
                   TONE_BADGE[block.tone] ?? TONE_BADGE.info
                 }`}
               >
-                {block.label}
+                {localizeText(block.label)}
               </div>
             );
           }
@@ -125,7 +125,7 @@ export function InteractiveCardView({
                       onClick={() => handleAction(act.id, act.pluginId, act.action, act.payload)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer disabled:opacity-50 ${styleClass}`}
                     >
-                      {busyId === act.id ? l('处理中...', 'Working...') : act.label}
+                      {busyId === act.id ? l('处理中...', 'Working...') : localizeText(act.label)}
                     </button>
                   );
                 })}

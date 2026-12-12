@@ -43,6 +43,7 @@ const SYSTEM_TEXT_EN_EXACT: Record<string, string> = {
   '星织官方体验大厅': 'NebulaLoom Public Lobby',
   '官方体验大厅': 'Public Lobby',
   '默认工作空间': 'Default Workspace',
+  '默认团队': 'Default Team',
   '默认组织': 'Default Organization',
   '全员协同大厅': 'Team Lobby',
   'NebulaLoom 系统': 'NebulaLoom System',
@@ -50,6 +51,29 @@ const SYSTEM_TEXT_EN_EXACT: Record<string, string> = {
   '团队知识库使用指南': 'Team Knowledge Base Guide',
   'NebulaLoom 多格式协同知识库': 'NebulaLoom Collaborative Knowledge Base',
   '行政审批与请假报销规范（2026 版）': 'Admin Approvals & Expense Policy (2026)',
+  'Q4 研发与行政预算协同表': 'Q4 Budget & Ops Spreadsheet',
+  '研发与架构规范': 'Engineering & Architecture',
+  '企业行政与财务': 'Operations & Finance',
+  '会议纪要沉淀': 'Meeting Notes Archive',
+  'NebulaLoom 内置演示 Harness（零密钥可用）': 'Built-in Demo Harness (Zero Key)',
+  '审批中': 'Pending',
+  '待审批': 'Pending',
+  '已通过': 'Approved',
+  '已批准': 'Approved',
+  '已驳回': 'Rejected',
+  '同意审批': 'Approve',
+  '驳回': 'Reject',
+  '单号': 'Request ID',
+  '类型': 'Type',
+  '申请人': 'Applicant',
+  '涉及金额': 'Amount',
+  '申请事由': 'Reason',
+  '采购申请': 'Procurement',
+  '采购审批': 'Procurement',
+  '报销申请': 'Reimbursement',
+  '请假申请': 'Time Off',
+  '通用审批': 'General',
+  '立即加入会议': 'Join Meeting',
   '初始版本': 'Initial version',
   '研发产品每日站会': 'Daily R&D & Product Standup',
   '同步昨日进展、今日重点与阻塞风险。': 'Sync yesterday progress, today priorities, and blockers.',
@@ -91,7 +115,7 @@ export function tl(zh: string, en: string): string {
 
 /**
  * Localizes built-in / server-seeded system copy (workspace names, demo banner,
- * default channels, welcome docs/messages) across all 12 locales while leaving
+ * default channels, welcome docs/messages) across all 15 locales while leaving
  * user-authored content untouched.
  */
 export function localizeSystemText(
@@ -149,6 +173,36 @@ export function localizeSystemText(
     return `${localMailMatch[1]} (Org Mail)`;
   }
 
+  // A2UI Approval & Meeting card prefixes
+  const oaTitleMatch = trimmed.match(/^OA\s*审批[:：]\s*(.+)$/);
+  if (oaTitleMatch) {
+    return `${translateInline('审批', 'Approval', targetLocale)}: ${oaTitleMatch[1]}`;
+  }
+  const oaSubMatch = trimmed.match(/^(.+?)\s*发起的审批流程$/);
+  if (oaSubMatch) {
+    return `${oaSubMatch[1]} · ${translateInline('审批', 'Approval', targetLocale)}`;
+  }
+  const oaReasonMatch = trimmed.match(/^申请事由[:：]\s*(.+)$/);
+  if (oaReasonMatch) {
+    return `${translateInline('事由', 'Reason', targetLocale)}: ${oaReasonMatch[1]}`;
+  }
+  const cardP2pMatch = trimmed.match(/^\[卡片\]\s*免费\s*WebRTC\s*会议[:：]\s*(.+)$/);
+  if (cardP2pMatch) {
+    return `[Card] Free WebRTC Meeting: ${cardP2pMatch[1]}`;
+  }
+  const cardTytalkMatch = trimmed.match(/^\[卡片\]\s*TyTalk\s*会议[:：]\s*(.+)$/);
+  if (cardTytalkMatch) {
+    return `[Card] TyTalk Meeting: ${cardTytalkMatch[1]}`;
+  }
+  const cardOaMatch = trimmed.match(/^\[卡片\]\s*OA\s*审批[:：]\s*(.+)$/);
+  if (cardOaMatch) {
+    return `[Card] ${translateInline('审批', 'Approval', targetLocale)}: ${cardOaMatch[1]}`;
+  }
+  const cardGenericMatch = trimmed.match(/^\[卡片\]\s*(.+)$/);
+  if (cardGenericMatch) {
+    return `[Card] ${cardGenericMatch[1]}`;
+  }
+
   // Seeded welcome message prefix in channel preview
   if (trimmed.startsWith('欢迎使用 NebulaLoom 团队消息') || trimmed.startsWith('欢迎使用 星织 团队消息')) {
     return SYSTEM_TEXT_EN_EXACT[
@@ -163,13 +217,13 @@ export interface I18nContextValue {
   locale: Locale;
   localeOption: LocaleOption;
   brandName: string;
-  /** True for non-Chinese international locales (`en`, `ja`, `ko`, `th`, `vi`, `id`, `ms`, `es`, `fr`, `de`) */
+  /** True for non-Chinese international locales (`en`, `ja`, `ko`, `th`, `vi`, `id`, `ms`, `hi`, `ru`, `kk`, `es`, `fr`, `de`) */
   isEn: boolean;
   /** True for Simplified or Traditional Chinese (`zh-CN`, `zh-TW`) */
   isZh: boolean;
   setLocale: (next: Locale) => void;
   toggleLocale: () => void;
-  /** Inline translator across all 12 locales: `l('中文文案', 'English text')` */
+  /** Inline translator across all 15 locales: `l('中文文案', 'English text')` */
   l: (zh: string, en: string) => string;
   localizeNavLabel: (navId: string, fallback: string) => string;
   localizeSlotLabel: (slotId: string, fallback: string) => string;
