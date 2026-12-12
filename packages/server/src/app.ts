@@ -173,7 +173,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.2.0';
+    return '1.3.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -1467,6 +1467,7 @@ export async function createNebulaLoomServer(
   // ==================== Public Shared Document Read-Only Endpoint ====================
 
   app.get('/api/docs/public/:token', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
     try {
       const cap = kernel.getCapability<{
         getPublicSharedDoc?: (token: string) => Promise<Record<string, unknown> | null>;

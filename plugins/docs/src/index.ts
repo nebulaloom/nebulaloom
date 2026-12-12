@@ -66,6 +66,7 @@ interface DocRow extends Record<string, unknown> {
   created_by?: string | null;
   share_scope?: string | null;
   public_share_token?: string | null;
+  public_expires_at?: Date | string | null;
   updated_by: string;
   updated_by_name: string;
   created_at: Date | string;
@@ -399,6 +400,8 @@ export const docsPlugin = definePlugin({
       ALTER TABLE documents ADD COLUMN IF NOT EXISTS created_by TEXT;
       ALTER TABLE documents ADD COLUMN IF NOT EXISTS share_scope TEXT NOT NULL DEFAULT 'org_edit';
       ALTER TABLE documents ADD COLUMN IF NOT EXISTS public_share_token TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS public_expires_at TIMESTAMPTZ;
+      ALTER TABLE doc_external_grants ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
       ALTER TABLE doc_revisions ADD COLUMN IF NOT EXISTS content_html TEXT;
       ALTER TABLE doc_revisions ADD COLUMN IF NOT EXISTS content_json JSONB;
       UPDATE documents SET created_by = updated_by WHERE created_by IS NULL;
@@ -625,6 +628,15 @@ export const docsPlugin = definePlugin({
       createdAt: typeof p.created_at === 'string' ? p.created_at : p.created_at.toISOString(),
     });
 
+    const expiryFor = (hours: unknown) => {
+      if (hours === undefined || hours === 0) return null;
+      if (typeof hours !== 'number' || ![1,24,168,720].includes(hours)) throw new Error('无效的授权时长');
+      return new Date(Date.now() + hours * 3600000).toISOString();
+    };
+    const currentPublicToken = (doc: DocRow) => doc.share_scope === 'public_view' &&
+      (!doc.public_expires_at || new Date(doc.public_expires_at).getTime() > Date.now())
+      ? doc.public_share_token ?? null : null;
+
     const formatDoc = (d: DocRow, accessLevel?: DocAccessLevel) => {
       const docType: DocType =
         d.doc_type === 'sheet' || d.doc_type === 'pdf' ? d.doc_type : 'richtext';
@@ -649,7 +661,7 @@ export const docsPlugin = definePlugin({
         createdBy: d.created_by ?? d.updated_by,
         shareScope,
         publicShareToken:
-          shareScope === 'public_view' && d.public_share_token ? d.public_share_token : null,
+          accessLevel === 'manage' ? currentPublicToken(d) : null,
         ...(accessLevel
           ? {
               accessLevel,
@@ -944,7 +956,7 @@ export const docsPlugin = definePlugin({
       if (!cleanToken) return null;
       const [doc] = await ctx.db.query<DocRow>(
         `SELECT * FROM documents
-         WHERE public_share_token = $1 AND share_scope = 'public_view'
+         WHERE public_share_token = $1 AND share_scope = 'public_view' AND (public_expires_at IS NULL OR public_expires_at > NOW())
          LIMIT 1`,
         [cleanToken]
       );
@@ -1241,6 +1253,7 @@ export const docsPlugin = definePlugin({
       granted_by: string;
       granted_by_name: string;
       revoked: boolean;
+      expires_at?: Date | string | null;
       created_at: Date | string;
       updated_at: Date | string;
     }
@@ -1256,7 +1269,7 @@ export const docsPlugin = definePlugin({
       ).toLowerCase();
       const rows = await ctx.db.query<DocExternalGrantRow>(
         `SELECT * FROM doc_external_grants
-         WHERE doc_id = $1 AND revoked = FALSE
+         WHERE doc_id = $1 AND revoked = FALSE AND (expires_at IS NULL OR expires_at > NOW())
            AND (grantee_user_id = $2 OR LOWER(grantee_handle) = LOWER($3))
          LIMIT 1`,
         [docId, principal.id, handle]
@@ -1276,6 +1289,7 @@ export const docsPlugin = definePlugin({
       grantedBy: r.granted_by,
       grantedByName: r.granted_by_name || r.granted_by,
       revoked: Boolean(r.revoked),
+      expiresAt: r.expires_at ?? null,
       createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
     });
 
@@ -1355,16 +1369,16 @@ export const docsPlugin = definePlugin({
       return {
         doc: formattedDoc,
         docUri,
-        linkedEntities,
+        linkedEntities: isExternalShare ? [] : linkedEntities,
         accessLevel: access,
         isExternalShare,
         originWorkspaceId: doc.workspace_id,
         canEdit: access === 'edit' || access === 'manage',
         canManageShare: !isExternalShare && access === 'manage',
         permissions: isExternalShare ? [] : permRows.map(formatPermission),
-        revisions: revisions.map(formatRevision),
-        comments: comments.map(formatComment),
-        collaborators,
+        revisions: isExternalShare ? [] : revisions.map(formatRevision),
+        comments: isExternalShare ? [] : comments.map(formatComment),
+        collaborators: isExternalShare ? [] : collaborators,
         creator: provenance.creator,
         contributors: provenance.contributors,
         totalRevisions: provenance.totalRevisions,
@@ -2217,7 +2231,7 @@ export const docsPlugin = definePlugin({
 
       const shareScope = normalizeShareScope(doc.share_scope);
       const publicShareToken =
-        shareScope === 'public_view' && doc.public_share_token ? doc.public_share_token : null;
+        access === 'manage' ? currentPublicToken(doc) : null;
 
       return {
         docId: doc.id,
@@ -2229,6 +2243,7 @@ export const docsPlugin = definePlugin({
         canManageShare: access === 'manage',
         shareScope,
         publicShareToken,
+        publicExpiresAt: doc.public_expires_at ?? null,
         internalPath: `/docs?doc=${encodeURIComponent(doc.id)}`,
         publicPath: publicShareToken ? `/share/doc/${encodeURIComponent(publicShareToken)}` : null,
         members: permRows.map(formatPermission),
@@ -2258,16 +2273,18 @@ export const docsPlugin = definePlugin({
       const regeneratePublicToken = Boolean(payload.regeneratePublicToken);
       const revokePublicToken = Boolean(payload.revokePublicToken);
 
-      let nextToken = doc.public_share_token ?? null;
+      const expiresAt = nextScope !== 'public_view' || revokePublicToken ? null :
+        payload.expiresInHours === undefined ? doc.public_expires_at ?? null : expiryFor(payload.expiresInHours);
+      let nextToken = currentPublicToken(doc);
       if (revokePublicToken || nextScope !== 'public_view') {
         nextToken = null;
-      } else if (!nextToken || regeneratePublicToken) {
+      } else if (!nextToken || regeneratePublicToken || payload.expiresInHours !== undefined) {
         nextToken = `docpub_${randomBytes(16).toString('hex')}`;
       }
 
       await ctx.db.query(
-        'UPDATE documents SET share_scope = $1, public_share_token = $2 WHERE id = $3',
-        [nextScope, nextToken, docId]
+        'UPDATE documents SET share_scope = $1, public_share_token = $2, public_expires_at = $4 WHERE id = $3',
+        [nextScope, nextToken, docId, expiresAt]
       );
 
       await ctx.security.audit({
@@ -2287,6 +2304,7 @@ export const docsPlugin = definePlugin({
         docId,
         shareScope: nextScope,
         publicShareToken: nextToken,
+        publicExpiresAt: expiresAt,
         internalPath: `/docs?doc=${encodeURIComponent(docId)}`,
         publicPath: nextToken ? `/share/doc/${encodeURIComponent(nextToken)}` : null,
       };
@@ -2428,14 +2446,15 @@ export const docsPlugin = definePlugin({
       const grantId = `dxg_${randomUUID().slice(0, 12)}`;
       const rows = await ctx.db.query<DocExternalGrantRow>(
         `INSERT INTO doc_external_grants
-         (id, doc_id, origin_workspace_id, grantee_user_id, grantee_handle, grantee_display_name, grantee_domain, access_level, granted_by, granted_by_name, revoked, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, NOW(), NOW())
+         (id, doc_id, origin_workspace_id, grantee_user_id, grantee_handle, grantee_display_name, grantee_domain, access_level, granted_by, granted_by_name, revoked, created_at, updated_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, NOW(), NOW(), $11)
          ON CONFLICT (doc_id, grantee_handle) DO UPDATE SET
            grantee_user_id = COALESCE(EXCLUDED.grantee_user_id, doc_external_grants.grantee_user_id),
            grantee_display_name = EXCLUDED.grantee_display_name,
            access_level = EXCLUDED.access_level,
            granted_by = EXCLUDED.granted_by,
            granted_by_name = EXCLUDED.granted_by_name,
+           expires_at = EXCLUDED.expires_at,
            revoked = FALSE,
            updated_at = NOW()
          RETURNING *`,
@@ -2450,6 +2469,7 @@ export const docsPlugin = definePlugin({
           accessLevel,
           principal.id,
           principal.displayName,
+          expiryFor(payload.expiresInHours),
         ]
       );
       const saved = formatExternalGrant(rows[0]!);
@@ -2489,7 +2509,7 @@ export const docsPlugin = definePlugin({
       }
 
       const allGrants = await ctx.db.query<DocExternalGrantRow>(
-        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC',
         [docId]
       );
       return { grant: saved, externalGrants: allGrants.map(formatExternalGrant) };
@@ -2544,7 +2564,7 @@ export const docsPlugin = definePlugin({
       });
 
       const remaining = await ctx.db.query<DocExternalGrantRow>(
-        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC',
         [docId]
       );
       return { ok: true, externalGrants: remaining.map(formatExternalGrant) };
@@ -2563,7 +2583,7 @@ export const docsPlugin = definePlugin({
         return { externalGrants: [] };
       }
       const rows = await ctx.db.query<DocExternalGrantRow>(
-        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE ORDER BY created_at DESC',
+        'SELECT * FROM doc_external_grants WHERE doc_id = $1 AND revoked = FALSE AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC',
         [docId]
       );
       return { externalGrants: rows.map(formatExternalGrant) };
@@ -2582,7 +2602,7 @@ export const docsPlugin = definePlugin({
         `SELECT g.*, d.title AS doc_title, d.doc_type, d.updated_at AS doc_updated_at
          FROM doc_external_grants g
          JOIN documents d ON d.id = g.doc_id
-         WHERE g.revoked = FALSE
+         WHERE g.revoked = FALSE AND (g.expires_at IS NULL OR g.expires_at > NOW())
            AND (g.grantee_user_id = $1 OR LOWER(g.grantee_handle) = LOWER($2))
          ORDER BY g.updated_at DESC`,
         [principal.id, handle]

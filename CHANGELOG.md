@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.3.0] - 2026-12-12
+
+- 支持按文档授予限时项目协作权限，访客链接默认 1 天，外部协作者默认 7 天，可调整或撤销。
+- 到期后停止访客浏览及外部协作者的读写访问；外部协作者不再收到内部修订、评论及公开链接令牌。
+
 ## [v1.2.0] - 2026-12-12
 
 - 消息中心汇总本站各团队的未读会话，支持按团队筛选并直接进入会话。仅返回会话名称和未读统计，不拉取其他团队消息正文。

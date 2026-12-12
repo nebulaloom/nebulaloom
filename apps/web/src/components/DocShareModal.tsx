@@ -38,6 +38,7 @@ interface ShareMember {
 }
 
 interface ExternalDocGrant {
+  expiresAt?: string | null;
   id: string;
   docId: string;
   originWorkspaceId: string;
@@ -85,6 +86,7 @@ interface ShareSettingsPayload {
   canManageShare: boolean;
   shareScope: DocShareScope;
   publicShareToken: string | null;
+  publicExpiresAt?: string | null;
   internalPath: string;
   publicPath: string | null;
   members: ShareMember[];
@@ -136,6 +138,20 @@ export function DocShareModal({
   const [extContacts, setExtContacts] = useState<ExternalContactOption[]>([]);
   const [extHandleInput, setExtHandleInput] = useState('');
   const [extAccessLevel, setExtAccessLevel] = useState<'view' | 'edit'>('view');
+  const [guestHours, setGuestHours] = useState(24);
+  const [projectHours, setProjectHours] = useState(168);
+  const supportsExpiry = settings && 'publicExpiresAt' in settings;
+  const duration = (value: number, update: (value: number) => void, label: string) => (
+    <label className="flex flex-wrap gap-2 items-center text-xs text-slate-300">
+      {label}
+      <select className="rounded-lg bg-slate-950 p-2 border border-slate-700" value={value}
+        onChange={e => update(Number(e.target.value))}>
+        <option value={1}>{l('1 小时','1 hour')}</option><option value={24}>{l('1 天','1 day')}</option>
+        <option value={168}>{l('7 天','7 days')}</option><option value={720}>{l('30 天','30 days')}</option>
+        <option value={0}>{l('直到撤销','Until revoked')}</option>
+      </select>
+    </label>
+  );
   const [updatingExtGrant, setUpdatingExtGrant] = useState(false);
 
   const originBase = useMemo(() => {
@@ -277,6 +293,7 @@ export function DocShareModal({
         docId,
         granteeHandle,
         accessLevel: extAccessLevel,
+        expiresInHours: supportsExpiry ? projectHours : undefined,
       });
       setExternalGrants(res.result.externalGrants ?? []);
       setExtHandleInput('');
@@ -321,11 +338,13 @@ export function DocShareModal({
       const res = await invokePluginAction<{
         shareScope: DocShareScope;
         publicShareToken: string | null;
+        publicExpiresAt?: string | null;
         internalPath: string;
         publicPath: string | null;
       }>('official.docs', 'update_share_settings', {
         docId,
         shareScope: nextScope,
+        expiresInHours: supportsExpiry && nextScope === 'public_view' ? guestHours : undefined,
         ...opts,
       });
       setSettings((prev) =>
@@ -335,6 +354,7 @@ export function DocShareModal({
               shareScope: res.result.shareScope,
               publicShareToken: res.result.publicShareToken,
               publicPath: res.result.publicPath,
+              ...(supportsExpiry ? {publicExpiresAt: res.result.publicExpiresAt} : {}),
             }
           : prev
       );
@@ -434,7 +454,7 @@ export function DocShareModal({
     {
       id: 'public_view',
       title: l('互联网公开只读链接', 'Public read-only link'),
-      desc: l('生成加密分享链接，外部访客无需登录即可只读阅览', 'Anyone with the secret link can view without login'),
+      desc: l('持链接者无需登录即可阅读，链接可被转发', 'Anyone with the secret link can view without login'),
       icon: Globe,
       tone: 'text-emerald-400',
     },
@@ -750,6 +770,11 @@ export function DocShareModal({
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {settings?.canManageShare && <div className="sm:col-span-2 text-xs text-slate-400 space-y-1">
+                    {supportsExpiry ? duration(guestHours,setGuestHours,l('新访客链接有效期','New guest link lifetime')) : l('旧服务器不支持限时授权，需手动撤销。','This server requires manual revocation.')}
+                    {settings.publicExpiresAt && <p>{l('访客链接截止：','Guest link expires: ')}{new Date(settings.publicExpiresAt).toLocaleString()}</p>}
+                    {publicUrl && <p>{l('修改时长后请重置链接，旧链接会失效。','Regenerate to apply a new lifetime. The old link stops working.')}</p>}
+                  </div>}
                   {scopeOptions.map((opt) => {
                     const active = settings?.shareScope === opt.id;
                     const Icon = opt.icon;
@@ -757,7 +782,7 @@ export function DocShareModal({
                       <button
                         key={opt.id}
                         type="button"
-                        disabled={!settings?.canManageShare || savingScope}
+                        disabled={!settings?.canManageShare || savingScope || (active && !!publicUrl && opt.id === 'public_view')}
                         onClick={() => void handleChangeScope(opt.id)}
                         className={`text-left p-3 rounded-xl border transition cursor-pointer disabled:cursor-not-allowed ${
                           active
@@ -964,7 +989,8 @@ export function DocShareModal({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  {supportsExpiry && duration(projectHours,setProjectHours,l('新项目协作者授权有效期','New project access lifetime'))}
+                  <div className="flex flex-wrap items-center gap-2">
                     {extContacts.length > 0 ? (
                       <select
                         value={extHandleInput}
@@ -1020,6 +1046,7 @@ export function DocShareModal({
                             <span className="font-medium text-white truncate">{g.granteeDisplayName}</span>
                             <span className="text-[10px] font-mono text-amber-300/80 truncate">{g.granteeHandle}</span>
                           </div>
+                          <p className="text-[11px] text-slate-400">{g.expiresAt ? l('截止：','Until: ') + new Date(g.expiresAt).toLocaleString() : l('直到撤销','Until revoked')}</p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">

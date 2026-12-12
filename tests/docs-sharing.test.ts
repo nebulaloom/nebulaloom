@@ -251,6 +251,21 @@ describe('Enterprise Document Sharing: Selectable Targets, Collaborator ACL & Pu
     const newTokenRes = await bundle.app.request(`/api/docs/public/${pubRotated.publicShareToken}`);
     expect(newTokenRes.status).toBe(200);
 
+    const temporary = await bundle.kernel.invokeAction<{publicShareToken:string;publicExpiresAt:string}>(
+      'official.docs','update_share_settings',{docId,shareScope:'public_view',expiresInHours:24},admin);
+    expect(temporary.publicShareToken).not.toBe(pubRotated.publicShareToken);
+    expect(Date.parse(temporary.publicExpiresAt)).toBeGreaterThan(Date.now());
+    const guestPath = `/api/docs/public/${temporary.publicShareToken}`;
+    expect((await bundle.app.request(guestPath)).headers.get('cache-control')).toContain('no-store');
+    const db = await bundle.kernel.db.createPluginDatabase('official.docs');
+    await db.query("UPDATE documents SET public_expires_at=NOW()-interval '1 second' WHERE id=$1",[docId]);
+    expect((await bundle.app.request(guestPath)).status).toBe(404);
+    await expect(bundle.kernel.invokeAction('official.docs','update_share_settings',
+      {docId,shareScope:'public_view',expiresInHours:-1},admin)).rejects.toThrow();
+    const renewed=await bundle.kernel.invokeAction<{publicShareToken:string}>('official.docs','update_share_settings',
+      {docId,shareScope:'public_view',expiresInHours:24},admin);
+    expect(renewed.publicShareToken).not.toBe(temporary.publicShareToken);
+    expect((await bundle.app.request(guestPath)).status).toBe(404);
     // Switch back to restricted -> public link revoked immediately
     await bundle.kernel.invokeAction(
       'official.docs',
@@ -258,7 +273,7 @@ describe('Enterprise Document Sharing: Selectable Targets, Collaborator ACL & Pu
       { docId, shareScope: 'restricted' },
       admin
     );
-    const revokedRes = await bundle.app.request(`/api/docs/public/${pubRotated.publicShareToken}`);
+    const revokedRes = await bundle.app.request(`/api/docs/public/${renewed.publicShareToken}`);
     expect(revokedRes.status).toBe(404);
   });
 });

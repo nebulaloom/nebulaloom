@@ -241,6 +241,8 @@ describe('Phase B: Cross-Org Global Contacts, External IM & Controlled Doc Shari
       const deniedBefore = await invoke(bundle, bob.token, 'official.docs', 'get_doc', { docId });
       expect(deniedBefore.status).not.toBe(200);
 
+      const publicResult=await invoke(bundle,alice.token,'official.docs','update_share_settings',{docId,shareScope:'public_view'});
+      expect(publicResult.status).toBe(200);
       // 3. Alice grants VIEW-only external access to Bob
       const grantView = await invoke(bundle, alice.token, 'official.docs', 'grant_external_access', {
         docId,
@@ -279,6 +281,8 @@ describe('Phase B: Cross-Org Global Contacts, External IM & Controlled Doc Shari
         }
       ).doc;
       expect(viewedDoc.title).toBe('Partner Contract Draft');
+      expect((viewedDoc as any).publicShareToken).toBeNull();
+      expect((readView.body.result as any).revisions).toEqual([]);
       expect(viewedDoc.isExternalShare).toBe(true);
       expect(viewedDoc.canEdit).toBe(false);
       expect(viewedDoc.canManageShare).toBe(false);
@@ -311,6 +315,18 @@ describe('Phase B: Cross-Org Global Contacts, External IM & Controlled Doc Shari
         'Updated by Bob from Org B.'
       );
 
+      const timed = await invoke(bundle,alice.token,'official.docs','grant_external_access',{
+        docId,granteeHandle:bobCard.handle,accessLevel:'edit',expiresInHours:168});
+      expect((timed.body.result as {grant:{expiresAt:string}}).grant.expiresAt).toBeTruthy();
+      const db = await bundle.kernel.db.createPluginDatabase('official.docs');
+      await db.query("UPDATE doc_external_grants SET expires_at=NOW()-interval '1 second' WHERE id=$1",[grantId]);
+      expect((await invoke(bundle,bob.token,'official.docs','get_doc',{docId})).status).toBe(403);
+      expect((await invoke(bundle,bob.token,'official.docs','update_doc',{docId,contentMd:'expired'})).status).toBe(403);
+      const expiredList=await invoke(bundle,bob.token,'official.docs','list_shared_with_me_external');
+      expect(JSON.stringify(expiredList.body)).not.toContain(docId);
+      expect((await invoke(bundle,alice.token,'official.docs','grant_external_access',{
+        docId,granteeHandle:bobCard.handle,accessLevel:'view',expiresInHours:24})).status).toBe(200);
+      expect((await invoke(bundle,bob.token,'official.docs','get_doc',{docId})).status).toBe(200);
       // 5. Alice clicks 1-click Revoke -> Bob IMMEDIATELY loses read & write access!
       const revokeRes = await invoke(
         bundle,
