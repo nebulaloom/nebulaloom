@@ -1285,6 +1285,8 @@ function AuthenticatedWorkspaceApp() {
         noticeBanner={sessionExpiredNotice || null}
         initialUsername={lastKnownUsername || undefined}
         turnstile={bootstrap.turnstile}
+        oauthProviders={bootstrap.oauthProviders}
+        emailVerificationRequired={Boolean(bootstrap.emailVerificationRequired)}
         onAuthenticated={() => {
           setSessionExpiredNotice('');
           void loadBootstrap();
@@ -3242,6 +3244,28 @@ function AuthenticatedWorkspaceApp() {
           }
           return null;
         })()}
+
+        {/* Personal 0-Workspace Account Onboarding Banner */}
+        {bootstrap.principal?.workspaceId === '__personal__' && (
+          <div className="px-3 sm:px-4 py-2 bg-cyan-950/70 border-b border-cyan-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-100 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Building2 className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="truncate">
+                {l(
+                  '当前为个人独立账号模式（尚未加入任何组织）。你可以随时创建自己的团队，或粘贴邀请码 / 跨站接入码加入其他组织。',
+                  'Personal account mode (no organization yet). Create your own team or paste an invite / nl-fed:// code to join any org.'
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWorkspaceModalOpen(true)}
+              className="px-3 py-1 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-100 font-semibold cursor-pointer shrink-0"
+            >
+              {l('创建或加入组织', 'Create / Join Org')}
+            </button>
+          </div>
+        )}
 
         {/* Public Demo Banner (shown only on public sandbox servers like test.nebulaloom.com) */}
         {bootstrap.demoBanner && (

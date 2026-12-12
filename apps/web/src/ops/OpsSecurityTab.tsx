@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Globe,
   KeyRound,
   Lock,
+  Mail,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Zap,
@@ -12,6 +15,8 @@ import {
 import {
   opsFetch,
   type AdminAuthProtectionConfig,
+  type AdminAuthProvidersConfig,
+  type OpsFederationConfig,
   type OpsOverviewData,
 } from './ops-api';
 
@@ -50,13 +55,45 @@ export function OpsSecurityTab({
   const [maxFailures, setMaxFailures] = useState(5);
   const [lockMinutes, setLockMinutes] = useState(10);
 
+  // OAuth & Transactional Mail (Vault)
+  const [authCfg, setAuthCfg] = useState<AdminAuthProvidersConfig | null>(null);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [googleSecretInput, setGoogleSecretInput] = useState('');
+  const [githubEnabled, setGithubEnabled] = useState(false);
+  const [githubClientId, setGithubClientId] = useState('');
+  const [githubSecretInput, setGithubSecretInput] = useState('');
+  const [mailProvider, setMailProvider] = useState<'none' | 'smtp' | 'resend'>('none');
+  const [mailFrom, setMailFrom] = useState('');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState(465);
+  const [smtpSecure, setSmtpSecure] = useState(true);
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [resendKeyInput, setResendKeyInput] = useState('');
+  const [requireEmailVerification, setRequireEmailVerification] = useState(true);
+  const [savingAuthCfg, setSavingAuthCfg] = useState(false);
+  const [testMailTo, setTestMailTo] = useState('');
+  const [testingMail, setTestingMail] = useState(false);
+  const [mailTestResult, setMailTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // Platform Federation Governance
+  const [fedCfg, setFedCfg] = useState<OpsFederationConfig | null>(null);
+  const [fedEnabled, setFedEnabled] = useState(true);
+  const [fedPublicDomain, setFedPublicDomain] = useState('');
+  const [fedAllowlistText, setFedAllowlistText] = useState('');
+  const [fedDenylistText, setFedDenylistText] = useState('');
+  const [savingFed, setSavingFed] = useState(false);
+
   const loadConfig = async () => {
     setLoading(true);
     try {
-      const res = await opsFetch<{ ok: boolean; config: AdminAuthProtectionConfig }>(
-        '/api/security/auth-protection'
-      );
-      const c = res.config;
+      const [protRes, authRes, fedRes] = await Promise.all([
+        opsFetch<{ ok: boolean; config: AdminAuthProtectionConfig }>('/api/security/auth-protection'),
+        opsFetch<{ ok: boolean; config: AdminAuthProvidersConfig }>('/api/security/auth-providers').catch(() => null),
+        opsFetch<{ ok: boolean; federation: OpsFederationConfig }>('/api/ops/federation').catch(() => null),
+      ]);
+      const c = protRes.config;
       setCfg(c);
       setTurnstileEnabled(c.turnstileEnabled);
       setSiteKey(c.turnstileSiteKey || '');
@@ -67,10 +104,129 @@ export function OpsSecurityTab({
       setRateLimit(c.loginRateLimitPerMin);
       setMaxFailures(c.loginMaxFailures);
       setLockMinutes(c.loginLockMinutes);
+
+      if (authRes?.config) {
+        const a = authRes.config;
+        setAuthCfg(a);
+        setGoogleEnabled(a.googleEnabled);
+        setGoogleClientId(a.googleClientId || '');
+        setGoogleSecretInput('');
+        setGithubEnabled(a.githubEnabled);
+        setGithubClientId(a.githubClientId || '');
+        setGithubSecretInput('');
+        setMailProvider(a.mailProvider || 'none');
+        setMailFrom(a.mailFrom || '');
+        setSmtpHost(a.smtpHost || '');
+        setSmtpPort(a.smtpPort || 465);
+        setSmtpSecure(Boolean(a.smtpSecure));
+        setSmtpUser(a.smtpUser || '');
+        setSmtpPassInput('');
+        setResendKeyInput('');
+        setRequireEmailVerification(Boolean(a.requireEmailVerification));
+      }
+
+      if (fedRes?.federation) {
+        const f = fedRes.federation;
+        setFedCfg(f);
+        setFedEnabled(Boolean(f.federationEnabled));
+        setFedPublicDomain(f.publicDomain || '');
+        setFedAllowlistText((f.allowlistDomains || []).join('\n'));
+        setFedDenylistText((f.denylistDomains || []).join('\n'));
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('加载安全策略失败', 'Failed to load security policy'), 'err');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveAuthProviders = async () => {
+    setSavingAuthCfg(true);
+    try {
+      const payload: Record<string, unknown> = {
+        googleEnabled,
+        googleClientId: googleClientId.trim(),
+        githubEnabled,
+        githubClientId: githubClientId.trim(),
+        mailProvider,
+        mailFrom: mailFrom.trim(),
+        smtpHost: smtpHost.trim(),
+        smtpPort,
+        smtpSecure,
+        smtpUser: smtpUser.trim(),
+        requireEmailVerification,
+      };
+      if (googleSecretInput.trim()) payload.googleClientSecret = googleSecretInput.trim();
+      if (githubSecretInput.trim()) payload.githubClientSecret = githubSecretInput.trim();
+      if (smtpPassInput.trim()) payload.smtpPass = smtpPassInput.trim();
+      if (resendKeyInput.trim()) payload.resendApiKey = resendKeyInput.trim();
+      const res = await opsFetch<{ ok: boolean; config: AdminAuthProvidersConfig }>(
+        '/api/security/auth-providers',
+        { method: 'PUT', body: JSON.stringify(payload) }
+      );
+      setAuthCfg(res.config);
+      setGoogleSecretInput('');
+      setGithubSecretInput('');
+      setSmtpPassInput('');
+      setResendKeyInput('');
+      onToast(t('OAuth 与注册发信配置已加密保存并即时生效', 'OAuth & mail settings saved to Vault & active'), 'ok');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t('保存失败', 'Save failed'), 'err');
+    } finally {
+      setSavingAuthCfg(false);
+    }
+  };
+
+  const handleTestMail = async () => {
+    const to = testMailTo.trim();
+    if (!to) {
+      setMailTestResult({ ok: false, message: t('请填写测试收件邮箱', 'Enter a recipient email') });
+      return;
+    }
+    setTestingMail(true);
+    setMailTestResult(null);
+    try {
+      const res = await opsFetch<{ ok: boolean; message?: string; error?: string }>(
+        '/api/security/auth-providers/test-mail',
+        { method: 'POST', body: JSON.stringify({ to }) }
+      );
+      setMailTestResult({ ok: true, message: res.message || t('测试邮件已发送', 'Test email sent') });
+    } catch (err) {
+      setMailTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : t('测试发信失败', 'Test email failed'),
+      });
+    } finally {
+      setTestingMail(false);
+    }
+  };
+
+  const handleSaveFederation = async () => {
+    setSavingFed(true);
+    try {
+      const parseDomains = (raw: string) =>
+        raw
+          .split(/[\s,;]+/)
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+      const res = await opsFetch<{ ok: boolean; federation: OpsFederationConfig }>('/api/ops/federation', {
+        method: 'PUT',
+        body: JSON.stringify({
+          federationEnabled: fedEnabled,
+          publicDomain: fedPublicDomain.trim() || undefined,
+          allowlistDomains: parseDomains(fedAllowlistText),
+          denylistDomains: parseDomains(fedDenylistText),
+        }),
+      });
+      setFedCfg(res.federation);
+      setFedAllowlistText((res.federation.allowlistDomains || []).join('\n'));
+      setFedDenylistText((res.federation.denylistDomains || []).join('\n'));
+      onToast(t('平台星云联邦互联策略已更新', 'Platform federation policy saved'), 'ok');
+      onRefreshOverview();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t('保存联邦策略失败', 'Failed to save federation policy'), 'err');
+    } finally {
+      setSavingFed(false);
     }
   };
 
@@ -465,6 +621,368 @@ export function OpsSecurityTab({
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 cursor-pointer disabled:opacity-50"
           >
             {saving ? t('保存中...', 'Saving...') : t('保存并即时生效', 'Save & Apply Now')}
+          </button>
+        </div>
+      </div>
+
+      {/* OAuth (Google / GitHub) & Signup Verification Mail (Resend / SMTP) */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-cyan-400" />
+              <h3 className="text-sm font-semibold text-white">
+                {t('Google / GitHub OAuth 登录与注册激活邮件', 'Google / GitHub OAuth & Verification Mail')}
+              </h3>
+              {authCfg?.mailConfigured ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <CheckCircle2 className="w-3 h-3" />
+                  {t('发信已就绪', 'Mail Ready')}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                  {t('未配置发信（邮箱注册免阻断直通）', 'Mail Not Configured')}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400">
+              {t(
+                '所有 OAuth Secret、SMTP 密码与 Resend Key 均经 Vault AES-256-GCM 加密存储，保存后无需重启容器即时生效。',
+                'OAuth secrets, SMTP passwords, and Resend API keys are AES-256-GCM encrypted in Vault and apply live.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          {/* Left: Google & GitHub OAuth */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-4">
+            <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-white">Google OAuth 2.0</span>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={googleEnabled}
+                    onChange={(e) => setGoogleEnabled(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                  />
+                  <span>{googleEnabled ? t('已启用', 'Enabled') : t('已关闭', 'Disabled')}</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                value={googleClientId}
+                onChange={(e) => setGoogleClientId(e.target.value)}
+                placeholder="Google Client ID (*.apps.googleusercontent.com)"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <input
+                type="password"
+                value={googleSecretInput}
+                onChange={(e) => setGoogleSecretInput(e.target.value)}
+                placeholder={
+                  authCfg?.hasGoogleSecret
+                    ? t(`留空保持现有 Secret (${authCfg.googleSecretMasked})`, `Keep existing (${authCfg.googleSecretMasked})`)
+                    : 'Google Client Secret (GOCSPX-...)'
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <div className="text-[11px] text-slate-500 font-mono truncate">
+                Callback: https://{overview?.server.publicDomain || 'app.nebulaloom.com'}/api/auth/oauth/google/callback
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-white">GitHub OAuth App</span>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={githubEnabled}
+                    onChange={(e) => setGithubEnabled(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                  />
+                  <span>{githubEnabled ? t('已启用', 'Enabled') : t('已关闭', 'Disabled')}</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                value={githubClientId}
+                onChange={(e) => setGithubClientId(e.target.value)}
+                placeholder="GitHub Client ID (Ov23li...)"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <input
+                type="password"
+                value={githubSecretInput}
+                onChange={(e) => setGithubSecretInput(e.target.value)}
+                placeholder={
+                  authCfg?.hasGithubSecret
+                    ? t(`留空保持现有 Secret (${authCfg.githubSecretMasked})`, `Keep existing (${authCfg.githubSecretMasked})`)
+                    : 'GitHub Client Secret'
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <div className="text-[11px] text-slate-500 font-mono truncate">
+                Callback: https://{overview?.server.publicDomain || 'app.nebulaloom.com'}/api/auth/oauth/github/callback
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Transactional Signup Verification Mail */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">
+                {t('注册邮箱激活发信服务', 'Signup Verification Mailer')}
+              </span>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={requireEmailVerification}
+                  onChange={(e) => setRequireEmailVerification(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                />
+                <span>{t('要求邮箱激活', 'Require Activation')}</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-400 mb-1">{t('发信通道', 'Provider')}</label>
+                <select
+                  value={mailProvider}
+                  onChange={(e) => setMailProvider(e.target.value as 'none' | 'smtp' | 'resend')}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 text-xs focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="none">{t('关闭发信（暂不发验证邮件）', 'Disabled')}</option>
+                  <option value="resend">Resend HTTPS API (推荐)</option>
+                  <option value="smtp">SMTP (SMTPS 465 / STARTTLS 587)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">{t('发件人地址 (From)', 'From Address')}</label>
+                <input
+                  type="text"
+                  value={mailFrom}
+                  onChange={(e) => setMailFrom(e.target.value)}
+                  placeholder="NebulaLoom <noreply@nebulaloom.com>"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 text-xs focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {mailProvider === 'resend' && (
+              <div>
+                <label className="block text-slate-400 mb-1">
+                  Resend API Key{' '}
+                  {authCfg?.hasResendKey && (
+                    <span className="text-emerald-400 font-mono">({authCfg.resendKeyMasked})</span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={resendKeyInput}
+                  onChange={(e) => setResendKeyInput(e.target.value)}
+                  placeholder={authCfg?.hasResendKey ? t('留空保持现有 Key', 'Keep existing key') : 're_...'}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {mailProvider === 'smtp' && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="block text-slate-400 mb-1">SMTP Host</label>
+                    <input
+                      type="text"
+                      value={smtpHost}
+                      onChange={(e) => setSmtpHost(e.target.value)}
+                      placeholder="smtp.resend.com / smtp.exmail.qq.com"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Port</label>
+                    <input
+                      type="number"
+                      value={smtpPort}
+                      onChange={(e) => setSmtpPort(Number(e.target.value) || 465)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-slate-400 mb-1">SMTP User</label>
+                    <input
+                      type="text"
+                      value={smtpUser}
+                      onChange={(e) => setSmtpUser(e.target.value)}
+                      placeholder="noreply@nebulaloom.com"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">
+                      SMTP Pass{' '}
+                      {authCfg?.hasSmtpPass && (
+                        <span className="text-emerald-400 font-mono">({authCfg.smtpPassMasked})</span>
+                      )}
+                    </label>
+                    <input
+                      type="password"
+                      value={smtpPassInput}
+                      onChange={(e) => setSmtpPassInput(e.target.value)}
+                      placeholder={authCfg?.hasSmtpPass ? t('留空保持不变', 'Keep existing') : '••••••••'}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={smtpSecure}
+                    onChange={(e) => setSmtpSecure(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                  />
+                  <span>{t('启用隐式 TLS (465 端口勾选，587 STARTTLS 不勾选)', 'Implicit TLS (465 checked, 587 STARTTLS unchecked)')}</span>
+                </label>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
+              <input
+                type="email"
+                value={testMailTo}
+                onChange={(e) => setTestMailTo(e.target.value)}
+                placeholder={t('输入收件邮箱测试发信（请先保存配置）', 'Recipient email to test (save first)')}
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-100 text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleTestMail()}
+                disabled={testingMail || savingAuthCfg}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {testingMail ? t('发送中...', 'Sending...') : t('发测试信', 'Send Test')}
+              </button>
+            </div>
+            {mailTestResult && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] ${
+                  mailTestResult.ok
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {mailTestResult.message}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end pt-2 border-t border-slate-800">
+          <button
+            type="button"
+            onClick={() => void handleSaveAuthProviders()}
+            disabled={savingAuthCfg || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 cursor-pointer disabled:opacity-50"
+          >
+            {savingAuthCfg ? t('保存中...', 'Saving...') : t('保存 OAuth 与邮件配置', 'Save OAuth & Mail Settings')}
+          </button>
+        </div>
+      </div>
+
+      {/* Platform Federation Open Access & Denylist Governance */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-white">
+                {t('星云跨站联邦接入治理（开放自建站点一键互联）', 'Nebula Federation Open-Access & Governance')}
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border ${
+                  fedEnabled
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {fedEnabled ? t('开放接入中', 'Federation Open') : t('已关闭', 'Disabled')}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              {t(
+                '开启后，任何独立部署的 NebulaLoom 自建站点均可一键完成 Ed25519 公钥握手，通过邀请码加入允许跨站协作的组织。',
+                'When enabled, any self-hosted NebulaLoom site can complete Ed25519 handshake in 1 click and join federation-enabled orgs.'
+              )}
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-200">
+            <input
+              type="checkbox"
+              checked={fedEnabled}
+              onChange={(e) => setFedEnabled(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+            />
+            <span>{fedEnabled ? t('允许外部自建站接入', 'Allow Peer Sites') : t('关闭跨站联邦', 'Closed')}</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div>
+            <label className="block text-slate-400 mb-1">{t('本站点对外联邦域名', 'Public Federation Domain')}</label>
+            <input
+              type="text"
+              value={fedPublicDomain}
+              onChange={(e) => setFedPublicDomain(e.target.value)}
+              placeholder="app.nebulaloom.com"
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+            />
+            {fedCfg?.instanceFingerprint && (
+              <div className="mt-1.5 text-[11px] text-slate-500 font-mono truncate">
+                Key Fingerprint: {fedCfg.instanceFingerprint}
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="block text-slate-400 mb-1">
+              {t('白名单域名（留空=对所有验证站点开放）', 'Allowlist Domains (blank = open to all)')}
+            </label>
+            <textarea
+              rows={3}
+              value={fedAllowlistText}
+              onChange={(e) => setFedAllowlistText(e.target.value)}
+              placeholder={t('每行一个域名，留空表示官方云开放接入', 'One domain per line; blank = open')}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-400 mb-1">
+              {t('恶意站点黑名单（Denylist）', 'Blocked Domains (Denylist)')}
+            </label>
+            <textarea
+              rows={3}
+              value={fedDenylistText}
+              onChange={(e) => setFedDenylistText(e.target.value)}
+              placeholder={t('每行一个恶意/垃圾站点域名，立即封禁其握手与加入', 'One blocked domain per line')}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end pt-2 border-t border-slate-800">
+          <button
+            type="button"
+            onClick={() => void handleSaveFederation()}
+            disabled={savingFed || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-50"
+          >
+            {savingFed ? t('保存中...', 'Saving...') : t('保存平台联邦策略', 'Save Federation Policy')}
           </button>
         </div>
       </div>

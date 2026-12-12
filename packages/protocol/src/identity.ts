@@ -127,16 +127,105 @@ export interface PublicDemoConfig {
 }
 
 export interface PublicRegisterInput {
-  username: string;
+  /** Optional handle/username; when omitted on email signup, auto-derived cleanly from email */
+  username?: string;
   password: string;
   displayName?: string;
   email?: string;
+  /** Independent organization name (decoupled from personal username) when creating an org */
+  orgName?: string;
+  /** Default true to preserve frictionless personal org; set false or supply inviteCode to skip creating a new org */
+  createOrg?: boolean;
+  /** Optional invite code (NL-XXXX-XXXX) to directly join an existing organization during signup */
+  inviteCode?: string;
+  /** When true, account starts unverified until email activation code/link is completed */
+  requireEmailVerification?: boolean;
+}
+
+export interface EmailVerificationPayload {
+  email: string;
+  code: string;
+  token: string;
+  expiresAt: string;
 }
 
 export interface PublicSignupSessionResult {
-  session: AuthSession;
-  workspace: WorkspaceSummary;
+  session: AuthSession | null;
+  workspace: WorkspaceSummary | null;
+  requiresEmailVerification?: boolean;
+  verification?: EmailVerificationPayload;
   credentials?: { username: string; password: string };
+}
+
+export interface EmailVerificationResult {
+  verified: boolean;
+  session: AuthSession;
+  workspace: WorkspaceSummary | null;
+  email: string;
+}
+
+export interface OAuthProfileInput {
+  provider: 'google' | 'github';
+  providerUserId: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+  avatarUrl?: string;
+  preferredUsername?: string;
+  inviteCode?: string;
+  createOrg?: boolean;
+  orgName?: string;
+}
+
+export interface WorkspaceFederationPolicy {
+  workspaceId: string;
+  allowExternalJoin: boolean;
+  mode: 'open' | 'allowlist' | 'closed';
+  allowlistDomains: string[];
+  denylistDomains: string[];
+  defaultExternalRole: string;
+  updatedAt: string;
+}
+
+export interface FederatedOrgJoinInput {
+  inviteCode: string;
+  originDomain: string;
+  remoteUsername: string;
+  remoteDisplayName: string;
+  remoteEmail?: string;
+  /** Host site's canonical public domain (e.g. app.nebulaloom.com) for minting global hostOrgUri */
+  hostDomain?: string;
+}
+
+export interface FederatedOrgJoinResult {
+  workspace: {
+    id: string;
+    slug: string;
+    name: string;
+    hostDomain: string;
+    hostOrgUri: string;
+  };
+  membership: {
+    userId: string;
+    orgUsername: string;
+    federatedHandle: string;
+    role: string;
+    homeServer: string;
+  };
+  alreadyMember: boolean;
+}
+
+export interface FederatedJoinedOrgRecord {
+  id: string;
+  userId: string;
+  remoteDomain: string;
+  remoteWorkspaceId: string;
+  remoteWorkspaceSlug: string;
+  remoteWorkspaceName: string;
+  hostOrgUri: string;
+  role: string;
+  status: 'active' | 'revoked';
+  joinedAt: string;
 }
 
 export interface Principal {
@@ -190,6 +279,15 @@ export interface DirectoryUser {
   workspaceId: string;
   username: string;
   displayName: string;
+  /** Org-scoped autonomous short username (unique only inside this workspace) */
+  orgUsername?: string;
+  /** Org-scoped display name */
+  orgDisplayName?: string;
+  /** Login identifier for org-managed accounts (e.g. "daxing@acme") */
+  loginHandle?: string;
+  membershipType?: 'local' | 'managed' | 'federated_external';
+  homeServer?: string | null;
+  federatedHandle?: string | null;
   email?: string;
   phone?: string;
   jobTitle?: string;
@@ -270,14 +368,51 @@ export interface IdentityProviderContract {
     actor: Principal,
     workspaceId: string
   ): Promise<{ workspaceId: string; inviteCode: string }>;
-  // ---- Public Multi-Tenant Demo / Self-Signup capabilities ----
+  // ---- Public Multi-Tenant Demo / Self-Signup, Email Verification & OAuth capabilities ----
   getPublicDemoConfig?(): Promise<PublicDemoConfig>;
   registerPublicUser?(input: PublicRegisterInput): Promise<PublicSignupSessionResult>;
+  verifyEmailActivation?(input: {
+    token?: string;
+    email?: string;
+    code?: string;
+  }): Promise<EmailVerificationResult>;
+  resendEmailVerification?(email: string): Promise<EmailVerificationPayload>;
+  authenticateOrRegisterOAuth?(input: OAuthProfileInput): Promise<{
+    session: AuthSession;
+    workspace: WorkspaceSummary | null;
+    isNewUser: boolean;
+  }>;
   createGuestDemoSession?(input?: { displayName?: string }): Promise<PublicSignupSessionResult>;
   joinPublicLobby?(
     actor: Principal,
     sessionToken?: string | null
   ): Promise<{ workspace: WorkspaceSummary; principal: Principal }>;
+  // ---- Per-Workspace Open Federation Policy & Cross-Site Org Join ----
+  getWorkspaceFederationPolicy?(workspaceId: string): Promise<WorkspaceFederationPolicy>;
+  setWorkspaceFederationPolicy?(
+    actor: Principal,
+    workspaceId: string,
+    patch: Partial<Omit<WorkspaceFederationPolicy, 'workspaceId' | 'updatedAt'>>
+  ): Promise<WorkspaceFederationPolicy>;
+  acceptFederatedOrgJoin?(input: FederatedOrgJoinInput): Promise<FederatedOrgJoinResult>;
+  issueFederatedExternalSession?(input: {
+    originDomain: string;
+    remoteUsername: string;
+    workspaceId: string;
+  }): Promise<AuthSession>;
+  recordFederatedJoinedOrg?(
+    userId: string,
+    input: {
+      remoteDomain: string;
+      remoteWorkspaceId: string;
+      remoteWorkspaceSlug: string;
+      remoteWorkspaceName: string;
+      hostOrgUri: string;
+      role: string;
+    }
+  ): Promise<FederatedJoinedOrgRecord>;
+  listFederatedJoinedOrgs?(userId: string): Promise<FederatedJoinedOrgRecord[]>;
+  removeFederatedJoinedOrg?(userId: string, id: string): Promise<void>;
   // ---- Server-local / Container-local Password Recovery (NEVER exposed via HTTP) ----
   resetPasswordLocal?(input: LocalPasswordResetInput): Promise<LocalPasswordResetResult>;
   // ---- Zero-Content Platform Ops Metadata & Lifecycle Controls (Server Super-Admin ONLY) ----

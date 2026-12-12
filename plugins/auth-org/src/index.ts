@@ -12,10 +12,16 @@ import {
   type Department,
   type DirectoryProviderContract,
   type DirectoryUser,
+  type EmailVerificationPayload,
+  type EmailVerificationResult,
+  type FederatedJoinedOrgRecord,
+  type FederatedOrgJoinInput,
+  type FederatedOrgJoinResult,
   type FederationCapabilityV1,
   type IdentityProviderContract,
   type LocalPasswordResetInput,
   type LocalPasswordResetResult,
+  type OAuthProfileInput,
   type OpsIdentityStats,
   type OpsUserRecord,
   type OpsWorkspaceRecord,
@@ -25,6 +31,7 @@ import {
   type PublicSignupSessionResult,
   type RoleDefinition,
   type WorkspaceCreationPolicy,
+  type WorkspaceFederationPolicy,
   type WorkspaceSummary,
 } from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
@@ -82,6 +89,13 @@ interface MembershipJoinedRow extends Record<string, unknown> {
   direct_denies_json?: string | null;
   status: 'active' | 'disabled';
   account_status?: 'active' | 'disabled';
+  email_verified?: boolean;
+  account_scope?: 'global' | 'org_managed' | 'federated';
+  org_username?: string | null;
+  org_display_name?: string | null;
+  membership_type?: 'local' | 'managed' | 'federated_external';
+  home_server?: string | null;
+  federated_handle?: string | null;
   is_server_admin?: boolean;
   is_guest?: boolean;
   must_change_password?: boolean;
@@ -304,6 +318,93 @@ export const authOrgPlugin = definePlugin({
       ALTER TABLE users ADD COLUMN IF NOT EXISTS is_server_admin BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS account_scope TEXT NOT NULL DEFAULT 'global';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS managed_workspace_id TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS home_server TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS federated_handle TEXT;
+      ALTER TABLE users ALTER COLUMN workspace_id DROP NOT NULL;
+
+      ALTER TABLE workspace_memberships ADD COLUMN IF NOT EXISTS org_username TEXT;
+      ALTER TABLE workspace_memberships ADD COLUMN IF NOT EXISTS org_display_name TEXT;
+      ALTER TABLE workspace_memberships ADD COLUMN IF NOT EXISTS membership_type TEXT NOT NULL DEFAULT 'local';
+      ALTER TABLE workspace_memberships ADD COLUMN IF NOT EXISTS home_server TEXT;
+      ALTER TABLE workspace_memberships ADD COLUMN IF NOT EXISTS federated_handle TEXT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_memberships_org_username
+        ON workspace_memberships (workspace_id, org_username)
+        WHERE org_username IS NOT NULL;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_global_email
+        ON users (LOWER(email))
+        WHERE email IS NOT NULL AND email <> '' AND account_scope = 'global'
+          AND email NOT LIKE '%@company.local'
+          AND email NOT LIKE '%@demo.nebulaloom.local'
+          AND email NOT LIKE '%@guest.nebulaloom.local'
+          AND email NOT LIKE '%@federated.local';
+
+      CREATE TABLE IF NOT EXISTS email_verification_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        code_6digit TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT 'signup',
+        expires_at TIMESTAMPTZ NOT NULL,
+        consumed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_email_verify_user
+        ON email_verification_tokens (user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS oauth_identities (
+        provider TEXT NOT NULL,
+        provider_user_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        email TEXT,
+        display_name TEXT,
+        avatar_url TEXT,
+        linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (provider, provider_user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_oauth_identities_user
+        ON oauth_identities (user_id);
+
+      CREATE TABLE IF NOT EXISTS workspace_federation_policies (
+        workspace_id TEXT PRIMARY KEY,
+        allow_external_join BOOLEAN NOT NULL DEFAULT TRUE,
+        mode TEXT NOT NULL DEFAULT 'open',
+        allowlist_domains_json TEXT NOT NULL DEFAULT '[]',
+        denylist_domains_json TEXT NOT NULL DEFAULT '[]',
+        default_external_role TEXT NOT NULL DEFAULT 'external_collaborator',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS federated_joined_orgs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        remote_domain TEXT NOT NULL,
+        remote_workspace_id TEXT NOT NULL,
+        remote_workspace_slug TEXT NOT NULL,
+        remote_workspace_name TEXT NOT NULL,
+        host_org_uri TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'external_collaborator',
+        status TEXT NOT NULL DEFAULT 'active',
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (user_id, remote_domain, remote_workspace_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fed_joined_orgs_user
+        ON federated_joined_orgs (user_id, status);
+
+      UPDATE workspace_memberships m
+      SET org_username = LOWER(SPLIT_PART(u.username, '@', 1))
+      FROM users u
+      WHERE u.id = m.user_id
+        AND m.org_username IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_memberships m2
+          WHERE m2.workspace_id = m.workspace_id
+            AND m2.org_username = LOWER(SPLIT_PART(u.username, '@', 1))
+        );
 
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS leader_user_id TEXT;
       ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT;
@@ -713,6 +814,13 @@ export const authOrgPlugin = definePlugin({
         m.direct_denies_json,
         m.status,
         u.status AS account_status,
+        u.email_verified,
+        u.account_scope,
+        m.org_username,
+        m.org_display_name,
+        m.membership_type,
+        COALESCE(m.home_server, u.home_server) AS home_server,
+        COALESCE(m.federated_handle, u.federated_handle) AS federated_handle,
         u.is_server_admin,
         u.is_guest,
         u.must_change_password,
@@ -905,40 +1013,219 @@ export const authOrgPlugin = definePlugin({
       return rows[0]!;
     };
 
+    const PERSONAL_WS = '__personal__';
+
+    const generate6DigitCode = (): string => {
+      const n = parseInt(randomUUID().replace(/-/g, '').slice(0, 8), 16) % 900000;
+      return String(100000 + n);
+    };
+
+    const isPlaceholderEmail = (email?: string | null): boolean => {
+      if (!email) return true;
+      const e = email.trim().toLowerCase();
+      return (
+        !e ||
+        e.endsWith('@company.local') ||
+        e.endsWith('@demo.nebulaloom.local') ||
+        e.endsWith('@guest.nebulaloom.local') ||
+        e.endsWith('@federated.local')
+      );
+    };
+
+    const assertNotOrgManagedForMultiOrg = async (userId: string): Promise<void> => {
+      const rows = await ctx.db.query<{ account_scope: string | null }>(
+        `SELECT account_scope FROM users WHERE id = $1 LIMIT 1`,
+        [userId]
+      );
+      if (rows[0]?.account_scope === 'org_managed') {
+        const err = new Error(
+          '当前账号为「组织受管账号」，归属原组织管理。为保障跨组织账号安全，请先绑定个人邮箱升级为个人全局账号后再创建或加入其他组织。'
+        );
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    };
+
+    const allocateGlobalUsername = async (preferredRaw: string): Promise<string> => {
+      const base =
+        preferredRaw
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, '_')
+          .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+          .slice(0, 24) || 'user';
+      const reserved = new Set(['admin', 'root', 'system', 'owner', 'superadmin']);
+      let candidate = reserved.has(base) ? `${base}_${randomUUID().slice(0, 4)}` : base;
+      if (candidate.length < 3) candidate = `${candidate}_${randomUUID().slice(0, 4)}`;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const hit = await ctx.db.query<{ id: string }>(
+          'SELECT id FROM users WHERE LOWER(username) = $1 LIMIT 1',
+          [candidate]
+        );
+        if (hit.length === 0) return candidate;
+        candidate = `${base.slice(0, 22)}_${randomUUID().slice(0, 5)}`;
+      }
+      return `usr_${randomUUID().slice(0, 10)}`;
+    };
+
+    const allocateOrgUsername = async (workspaceId: string, preferredRaw: string): Promise<string> => {
+      const base =
+        preferredRaw
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, '_')
+          .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+          .slice(0, 24) || 'member';
+      let candidate = base.length >= 2 ? base : `${base}_${randomUUID().slice(0, 4)}`;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const hit = await ctx.db.query<{ user_id: string }>(
+          'SELECT user_id FROM workspace_memberships WHERE workspace_id = $1 AND LOWER(org_username) = $2 LIMIT 1',
+          [workspaceId, candidate]
+        );
+        if (hit.length === 0) return candidate;
+        candidate = `${base.slice(0, 22)}_${randomUUID().slice(0, 4)}`;
+      }
+      return `m_${randomUUID().slice(0, 8)}`;
+    };
+
+    const ensureExternalCollaboratorRole = async (wsId: string): Promise<void> => {
+      const existing = await ctx.db.query<{ id: string }>(
+        `SELECT id FROM roles WHERE workspace_id = $1 AND role_key = 'external_collaborator' LIMIT 1`,
+        [wsId]
+      );
+      if (existing.length > 0) return;
+      await ctx.db.query(
+        `INSERT INTO roles (id, workspace_id, role_key, name, description, permissions_json, is_system)
+         VALUES ($1, $2, 'external_collaborator', '外部联邦协作者', '跨站点加入的受限外部协作者：仅可参与受邀协作群、共享文档与会议，禁止查看内部通讯录与管理功能', $3, TRUE)
+         ON CONFLICT (workspace_id, role_key) DO NOTHING`,
+        [
+          roleIdFor(wsId, 'external_collaborator'),
+          wsId,
+          JSON.stringify(['im.chat.read', 'im.message.send', 'docs.read', 'rtc.call.join']),
+        ]
+      );
+    };
+
+    const issueEmailVerificationToken = async (
+      userId: string,
+      email: string,
+      purpose = 'signup'
+    ): Promise<EmailVerificationPayload> => {
+      const token = generateSecureToken(24);
+      const code = generate6DigitCode();
+      const expiresAt = new Date(Date.now() + 24 * 3600_000).toISOString();
+      await ctx.db.query(
+        `INSERT INTO email_verification_tokens (token_hash, user_id, email, code_6digit, purpose, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [sha256Hex(token), userId, email.toLowerCase(), code, purpose, expiresAt]
+      );
+      return { email: email.toLowerCase(), code, token, expiresAt };
+    };
+
+    const buildPersonalPrincipal = (u: {
+      id: string;
+      username: string;
+      display_name: string;
+      email: string | null;
+      is_server_admin?: boolean;
+      is_guest?: boolean;
+      must_change_password?: boolean;
+    }): Principal => ({
+      id: u.id,
+      workspaceId: PERSONAL_WS,
+      type: 'user',
+      username: u.username,
+      displayName: u.display_name,
+      email: u.email ?? undefined,
+      departmentId: null,
+      roles: ['member'],
+      permissions: ['core.ai.use'],
+      isLocalSingleUser: false,
+      isServerAdmin: Boolean(u.is_server_admin),
+      isGuest: Boolean(u.is_guest),
+      mustChangePassword: Boolean(u.must_change_password),
+    });
+
     const provisionSandboxAccount = async (opts: {
       username: string;
       displayName: string;
       email: string;
       password: string;
       isGuest: boolean;
+      orgName?: string;
+      createOrg?: boolean;
+      inviteCode?: string;
+      requireEmailVerification?: boolean;
+      emailVerified?: boolean;
     }): Promise<PublicSignupSessionResult> => {
       const cfg = readPublicDemoConfig();
       const isPermanentCloudOrg = !opts.isGuest && cfg.deploymentMode === 'cloud-multi-tenant';
       const id = `usr_${randomUUID().slice(0, 10)}`;
       const hash = hashPassword(opts.password);
-      const wsId = `ws_${randomUUID().slice(0, 8)}`;
-      const wsName = (
-        isPermanentCloudOrg ? `${opts.displayName} 的工作空间` : `${opts.displayName} 的体验空间`
-      ).slice(0, 60);
-      const slugPrefix = isPermanentCloudOrg ? 'org' : 'sandbox';
-      const slug = `${slugPrefix}-${opts.username.replace(/[^a-z0-9]+/g, '-').slice(0, 18)}-${randomUUID().slice(0, 5)}`;
-      const wsDesc = isPermanentCloudOrg
-        ? '独立组织工作空间 · 支持组织级独立插件、BYOK 密钥与严格数据隔离'
-        : '个人独立隔离体验空间 · 可邀请好友加入联调，与其他体验者数据严格隔离';
-      const inviteCode = generateInviteCode();
+      const emailVerified = opts.emailVerified ?? !opts.requireEmailVerification;
 
-      await ctx.db.query(
-        `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
-        [wsId, slug, wsName, wsDesc, id, inviteCode]
-      );
-      await seedWorkspaceBaseline(wsId, wsName);
-      await syncNewPluginDefaultPermissions(wsId);
+      let targetInviteWs: WorkspaceRow | null = null;
+      const cleanInvite = String(opts.inviteCode ?? '').trim().toUpperCase();
+      if (cleanInvite) {
+        const wsRows = await ctx.db.query<WorkspaceRow>(
+          `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active'`,
+          [cleanInvite]
+        );
+        targetInviteWs = wsRows[0] ?? null;
+        if (!targetInviteWs) {
+          throw new Error('邀请码无效或目标组织不存在，请确认后再注册');
+        }
+        await assertWorkspaceMemberLimit(targetInviteWs.id, null, 1);
+      }
+
+      const shouldCreateOwnOrg = !targetInviteWs && opts.createOrg !== false;
+      let wsId: string | null = null;
+      let createdWsName = '';
+      let createdWsSlug = '';
+      let createdWsDesc = '';
+      let createdInviteCode = '';
+
+      if (shouldCreateOwnOrg) {
+        wsId = `ws_${randomUUID().slice(0, 8)}`;
+        const customOrgName = String(opts.orgName ?? '').trim();
+        createdWsName = (
+          customOrgName ||
+          (isPermanentCloudOrg ? `${opts.displayName} 的工作空间` : `${opts.displayName} 的体验空间`)
+        ).slice(0, 60);
+        const slugPrefix = isPermanentCloudOrg ? 'org' : 'sandbox';
+        const baseSlug = customOrgName
+          ? slugifyWorkspace(customOrgName)
+          : `${slugPrefix}-${opts.username.replace(/[^a-z0-9]+/g, '-').slice(0, 18)}`;
+        createdWsSlug = `${baseSlug.slice(0, 24)}-${randomUUID().slice(0, 5)}`;
+        createdWsDesc = isPermanentCloudOrg
+          ? '独立组织工作空间 · 支持组织级独立插件、BYOK 密钥与严格数据隔离'
+          : '个人独立隔离体验空间 · 可邀请好友加入联调，与其他体验者数据严格隔离';
+        createdInviteCode = generateInviteCode();
+
+        await ctx.db.query(
+          `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+          [wsId, createdWsSlug, createdWsName, createdWsDesc, id, createdInviteCode]
+        );
+        await seedWorkspaceBaseline(wsId, createdWsName);
+        await syncNewPluginDefaultPermissions(wsId);
+      } else if (targetInviteWs) {
+        wsId = targetInviteWs.id;
+        await seedWorkspaceBaseline(wsId, targetInviteWs.name);
+        await syncNewPluginDefaultPermissions(wsId);
+      }
+
+      const assignedRole = shouldCreateOwnOrg ? ['admin'] : ['member'];
+      const assignedDept = wsId
+        ? shouldCreateOwnOrg
+          ? rootDeptIdFor(wsId)
+          : defaultMemberDeptIdFor(wsId)
+        : null;
 
       await ctx.db.query(
         `INSERT INTO users
-         (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, is_server_admin, is_guest, last_login_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '[]', '[]', 'active', FALSE, $9, NOW())`,
+         (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, is_server_admin, is_guest, email_verified, account_scope, last_login_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '[]', '[]', 'active', FALSE, $9, $10, 'global', NOW())`,
         [
           id,
           wsId,
@@ -946,28 +1233,97 @@ export const authOrgPlugin = definePlugin({
           opts.displayName,
           opts.email,
           hash,
-          rootDeptIdFor(wsId),
-          JSON.stringify(['admin']),
+          assignedDept,
+          JSON.stringify(assignedRole),
           opts.isGuest,
+          emailVerified,
         ]
       );
-      await ctx.db.query(
-        `INSERT INTO workspace_memberships
-         (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, status)
-         VALUES ($1, $2, $3, $4, '[]', '[]', 'active')`,
-        [wsId, id, rootDeptIdFor(wsId), JSON.stringify(['admin'])]
-      );
 
-      const member = (await loadMemberRow(wsId, id))!;
-      const session = await issueSession(member, wsId);
-      const allWs = await listUserWorkspaces(id);
-      const workspace = allWs.find((w) => w.id === wsId)!;
+      if (wsId) {
+        const orgUsername = await allocateOrgUsername(wsId, opts.username);
+        await ctx.db.query(
+          `INSERT INTO workspace_memberships
+           (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, org_username, org_display_name, membership_type, status)
+           VALUES ($1, $2, $3, $4, '[]', '[]', $5, $6, 'local', 'active')`,
+          [wsId, id, assignedDept, JSON.stringify(assignedRole), orgUsername, opts.displayName]
+        );
+      }
+
+      const allWs = wsId ? await listUserWorkspaces(id) : [];
+      const workspace: WorkspaceSummary | null = wsId
+        ? (allWs.find((w) => w.id === wsId) ?? {
+            id: wsId,
+            slug: targetInviteWs?.slug ?? createdWsSlug,
+            name: targetInviteWs?.name ?? createdWsName,
+            description: targetInviteWs?.description ?? createdWsDesc,
+            ownerUserId: targetInviteWs?.owner_user_id ?? id,
+            roleKeys: assignedRole,
+            memberCount: 1,
+            inviteCode: shouldCreateOwnOrg ? createdInviteCode : undefined,
+            status: 'active',
+            createdAt: new Date().toISOString(),
+          })
+        : null;
+
+      if (!emailVerified) {
+        const verification = await issueEmailVerificationToken(id, opts.email, 'signup');
+        await ctx.security.audit({
+          principal: buildPersonalPrincipal({
+            id,
+            username: opts.username,
+            display_name: opts.displayName,
+            email: opts.email,
+            is_guest: opts.isGuest,
+          }),
+          action: 'auth.register.pending_verification',
+          resource: wsId ?? id,
+          decision: 'allow',
+          metadata: { username: opts.username, workspaceId: wsId, joinedByInvite: Boolean(targetInviteWs) },
+        });
+        return {
+          session: null,
+          workspace,
+          requiresEmailVerification: true,
+          verification,
+        };
+      }
+
+      let session: AuthSession;
+      if (wsId) {
+        const member = (await loadMemberRow(wsId, id))!;
+        session = await issueSession(member, wsId);
+      } else {
+        const token = generateSecureToken(32);
+        const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+        await ctx.db.query(
+          'INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at) VALUES ($1, $2, $3, $4)',
+          [sha256Hex(token), id, PERSONAL_WS, expiresAt]
+        );
+        session = {
+          token,
+          principal: buildPersonalPrincipal({
+            id,
+            username: opts.username,
+            display_name: opts.displayName,
+            email: opts.email,
+            is_guest: opts.isGuest,
+          }),
+          expiresAt,
+        };
+      }
+
       await ctx.security.audit({
         principal: session.principal,
         action: opts.isGuest ? 'auth.guest_quick_try' : 'auth.public_register',
-        resource: wsId,
+        resource: wsId ?? id,
         decision: 'allow',
-        metadata: { username: opts.username, isGuest: opts.isGuest, workspaceId: wsId },
+        metadata: {
+          username: opts.username,
+          isGuest: opts.isGuest,
+          workspaceId: wsId,
+          joinedByInvite: Boolean(targetInviteWs),
+        },
       });
       return {
         session,
@@ -1068,8 +1424,8 @@ export const authOrgPlugin = definePlugin({
         id: row.id,
         workspaceId: row.workspace_id,
         type: 'user',
-        username: row.username,
-        displayName: row.display_name,
+        username: row.org_username || row.username,
+        displayName: row.org_display_name || row.display_name,
         email: row.email ?? undefined,
         departmentId: row.department_id,
         roles,
@@ -1077,6 +1433,9 @@ export const authOrgPlugin = definePlugin({
         isLocalSingleUser: false,
         isServerAdmin,
         isGuest: Boolean(row.is_guest),
+        homeServer: row.home_server ?? undefined,
+        federatedHandle: row.federated_handle ?? undefined,
+        isExternal: row.membership_type === 'federated_external',
         mustChangePassword: Boolean(row.must_change_password),
       };
     };
@@ -1084,8 +1443,14 @@ export const authOrgPlugin = definePlugin({
     const serializeDirectoryUser = (r: UserRow, activeSessionCount?: number): DirectoryUser => ({
       id: r.id,
       workspaceId: r.workspace_id,
-      username: r.username,
-      displayName: r.display_name,
+      username: r.org_username || r.username,
+      displayName: r.org_display_name || r.display_name,
+      orgUsername: r.org_username || r.username,
+      orgDisplayName: r.org_display_name || r.display_name,
+      loginHandle: r.username,
+      membershipType: r.membership_type || 'local',
+      homeServer: r.home_server ?? null,
+      federatedHandle: r.federated_handle ?? null,
       email: r.email ?? undefined,
       phone: r.phone ?? undefined,
       jobTitle: r.job_title ?? undefined,
@@ -1178,7 +1543,28 @@ export const authOrgPlugin = definePlugin({
           [sess.user_id]
         );
         const fallback = fallbackRows[0];
-        if (!fallback) return null;
+        if (!fallback) {
+          const anyMembership = await ctx.db.query<{ c: string }>(
+            `SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1`,
+            [sess.user_id]
+          );
+          if (Number(anyMembership[0]?.c ?? 0) > 0) return null;
+          const personalRows = await ctx.db.query<{
+            id: string;
+            username: string;
+            display_name: string;
+            email: string | null;
+            is_server_admin: boolean;
+            is_guest: boolean;
+            must_change_password: boolean;
+          }>(
+            `SELECT id, username, display_name, email, is_server_admin, is_guest, must_change_password
+             FROM users WHERE id = $1 AND status = 'active'`,
+            [sess.user_id]
+          );
+          if (!personalRows[0]) return null;
+          return buildPersonalPrincipal(personalRows[0]);
+        }
         await ctx.db.query(
           'UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2',
           [fallback.workspace_id, tokenHash]
@@ -1186,16 +1572,58 @@ export const authOrgPlugin = definePlugin({
         return userRowToPrincipal(fallback);
       },
       authenticate: async (creds: AuthCredentials) => {
-        const rows = await ctx.db.query<UserRow>(
-          'SELECT * FROM users WHERE username = $1',
-          [creds.username.trim().toLowerCase()]
+        const identifier = creds.username.trim().toLowerCase();
+        let rows = await ctx.db.query<UserRow>(
+          'SELECT * FROM users WHERE LOWER(username) = $1 LIMIT 1',
+          [identifier]
         );
+        if (rows.length === 0 && identifier.includes('@')) {
+          rows = await ctx.db.query<UserRow>(
+            `SELECT * FROM users WHERE LOWER(email) = $1 AND account_scope = 'global' LIMIT 1`,
+            [identifier]
+          );
+          if (rows.length === 0) {
+            const atIdx = identifier.lastIndexOf('@');
+            const orgUserPart = identifier.slice(0, atIdx);
+            const orgSlugPart = identifier.slice(atIdx + 1);
+            if (orgUserPart && orgSlugPart) {
+              rows = await ctx.db.query<UserRow>(
+                `SELECT u.* FROM users u
+                 JOIN workspace_memberships m ON m.user_id = u.id
+                 JOIN workspaces w ON w.id = m.workspace_id
+                 WHERE LOWER(m.org_username) = $1 AND LOWER(w.slug) = $2
+                 LIMIT 1`,
+                [orgUserPart, orgSlugPart]
+              );
+            }
+          }
+        } else if (rows.length === 0 && identifier && !identifier.includes('@')) {
+          const candidates = await ctx.db.query<UserRow>(
+            `SELECT DISTINCT u.* FROM users u
+             JOIN workspace_memberships m ON m.user_id = u.id
+             WHERE LOWER(m.org_username) = $1 AND m.status = 'active'
+             LIMIT 2`,
+            [identifier]
+          );
+          if (candidates.length === 1) {
+            rows = candidates;
+          } else if (candidates.length > 1) {
+            throw new Error(
+              `存在多个组织使用相同成员名「${identifier}」，请使用完整账号（如 ${identifier}@组织标识）或邮箱登录`
+            );
+          }
+        }
         const user = rows[0];
         if (!user || !verifyPassword(creds.password, user.password_hash)) {
-          throw new Error('用户名或密码错误');
+          throw new Error('账号或密码错误');
         }
         if (user.status !== 'active') {
           throw new Error('该账号已被管理员停用，请联系组织管理员');
+        }
+        if (user.email_verified === false) {
+          const err = new Error('该邮箱账号尚未激活，请先查收注册激活邮件并输入 6 位验证码');
+          err.name = 'EmailNotVerifiedError';
+          throw err;
         }
         const activeMemberships = await ctx.db.query<MembershipJoinedRow>(
           `${MEMBER_SELECT}
@@ -1203,11 +1631,29 @@ export const authOrgPlugin = definePlugin({
            WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
            ORDER BY CASE WHEN m.workspace_id = $2 THEN 0 ELSE 1 END, m.joined_at ASC
            LIMIT 1`,
-          [user.id, user.workspace_id]
+          [user.id, user.workspace_id ?? '']
         );
         const primaryMember = activeMemberships[0];
         if (!primaryMember) {
-          throw new Error('该账号在所有团队中均已被停用，请联系管理员');
+          const anyMembership = await ctx.db.query<{ c: string }>(
+            `SELECT COUNT(*)::text AS c FROM workspace_memberships WHERE user_id = $1`,
+            [user.id]
+          );
+          if (Number(anyMembership[0]?.c ?? 0) > 0) {
+            throw new Error('该账号在所有团队中均已被停用或组织已冻结，请联系管理员');
+          }
+          await ctx.db.query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+          const token = generateSecureToken(32);
+          const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+          await ctx.db.query(
+            'INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at) VALUES ($1, $2, $3, $4)',
+            [sha256Hex(token), user.id, PERSONAL_WS, expiresAt]
+          );
+          return {
+            token,
+            principal: buildPersonalPrincipal(user),
+            expiresAt,
+          };
         }
         await ctx.db.query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id]);
         return issueSession(
@@ -1396,9 +1842,11 @@ export const authOrgPlugin = definePlugin({
         input: CreateWorkspaceInput,
         sessionToken?: string | null
       ) => {
+        await assertNotOrgManagedForMultiOrg(actor.id);
         const policy = await getWorkspaceCreationPolicy();
         const isAdminActor =
           actor.isServerAdmin === true ||
+          actor.workspaceId === PERSONAL_WS ||
           actor.roles.includes('admin') ||
           actor.roles.includes('owner') ||
           actor.permissions.includes('*') ||
@@ -1480,6 +1928,7 @@ export const authOrgPlugin = definePlugin({
         inviteCodeRaw: string,
         sessionToken?: string | null
       ) => {
+        await assertNotOrgManagedForMultiOrg(actor.id);
         const code = String(inviteCodeRaw ?? '').trim().toUpperCase();
         if (!code) throw new Error('请输入有效的团队邀请码');
         const wsRows = await ctx.db.query<WorkspaceRow>(
@@ -1578,39 +2027,617 @@ export const authOrgPlugin = definePlugin({
         if (!hasAny) {
           throw new Error('服务器尚未初始化首个超级管理员，请先完成初始化');
         }
-        const username = String(input.username ?? '').trim().toLowerCase();
+        const rawEmail = String(input.email ?? '').trim().toLowerCase();
+        const rawUsername = String(input.username ?? '').trim().toLowerCase();
         const password = String(input.password ?? '');
-        const displayName = String(input.displayName ?? '').trim() || username;
-        const email =
-          input.email && String(input.email).trim()
-            ? String(input.email).trim()
-            : `${username}@demo.nebulaloom.local`;
-        if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
-          throw new Error('用户名仅支持 3-32 位小写字母、数字和 ._-');
+        if (!rawEmail && !rawUsername) {
+          throw new Error('请填写邮箱或用户名');
         }
-        if (['admin', 'root', 'system', 'owner', 'superadmin'].includes(username)) {
-          throw new Error('该用户名为系统保留名称，请换一个用户名');
-        }
-        if (displayName.length > 40) {
-          throw new Error('显示昵称不能超过 40 字');
+        if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+          throw new Error('请输入有效的邮箱地址');
         }
         if (password.length < 6 || password.length > 128) {
           throw new Error('密码长度需为 6-128 位');
         }
-        const conflict = await ctx.db.query<{ id: string }>(
-          'SELECT id FROM users WHERE username = $1',
-          [username]
-        );
-        if (conflict.length > 0) {
-          throw new Error(`用户名 @${username} 已被注册，请更换或直接登录`);
+        if (rawEmail) {
+          const emailConflict = await ctx.db.query<{ id: string }>(
+            `SELECT id FROM users WHERE LOWER(email) = $1 AND account_scope = 'global' LIMIT 1`,
+            [rawEmail]
+          );
+          if (emailConflict.length > 0) {
+            throw new Error(`邮箱 ${rawEmail} 已注册，请直接登录或使用该邮箱找回/激活`);
+          }
         }
+        let username = rawUsername;
+        if (username) {
+          if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+            throw new Error('用户名仅支持 3-32 位小写字母、数字和 ._-');
+          }
+          if (['admin', 'root', 'system', 'owner', 'superadmin'].includes(username)) {
+            throw new Error('该用户名为系统保留名称，请换一个用户名');
+          }
+          const conflict = await ctx.db.query<{ id: string }>(
+            'SELECT id FROM users WHERE LOWER(username) = $1',
+            [username]
+          );
+          if (conflict.length > 0) {
+            if (rawEmail) {
+              username = await allocateGlobalUsername(username);
+            } else {
+              throw new Error(`用户名 @${username} 已被注册，请更换或直接登录`);
+            }
+          }
+        } else {
+          username = await allocateGlobalUsername(rawEmail.split('@')[0] || 'user');
+        }
+        const displayName =
+          String(input.displayName ?? '').trim() || (rawEmail ? rawEmail.split('@')[0]! : username);
+        if (displayName.length > 40) {
+          throw new Error('显示昵称不能超过 40 字');
+        }
+        const email = rawEmail || `${username}@demo.nebulaloom.local`;
+        const requireEmailVerification = Boolean(
+          input.requireEmailVerification && rawEmail && !isPlaceholderEmail(rawEmail)
+        );
         return provisionSandboxAccount({
           username,
           displayName,
           email,
           password,
           isGuest: false,
+          orgName: input.orgName,
+          createOrg: input.createOrg,
+          inviteCode: input.inviteCode,
+          requireEmailVerification,
+          emailVerified: !requireEmailVerification,
         });
+      },
+      verifyEmailActivation: async (input): Promise<EmailVerificationResult> => {
+        const rawToken = String(input.token ?? '').trim();
+        const rawEmail = String(input.email ?? '').trim().toLowerCase();
+        const rawCode = String(input.code ?? '').trim();
+
+        let tokenRows: Array<{
+          token_hash: string;
+          user_id: string;
+          email: string;
+          expires_at: Date | string;
+          consumed_at: Date | string | null;
+        }> = [];
+        if (rawToken) {
+          tokenRows = await ctx.db.query(
+            `SELECT token_hash, user_id, email, expires_at, consumed_at
+             FROM email_verification_tokens WHERE token_hash = $1 LIMIT 1`,
+            [sha256Hex(rawToken)]
+          );
+        } else if (rawEmail && rawCode) {
+          tokenRows = await ctx.db.query(
+            `SELECT token_hash, user_id, email, expires_at, consumed_at
+             FROM email_verification_tokens
+             WHERE LOWER(email) = $1 AND code_6digit = $2 AND consumed_at IS NULL
+             ORDER BY created_at DESC LIMIT 1`,
+            [rawEmail, rawCode]
+          );
+        } else {
+          throw new Error('请提供激活链接 Token 或「邮箱 + 6 位验证码」');
+        }
+
+        const row = tokenRows[0];
+        if (!row) throw new Error('激活码无效或不存在，请检查后重试');
+        if (row.consumed_at) throw new Error('该激活链接已使用，请直接登录');
+        if (new Date(row.expires_at).getTime() <= Date.now()) {
+          throw new Error('激活码已过期，请点击「重新发送激活邮件」');
+        }
+
+        await ctx.db.query(
+          `UPDATE email_verification_tokens SET consumed_at = NOW() WHERE user_id = $1 AND consumed_at IS NULL`,
+          [row.user_id]
+        );
+        await ctx.db.query(
+          `UPDATE users SET email_verified = TRUE, last_login_at = NOW() WHERE id = $1`,
+          [row.user_id]
+        );
+
+        const activeMemberships = await ctx.db.query<MembershipJoinedRow>(
+          `${MEMBER_SELECT}
+           JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
+           ORDER BY m.joined_at ASC LIMIT 1`,
+          [row.user_id]
+        );
+        const member = activeMemberships[0];
+        let session: AuthSession;
+        let workspace: WorkspaceSummary | null = null;
+        if (member) {
+          session = await issueSession(member, member.workspace_id);
+          const allWs = await listUserWorkspaces(row.user_id);
+          workspace = allWs.find((w) => w.id === member.workspace_id) ?? null;
+        } else {
+          const uRows = await ctx.db.query<UserRow>('SELECT * FROM users WHERE id = $1 LIMIT 1', [
+            row.user_id,
+          ]);
+          const u = uRows[0]!;
+          const token = generateSecureToken(32);
+          const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+          await ctx.db.query(
+            'INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at) VALUES ($1, $2, $3, $4)',
+            [sha256Hex(token), u.id, PERSONAL_WS, expiresAt]
+          );
+          session = { token, principal: buildPersonalPrincipal(u), expiresAt };
+        }
+        await ctx.security.audit({
+          principal: session.principal,
+          action: 'auth.email_verified',
+          resource: row.user_id,
+          decision: 'allow',
+          metadata: { email: row.email },
+        });
+        return { verified: true, session, workspace, email: row.email };
+      },
+      resendEmailVerification: async (emailRaw: string): Promise<EmailVerificationPayload> => {
+        const email = emailRaw.trim().toLowerCase();
+        if (!email) throw new Error('请输入注册邮箱');
+        const rows = await ctx.db.query<{ id: string; email_verified: boolean; status: string }>(
+          `SELECT id, email_verified, status FROM users
+           WHERE LOWER(email) = $1 AND account_scope = 'global' LIMIT 1`,
+          [email]
+        );
+        const u = rows[0];
+        if (!u || u.status !== 'active') {
+          throw new Error('未找到对应的待激活邮箱账号');
+        }
+        if (u.email_verified) {
+          throw new Error('该邮箱已完成激活，请直接登录');
+        }
+        return issueEmailVerificationToken(u.id, email, 'signup');
+      },
+      authenticateOrRegisterOAuth: async (input: OAuthProfileInput) => {
+        const email = input.email.trim().toLowerCase();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new Error(`未能从 ${input.provider} 获取有效邮箱地址`);
+        }
+        const linked = await ctx.db.query<{ user_id: string }>(
+          `SELECT user_id FROM oauth_identities WHERE provider = $1 AND provider_user_id = $2 LIMIT 1`,
+          [input.provider, input.providerUserId]
+        );
+        let userId = linked[0]?.user_id ?? null;
+
+        // Safe link ONLY when OAuth IdP itself cryptographically verified the email & matches global account
+        if (!userId && input.emailVerified) {
+          const byEmail = await ctx.db.query<{ id: string; status: string }>(
+            `SELECT id, status FROM users WHERE LOWER(email) = $1 AND account_scope = 'global' LIMIT 1`,
+            [email]
+          );
+          if (byEmail[0]) {
+            if (byEmail[0].status !== 'active') {
+              throw new Error('该邮箱关联的账号已被停用，请联系管理员');
+            }
+            userId = byEmail[0].id;
+            await ctx.db.query(
+              `UPDATE users SET email_verified = TRUE, last_login_at = NOW() WHERE id = $1`,
+              [userId]
+            );
+            await ctx.db.query(
+              `INSERT INTO oauth_identities (provider, provider_user_id, user_id, email, display_name, avatar_url)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (provider, provider_user_id) DO UPDATE SET
+                 email = EXCLUDED.email, display_name = EXCLUDED.display_name, avatar_url = EXCLUDED.avatar_url`,
+              [input.provider, input.providerUserId, userId, email, input.displayName, input.avatarUrl ?? null]
+            );
+          }
+        }
+
+        if (userId) {
+          const uRows = await ctx.db.query<UserRow>('SELECT * FROM users WHERE id = $1 LIMIT 1', [
+            userId,
+          ]);
+          const u = uRows[0];
+          if (!u || u.status !== 'active') {
+            throw new Error('该账号已被停用，请联系管理员');
+          }
+          await ctx.db.query('UPDATE users SET last_login_at = NOW(), email_verified = TRUE WHERE id = $1', [
+            userId,
+          ]);
+          const cleanInvite = String(input.inviteCode ?? '').trim().toUpperCase();
+          let session: AuthSession;
+          const activeMemberships = await ctx.db.query<MembershipJoinedRow>(
+            `${MEMBER_SELECT}
+             JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.user_id = $1 AND m.status = 'active' AND w.status = 'active'
+             ORDER BY m.joined_at ASC LIMIT 1`,
+            [userId]
+          );
+          const primaryMember = activeMemberships[0];
+          if (primaryMember) {
+            session = await issueSession(primaryMember, primaryMember.workspace_id);
+          } else {
+            const token = generateSecureToken(32);
+            const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+            await ctx.db.query(
+              'INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at) VALUES ($1, $2, $3, $4)',
+              [sha256Hex(token), userId, PERSONAL_WS, expiresAt]
+            );
+            session = { token, principal: buildPersonalPrincipal(u), expiresAt };
+          }
+          let workspace: WorkspaceSummary | null = null;
+          if (cleanInvite && identityProvider.joinWorkspaceByInviteCode) {
+            try {
+              const joined = await identityProvider.joinWorkspaceByInviteCode(
+                session.principal,
+                cleanInvite,
+                session.token
+              );
+              session = { ...session, principal: joined.principal };
+              workspace = joined.workspace;
+            } catch {
+              // ignore invite error on returning OAuth login
+            }
+          } else if (primaryMember) {
+            const allWs = await listUserWorkspaces(userId);
+            workspace = allWs.find((w) => w.id === primaryMember.workspace_id) ?? null;
+          }
+          await ctx.security.audit({
+            principal: session.principal,
+            action: `auth.oauth.${input.provider}.login`,
+            resource: userId,
+            decision: 'allow',
+            metadata: { provider: input.provider },
+          });
+          return { session, workspace, isNewUser: false };
+        }
+
+        const cfg = readPublicDemoConfig();
+        if (!cfg.publicSignupEnabled) {
+          const err = new Error('当前服务器未开放公开自助注册，请联系组织管理员');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const username = await allocateGlobalUsername(
+          input.preferredUsername || email.split('@')[0] || input.displayName || 'user'
+        );
+        const randomPwd = `oauth_${generateSecureToken(24)}`;
+        const provisioned = await provisionSandboxAccount({
+          username,
+          displayName: (input.displayName || username).slice(0, 40),
+          email,
+          password: randomPwd,
+          isGuest: false,
+          orgName: input.orgName,
+          createOrg: input.createOrg,
+          inviteCode: input.inviteCode,
+          requireEmailVerification: false,
+          emailVerified: true,
+        });
+        const newSession = provisioned.session!;
+        await ctx.db.query(
+          `INSERT INTO oauth_identities (provider, provider_user_id, user_id, email, display_name, avatar_url)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (provider, provider_user_id) DO NOTHING`,
+          [
+            input.provider,
+            input.providerUserId,
+            newSession.principal.id,
+            email,
+            input.displayName,
+            input.avatarUrl ?? null,
+          ]
+        );
+        return {
+          session: newSession,
+          workspace: provisioned.workspace,
+          isNewUser: true,
+        };
+      },
+      getWorkspaceFederationPolicy: async (workspaceId: string): Promise<WorkspaceFederationPolicy> => {
+        const rows = await ctx.db.query<{
+          workspace_id: string;
+          allow_external_join: boolean;
+          mode: string;
+          allowlist_domains_json: string;
+          denylist_domains_json: string;
+          default_external_role: string;
+          updated_at: Date | string;
+        }>(
+          `SELECT * FROM workspace_federation_policies WHERE workspace_id = $1 LIMIT 1`,
+          [workspaceId]
+        );
+        const r = rows[0];
+        if (!r) {
+          return {
+            workspaceId,
+            allowExternalJoin: true,
+            mode: 'open',
+            allowlistDomains: [],
+            denylistDomains: [],
+            defaultExternalRole: 'external_collaborator',
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          workspaceId: r.workspace_id,
+          allowExternalJoin: Boolean(r.allow_external_join),
+          mode: r.mode === 'allowlist' || r.mode === 'closed' ? r.mode : 'open',
+          allowlistDomains: parseStringArray(r.allowlist_domains_json),
+          denylistDomains: parseStringArray(r.denylist_domains_json),
+          defaultExternalRole: r.default_external_role || 'external_collaborator',
+          updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+        };
+      },
+      setWorkspaceFederationPolicy: async (actor, workspaceId, patch) => {
+        ctx.security.assertPermission(actor, 'org.users.manage');
+        if (actor.workspaceId !== workspaceId && actor.isServerAdmin !== true) {
+          const err = new Error('无权修改其他组织的联邦接入策略');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        const cur = await identityProvider.getWorkspaceFederationPolicy!(workspaceId);
+        const next: WorkspaceFederationPolicy = {
+          workspaceId,
+          allowExternalJoin:
+            patch.allowExternalJoin !== undefined
+              ? Boolean(patch.allowExternalJoin)
+              : cur.allowExternalJoin,
+          mode:
+            patch.mode === 'open' || patch.mode === 'allowlist' || patch.mode === 'closed'
+              ? patch.mode
+              : cur.mode,
+          allowlistDomains:
+            patch.allowlistDomains !== undefined
+              ? uniqueStrings(patch.allowlistDomains.map((d) => d.trim().toLowerCase()).filter(Boolean))
+              : cur.allowlistDomains,
+          denylistDomains:
+            patch.denylistDomains !== undefined
+              ? uniqueStrings(patch.denylistDomains.map((d) => d.trim().toLowerCase()).filter(Boolean))
+              : cur.denylistDomains,
+          defaultExternalRole:
+            patch.defaultExternalRole?.trim() || cur.defaultExternalRole || 'external_collaborator',
+          updatedAt: new Date().toISOString(),
+        };
+        await ctx.db.query(
+          `INSERT INTO workspace_federation_policies
+           (workspace_id, allow_external_join, mode, allowlist_domains_json, denylist_domains_json, default_external_role, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           ON CONFLICT (workspace_id) DO UPDATE SET
+             allow_external_join = EXCLUDED.allow_external_join,
+             mode = EXCLUDED.mode,
+             allowlist_domains_json = EXCLUDED.allowlist_domains_json,
+             denylist_domains_json = EXCLUDED.denylist_domains_json,
+             default_external_role = EXCLUDED.default_external_role,
+             updated_at = NOW()`,
+          [
+            workspaceId,
+            next.allowExternalJoin,
+            next.mode,
+            JSON.stringify(next.allowlistDomains),
+            JSON.stringify(next.denylistDomains),
+            next.defaultExternalRole,
+          ]
+        );
+        await ctx.security.audit({
+          principal: actor,
+          action: 'workspace.federation_policy.updated',
+          resource: workspaceId,
+          decision: 'allow',
+          metadata: { allowExternalJoin: next.allowExternalJoin, mode: next.mode },
+        });
+        return next;
+      },
+      acceptFederatedOrgJoin: async (input: FederatedOrgJoinInput): Promise<FederatedOrgJoinResult> => {
+        const code = String(input.inviteCode ?? '').trim().toUpperCase();
+        const originDomain = String(input.originDomain ?? '').trim().toLowerCase();
+        const remoteUsername = String(input.remoteUsername ?? '').trim().toLowerCase();
+        const remoteDisplayName = String(input.remoteDisplayName ?? remoteUsername).trim().slice(0, 60);
+        if (!code || !originDomain || !remoteUsername) {
+          throw new Error('缺少跨站入组必要参数（inviteCode / originDomain / remoteUsername）');
+        }
+        const wsRows = await ctx.db.query<WorkspaceRow>(
+          `SELECT * FROM workspaces WHERE UPPER(invite_code) = $1 AND status = 'active' LIMIT 1`,
+          [code]
+        );
+        const ws = wsRows[0];
+        if (!ws) {
+          throw new Error('组织邀请码无效或目标组织未启用');
+        }
+        const policy = await identityProvider.getWorkspaceFederationPolicy!(ws.id);
+        if (!policy.allowExternalJoin || policy.mode === 'closed') {
+          const err = new Error('目标组织已关闭外部站点联邦接入');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        if (policy.denylistDomains.includes(originDomain)) {
+          const err = new Error(`目标组织已屏蔽来源站点 ${originDomain}`);
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        if (policy.mode === 'allowlist' && !policy.allowlistDomains.includes(originDomain)) {
+          const err = new Error(`来源站点 ${originDomain} 不在目标组织的外部接入白名单中`);
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+
+        await seedWorkspaceBaseline(ws.id, ws.name);
+        await ensureExternalCollaboratorRole(ws.id);
+
+        // ZERO-TRUST SECURITY: Anchor federated user strictly by (originDomain, @username@originDomain),
+        // NEVER auto-merging by unverified remote-claimed email to prevent cross-site spoofing!
+        const fedHandle = formatUserHandle(remoteUsername, originDomain);
+        const shadowRows = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM users WHERE LOWER(federated_handle) = $1 AND account_scope = 'federated' LIMIT 1`,
+          [fedHandle.toLowerCase()]
+        );
+        let shadowUserId = shadowRows[0]?.id;
+        if (!shadowUserId) {
+          shadowUserId = `usr_fed_${randomUUID().slice(0, 10)}`;
+          const shadowLogin = `fed_${remoteUsername.replace(/[^a-z0-9._-]+/g, '_').slice(0, 16)}_${randomUUID().slice(0, 6)}`;
+          await ctx.db.query(
+            `INSERT INTO users
+             (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, is_server_admin, is_guest, email_verified, account_scope, home_server, federated_handle)
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, '[]', '[]', 'active', FALSE, FALSE, TRUE, 'federated', $8, $9)`,
+            [
+              shadowUserId,
+              ws.id,
+              shadowLogin,
+              remoteDisplayName,
+              `${shadowLogin}@federated.local`,
+              hashPassword(`fed_nologin_${generateSecureToken(24)}`),
+              JSON.stringify([policy.defaultExternalRole || 'external_collaborator']),
+              originDomain,
+              fedHandle,
+            ]
+          );
+        }
+
+        const existingMember = await loadMemberRow(ws.id, shadowUserId);
+        let alreadyMember = false;
+        let orgUsername = existingMember?.org_username ?? '';
+        const roleKey = policy.defaultExternalRole || 'external_collaborator';
+
+        if (existingMember) {
+          alreadyMember = true;
+          if (existingMember.status !== 'active') {
+            await ctx.db.query(
+              `UPDATE workspace_memberships SET status = 'active', org_display_name = $1 WHERE workspace_id = $2 AND user_id = $3`,
+              [remoteDisplayName, ws.id, shadowUserId]
+            );
+          }
+          orgUsername = existingMember.org_username || remoteUsername;
+        } else {
+          await assertWorkspaceMemberLimit(ws.id, null, 1);
+          orgUsername = await allocateOrgUsername(ws.id, remoteUsername);
+          await ctx.db.query(
+            `INSERT INTO workspace_memberships
+             (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, org_username, org_display_name, membership_type, home_server, federated_handle, status)
+             VALUES ($1, $2, NULL, $3, '[]', '[]', $4, $5, 'federated_external', $6, $7, 'active')`,
+            [ws.id, shadowUserId, JSON.stringify([roleKey]), orgUsername, remoteDisplayName, originDomain, fedHandle]
+          );
+        }
+
+        const localDomain = (input.hostDomain || process.env.NEBULALOOM_PUBLIC_DOMAIN || '').trim().toLowerCase() || 'local';
+        ctx.events.publish('org.updated', { entity: 'user', action: 'federated_join', id: shadowUserId }, undefined, ws.id);
+
+        return {
+          workspace: {
+            id: ws.id,
+            slug: ws.slug,
+            name: ws.name,
+            hostDomain: localDomain,
+            hostOrgUri: `nl-org://${localDomain}/${ws.id}`,
+          },
+          membership: {
+            userId: shadowUserId,
+            orgUsername,
+            federatedHandle: fedHandle,
+            role: roleKey,
+            homeServer: originDomain,
+          },
+          alreadyMember,
+        };
+      },
+      issueFederatedExternalSession: async (input) => {
+        const fedHandle = formatUserHandle(input.remoteUsername, input.originDomain);
+        const rows = await ctx.db.query<MembershipJoinedRow>(
+          `${MEMBER_SELECT}
+           JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.workspace_id = $1
+             AND LOWER(m.federated_handle) = $2
+             AND m.membership_type = 'federated_external'
+             AND m.status = 'active'
+             AND w.status = 'active'
+             AND u.status = 'active'
+           LIMIT 1`,
+          [input.workspaceId, fedHandle.toLowerCase()]
+        );
+        const member = rows[0];
+        if (!member) {
+          const err = new Error('未找到有效的外部联邦成员身份或已被目标组织移除');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        return issueSession(member, input.workspaceId);
+      },
+      recordFederatedJoinedOrg: async (userId, input): Promise<FederatedJoinedOrgRecord> => {
+        const id = `fjo_${randomUUID().slice(0, 10)}`;
+        const rows = await ctx.db.query<{
+          id: string;
+          user_id: string;
+          remote_domain: string;
+          remote_workspace_id: string;
+          remote_workspace_slug: string;
+          remote_workspace_name: string;
+          host_org_uri: string;
+          role: string;
+          status: 'active' | 'revoked';
+          joined_at: Date | string;
+        }>(
+          `INSERT INTO federated_joined_orgs
+           (id, user_id, remote_domain, remote_workspace_id, remote_workspace_slug, remote_workspace_name, host_org_uri, role, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')
+           ON CONFLICT (user_id, remote_domain, remote_workspace_id) DO UPDATE SET
+             remote_workspace_slug = EXCLUDED.remote_workspace_slug,
+             remote_workspace_name = EXCLUDED.remote_workspace_name,
+             host_org_uri = EXCLUDED.host_org_uri,
+             role = EXCLUDED.role,
+             status = 'active'
+           RETURNING *`,
+          [
+            id,
+            userId,
+            input.remoteDomain.trim().toLowerCase(),
+            input.remoteWorkspaceId,
+            input.remoteWorkspaceSlug,
+            input.remoteWorkspaceName,
+            input.hostOrgUri,
+            input.role,
+          ]
+        );
+        const r = rows[0]!;
+        return {
+          id: r.id,
+          userId: r.user_id,
+          remoteDomain: r.remote_domain,
+          remoteWorkspaceId: r.remote_workspace_id,
+          remoteWorkspaceSlug: r.remote_workspace_slug,
+          remoteWorkspaceName: r.remote_workspace_name,
+          hostOrgUri: r.host_org_uri,
+          role: r.role,
+          status: r.status,
+          joinedAt: typeof r.joined_at === 'string' ? r.joined_at : r.joined_at.toISOString(),
+        };
+      },
+      listFederatedJoinedOrgs: async (userId): Promise<FederatedJoinedOrgRecord[]> => {
+        const rows = await ctx.db.query<{
+          id: string;
+          user_id: string;
+          remote_domain: string;
+          remote_workspace_id: string;
+          remote_workspace_slug: string;
+          remote_workspace_name: string;
+          host_org_uri: string;
+          role: string;
+          status: 'active' | 'revoked';
+          joined_at: Date | string;
+        }>(
+          `SELECT * FROM federated_joined_orgs WHERE user_id = $1 AND status = 'active' ORDER BY joined_at DESC`,
+          [userId]
+        );
+        return rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          remoteDomain: r.remote_domain,
+          remoteWorkspaceId: r.remote_workspace_id,
+          remoteWorkspaceSlug: r.remote_workspace_slug,
+          remoteWorkspaceName: r.remote_workspace_name,
+          hostOrgUri: r.host_org_uri,
+          role: r.role,
+          status: r.status,
+          joinedAt: typeof r.joined_at === 'string' ? r.joined_at : r.joined_at.toISOString(),
+        }));
+      },
+      removeFederatedJoinedOrg: async (userId, id) => {
+        await ctx.db.query(
+          `DELETE FROM federated_joined_orgs WHERE id = $1 AND user_id = $2`,
+          [id, userId]
+        );
       },
       createGuestDemoSession: async (input?: { displayName?: string }) => {
         const cfg = readPublicDemoConfig();
@@ -2324,7 +3351,7 @@ export const authOrgPlugin = definePlugin({
         : [];
 
       if (!/^[a-z0-9._-]{2,32}$/.test(username)) {
-        throw new Error('用户名仅支持 2-32 位小写字母、数字和 ._-');
+        throw new Error('组织内用户名仅支持 2-32 位小写字母、数字和 ._-');
       }
       if (!displayName || displayName.length > 60) {
         throw new Error('显示姓名不能为空且不超过 60 字');
@@ -2332,25 +3359,63 @@ export const authOrgPlugin = definePlugin({
       if (password.length < 6) {
         throw new Error('初始密码长度至少为 6 位');
       }
-      const existing = await ctx.db.query<{ id: string }>(
-        'SELECT id FROM users WHERE username = $1',
-        [username]
+      // 1. Check uniqueness strictly WITHIN THIS ORGANIZATION (zero cross-org collision or enumeration!)
+      const existingInOrg = await ctx.db.query<{ user_id: string }>(
+        `SELECT user_id FROM workspace_memberships
+         WHERE workspace_id = $1 AND LOWER(org_username) = $2 LIMIT 1`,
+        [principal.workspaceId, username]
       );
-      if (existing.length > 0) {
-        throw new Error(`用户名 @${username} 已存在，请更换其他登录名`);
+      if (existingInOrg.length > 0) {
+        throw new Error(`本组织内已存在成员用户名 @${username}，请更换本组织内用户名`);
       }
       await assertWorkspaceMemberLimit(principal.workspaceId, principal, 1);
+
+      // 2. Determine login identifier:
+      //    - On multi-tenant cloud or when global username is already taken by another org,
+      //      mint an org-autonomous managed login handle (`username@org_slug`) with ZERO cross-org collision!
+      //    - On single-org self-hosted default workspace when global username is free, keep plain `username`.
+      const cfg = readPublicDemoConfig();
+      const wsMetaRows = await ctx.db.query<{ slug: string }>(
+        `SELECT slug FROM workspaces WHERE id = $1 LIMIT 1`,
+        [principal.workspaceId]
+      );
+      const wsSlug = wsMetaRows[0]?.slug || principal.workspaceId;
+      const existingGlobal = await ctx.db.query<{ id: string }>(
+        'SELECT id FROM users WHERE LOWER(username) = $1 LIMIT 1',
+        [username]
+      );
+      const useOrgScopedLogin =
+        cfg.deploymentMode === 'cloud-multi-tenant' ||
+        principal.workspaceId !== DEFAULT_WS ||
+        existingGlobal.length > 0;
+
+      let loginUsername = username;
+      let accountScope: 'global' | 'org_managed' = 'global';
+      let membershipType: 'local' | 'managed' = 'local';
+      if (useOrgScopedLogin) {
+        accountScope = 'org_managed';
+        membershipType = 'managed';
+        let candidate = `${username}@${wsSlug}`;
+        const scopedHit = await ctx.db.query<{ id: string }>(
+          'SELECT id FROM users WHERE LOWER(username) = $1 LIMIT 1',
+          [candidate]
+        );
+        if (scopedHit.length > 0) {
+          candidate = `${username}.${randomUUID().slice(0, 4)}@${wsSlug}`;
+        }
+        loginUsername = candidate;
+      }
 
       const id = `usr_${randomUUID().slice(0, 10)}`;
       const hash = hashPassword(password);
       await ctx.db.query(
         `INSERT INTO users
-         (id, workspace_id, username, display_name, email, phone, job_title, employee_no, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active')`,
+         (id, workspace_id, username, display_name, email, phone, job_title, employee_no, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, email_verified, account_scope, managed_workspace_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active', TRUE, $14, $15)`,
         [
           id,
           principal.workspaceId,
-          username,
+          loginUsername,
           displayName,
           email,
           phone,
@@ -2361,12 +3426,14 @@ export const authOrgPlugin = definePlugin({
           JSON.stringify(roles),
           JSON.stringify(directGrants),
           JSON.stringify(directDenies),
+          accountScope,
+          accountScope === 'org_managed' ? principal.workspaceId : null,
         ]
       );
       await ctx.db.query(
         `INSERT INTO workspace_memberships
-         (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, job_title, employee_no, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')
+         (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, job_title, employee_no, org_username, org_display_name, membership_type, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'active')
          ON CONFLICT (workspace_id, user_id) DO NOTHING`,
         [
           principal.workspaceId,
@@ -2377,6 +3444,9 @@ export const authOrgPlugin = definePlugin({
           JSON.stringify(directDenies),
           jobTitle,
           employeeNo,
+          username,
+          displayName,
+          membershipType,
         ]
       );
 
@@ -2385,13 +3455,13 @@ export const authOrgPlugin = definePlugin({
         action: 'org.user.create',
         resource: id,
         decision: 'allow',
-        metadata: { username, roles, departmentId, jobTitle },
+        metadata: { orgUsername: username, loginHandle: loginUsername, accountScope, roles, departmentId, jobTitle },
       });
 
       const createdRow = await loadMemberRow(principal.workspaceId, id);
       const created = createdRow ? serializeDirectoryUser(createdRow, 0) : await directoryProvider.getUserById(id);
       ctx.events.publish('org.updated', { entity: 'user', action: 'create', id });
-      return { user: created };
+      return { user: created, loginHandle: loginUsername };
     });
 
     /** Invite/add an existing account on this server into the current workspace by exact username */

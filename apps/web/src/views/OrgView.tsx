@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   FolderPlus,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -31,11 +32,18 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData } from '../api';
+import { OrgFederationPanel } from '../components/OrgFederationPanel';
 import { useI18n } from '../i18n';
 
 interface OrgUser {
   id: string;
   username: string;
+  orgUsername?: string;
+  orgDisplayName?: string;
+  loginHandle?: string;
+  membershipType?: 'internal' | 'external_federated';
+  homeServer?: string | null;
+  federatedHandle?: string | null;
   displayName: string;
   email?: string;
   phone?: string;
@@ -148,7 +156,7 @@ export function OrgView({
   const [loading, setLoading] = useState(true);
 
   // Top-level tabs
-  const [activeTab, setActiveTab] = useState<'members' | 'roles' | 'matrix'>('members');
+  const [activeTab, setActiveTab] = useState<'members' | 'roles' | 'matrix' | 'federation'>('members');
 
   // Department tree & member filters
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
@@ -517,7 +525,7 @@ export function OrgView({
     }
     setCreatingUser(true);
     try {
-      await invokePluginAction('official.auth-org', 'create_user', {
+      const createRes = await invokePluginAction<{ loginHandle?: string }>('official.auth-org', 'create_user', {
         username: newUser.username,
         displayName: newUser.displayName,
         password: newUser.password,
@@ -528,6 +536,7 @@ export function OrgView({
         departmentId: newUser.departmentId || null,
         roles: newUser.roles,
       });
+      const loginHandle = createRes?.result?.loginHandle || newUser.username;
       setShowCreateUserModal(false);
       setNewUser({
         username: '',
@@ -541,7 +550,12 @@ export function OrgView({
         roles: ['member'],
       });
       await load(true);
-      onToast(l('成员账号已创建', 'Member account created'));
+      onToast(
+        l(
+          `成员已创建！登录账号：${loginHandle}（本组织自治命名，不与其他组织冲突）`,
+          `Member created! Login handle: ${loginHandle}`
+        )
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1076,6 +1090,18 @@ export function OrgView({
               <Table2 className="w-3.5 h-3.5" />
               {l('权限总览矩阵', 'Matrix')}
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('federation')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                activeTab === 'federation'
+                  ? 'bg-emerald-600 text-white shadow-xs keep-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              {l('跨站联邦接入', 'Federation')}
+            </button>
           </div>
 
           <button
@@ -1120,6 +1146,15 @@ export function OrgView({
       </div>
 
       {/* ==================== TAB 1: ORGANIZATION TREE & MEMBERS ==================== */}
+      {activeTab === 'federation' && (
+        <OrgFederationPanel
+          bootstrap={bootstrap}
+          canManage={caps.canManageUsers}
+          onRefreshBootstrap={onRefreshBootstrap}
+          onToast={onToast}
+        />
+      )}
+
       {activeTab === 'members' && (
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           {/* Left Department Tree Sidebar */}
@@ -1439,9 +1474,28 @@ export function OrgView({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-semibold text-white truncate">
-                            {u.displayName}
+                            {u.orgDisplayName || u.displayName}
                           </span>
-                          <span className="text-[11px] font-mono text-slate-500">@{u.username}</span>
+                          <span className="text-[11px] font-mono text-slate-500">
+                            @{u.orgUsername || u.username}
+                          </span>
+                          {u.loginHandle && u.loginHandle !== (u.orgUsername || u.username) && !u.homeServer && (
+                            <span
+                              title={l('组织专属登录账号', 'Org-scoped login handle')}
+                              className="px-1.5 py-0.2 rounded bg-slate-800/90 border border-slate-700/70 text-[10px] font-mono text-slate-300"
+                            >
+                              {u.loginHandle}
+                            </span>
+                          )}
+                          {(u.membershipType === 'external_federated' || u.homeServer) && (
+                            <span
+                              title={u.federatedHandle || u.homeServer || ''}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[10px] font-medium"
+                            >
+                              <Globe className="w-2.5 h-2.5" />
+                              {l(`外部 · ${u.homeServer || '跨站'}`, `External · ${u.homeServer || 'Federated'}`)}
+                            </span>
+                          )}
                           {isSelf && (
                             <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-medium">
                               {l('我', 'You')}
@@ -2633,9 +2687,15 @@ export function OrgView({
               </button>
             </div>
             <div className="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-[11px] text-emerald-200/90 leading-relaxed">
+                {l(
+                  '组织内命名完全自治：本组织内成员短名可自由使用（如 daxing），系统自动分配组织隔离登录名（如 daxing@本组织标识），绝不与其他组织撞名。如对方已有个人账号，也可前往「跨站联邦接入」复制邀请链接邀请加入。',
+                  'Org-autonomous naming: short usernames never collide with other organizations (scoped login handle auto-assigned).'
+                )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-[11px] text-slate-400">{l('登录用户名 *', 'Username *')}</label>
+                  <label className="text-[11px] text-slate-400">{l('组织内用户名 *', 'Org Username *')}</label>
                   <input
                     required
                     value={newUser.username}

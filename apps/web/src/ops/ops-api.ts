@@ -205,6 +205,40 @@ export interface AdminAuthProtectionConfig {
   updatedBy: string | null;
 }
 
+export interface AdminAuthProvidersConfig {
+  googleEnabled: boolean;
+  googleClientId: string;
+  hasGoogleSecret: boolean;
+  googleSecretMasked: string;
+  githubEnabled: boolean;
+  githubClientId: string;
+  hasGithubSecret: boolean;
+  githubSecretMasked: string;
+  mailProvider: 'none' | 'smtp' | 'resend';
+  mailFrom: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  hasSmtpPass: boolean;
+  smtpPassMasked: string;
+  hasResendKey: boolean;
+  resendKeyMasked: string;
+  requireEmailVerification: boolean;
+  mailConfigured: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface OpsFederationConfig {
+  publicDomain: string;
+  instanceFingerprint: string;
+  federationEnabled: boolean;
+  allowlistDomains: string[];
+  denylistDomains: string[];
+  updatedAt: string | null;
+}
+
 export class OpsApiError extends Error {
   status: number;
   code?: string;

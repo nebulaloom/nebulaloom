@@ -59,6 +59,11 @@ import {
   startLocalAdminSocketServer,
   type LocalAdminSocketHandle,
 } from './password-recovery.js';
+import {
+  registerAuthOAuthAndMailRoutes,
+  type OutboundEmailMessage,
+} from './auth-oauth-mail.js';
+import { registerFederationConnectRoutes } from './federation-connect.js';
 import { registerPlatformOpsRoutes } from './ops-routes.js';
 import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
@@ -125,6 +130,10 @@ export interface CreateServerOptions {
   opsDomain?: string;
   /** When true + opsDomain is set, /api/ops/* rejects requests arriving on non-ops hosts */
   opsStrictHost?: boolean;
+  /** Optional custom fetch/mail hooks for OAuth & transactional email tests */
+  oauthFetchFn?: typeof fetch;
+  mailFetchFn?: typeof fetch;
+  customMailSender?: (msg: OutboundEmailMessage) => Promise<void>;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -497,6 +506,7 @@ export async function createNebulaLoomServer(
             ? 429
           : e.name === 'PermissionDeniedError' ||
             e.name === 'PasswordChangeRequiredError' ||
+            e.name === 'EmailNotVerifiedError' ||
             e.name === 'EgressBlockedError' ||
             e.name === 'DatabaseIsolationError' ||
             e.name === 'AiDlpBlockedError'
@@ -704,6 +714,27 @@ export async function createNebulaLoomServer(
   let wsActiveCountProvider: () => number = () => 0;
   let wsDisconnectUserHook: (userId: string, reason?: string) => void = () => {};
   let wsDisconnectWorkspaceHook: (workspaceId: string, reason?: string) => void = () => {};
+
+  const authProvidersRuntime = registerAuthOAuthAndMailRoutes(app, {
+    kernel,
+    requirePrincipal,
+    assertServerSuperAdmin,
+    applySessionCookie,
+    handleError,
+    oauthFetchFn: options.oauthFetchFn,
+    mailFetchFn: options.mailFetchFn,
+    customMailSender: options.customMailSender,
+  });
+  await authProvidersRuntime.loadConfig(true);
+
+  registerFederationConnectRoutes(app, {
+    kernel,
+    requirePrincipal,
+    assertServerSuperAdmin,
+    applySessionCookie,
+    handleError,
+    federationFetchFn: options.federationFetchFn,
+  });
 
   // ==================== Health & Bootstrap ====================
 
@@ -2083,6 +2114,7 @@ export async function createNebulaLoomServer(
   app.get('/api/bootstrap', async (c) => {
     try {
       await loadVaultAuthProtection();
+      await authProvidersRuntime.loadConfig();
       const token = extractToken(c);
       const preferredWs = extractPreferredWorkspaceId(c);
       const principal = await kernel.resolvePrincipal(token, preferredWs);
@@ -2092,6 +2124,14 @@ export async function createNebulaLoomServer(
       }
       const bootstrap = await kernel.getUiBootstrap(principal);
       const installedIds = new Set(bootstrap.plugins.map((p) => p.manifest.id));
+      const idpForBoot = kernel.getIdentityProvider();
+      const [federatedJoinedOrgs, instIdentity] = await Promise.all([
+        principal && idpForBoot.listFederatedJoinedOrgs
+          ? idpForBoot.listFederatedJoinedOrgs(principal.id).catch(() => [])
+          : Promise.resolve([]),
+        kernel.getInstanceIdentity().catch(() => null),
+      ]);
+      const authCaps = authProvidersRuntime.getPublicCapabilities();
       return c.json({
         ...bootstrap,
         coreVersion: serverVersion,
@@ -2103,6 +2143,11 @@ export async function createNebulaLoomServer(
         clientUpdateMirrorBaseUrl,
         clientUpdateBaseUrls,
         turnstile: getTurnstilePublicConfig(),
+        oauthProviders: authCaps.providers,
+        emailVerificationRequired: authCaps.emailVerificationRequired,
+        federatedJoinedOrgs,
+        siteFederationEnabled: Boolean(instIdentity?.federationEnabled),
+        localDomain: instIdentity?.publicDomain || '',
         capabilities: kernel.listCapabilities(),
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
@@ -2540,10 +2585,15 @@ export async function createNebulaLoomServer(
 
   app.get('/api/auth/config', async (c) => {
     await loadVaultAuthProtection();
+    await authProvidersRuntime.loadConfig();
+    const authCaps = authProvidersRuntime.getPublicCapabilities();
     return c.json({
       ok: true,
       authMode: kernel.getIdentityProvider().mode,
       turnstile: getTurnstilePublicConfig(),
+      providers: authCaps.providers,
+      emailVerificationRequired: authCaps.emailVerificationRequired,
+      mailConfigured: authCaps.mailConfigured,
     });
   });
 
@@ -2621,16 +2671,50 @@ export async function createNebulaLoomServer(
         displayName?: string;
         email?: string;
         password?: string;
+        orgName?: string;
+        createOrg?: boolean;
+        inviteCode?: string;
         turnstileToken?: string;
       };
       await verifyTurnstileToken(c, body.turnstileToken, 'register');
+      await authProvidersRuntime.loadConfig();
+      const authCaps = authProvidersRuntime.getPublicCapabilities();
       const res = await idp.registerPublicUser({
-        username: String(body.username ?? ''),
+        username: body.username ? String(body.username) : undefined,
         displayName: body.displayName ? String(body.displayName) : undefined,
         email: body.email ? String(body.email) : undefined,
         password: String(body.password ?? ''),
+        orgName: body.orgName ? String(body.orgName) : undefined,
+        createOrg: body.createOrg !== undefined ? Boolean(body.createOrg) : true,
+        inviteCode: body.inviteCode ? String(body.inviteCode) : undefined,
+        requireEmailVerification: authCaps.emailVerificationRequired,
       });
-      applySessionCookie(c, res.session.token);
+
+      if (res.requiresEmailVerification && res.verification) {
+        const mailRes = await authProvidersRuntime.sendActivationEmail({
+          to: res.verification.email,
+          code: res.verification.code,
+          token: res.verification.token,
+          baseUrl: authProvidersRuntime.resolvePublicOrigin(c),
+          displayName: body.displayName,
+        });
+        return c.json(
+          {
+            ok: true,
+            requiresEmailVerification: true,
+            email: res.verification.email,
+            expiresAt: res.verification.expiresAt,
+            emailSent: mailRes.sent,
+            emailError: mailRes.sent ? undefined : mailRes.error,
+            workspace: res.workspace,
+          },
+          202
+        );
+      }
+
+      if (res.session) {
+        applySessionCookie(c, res.session.token);
+      }
       return c.json({ session: res.session, workspace: res.workspace }, 201);
     } catch (err) {
       return handleError(c, err);
@@ -2654,7 +2738,9 @@ export async function createNebulaLoomServer(
       const res = await idp.createGuestDemoSession({
         displayName: body.displayName ? String(body.displayName) : undefined,
       });
-      applySessionCookie(c, res.session.token);
+      if (res.session) {
+        applySessionCookie(c, res.session.token);
+      }
       return c.json(
         { session: res.session, workspace: res.workspace, credentials: res.credentials },
         201

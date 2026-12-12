@@ -1514,11 +1514,18 @@ export class NebulaLoomKernel {
     const secretRef = 'ed25519_private_key';
     await this.vault.setSecret('core.instance', secretRef, pair.privateKeyPem);
     const publicDomain = (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
+    const defaultOpenEnv = (process.env.NEBULALOOM_FEDERATION_DEFAULT_OPEN ?? '').trim().toLowerCase();
+    const modeEnv = (process.env.NEBULALOOM_DEPLOYMENT_MODE ?? '').trim().toLowerCase();
+    const defaultFederationEnabled =
+      Boolean(publicDomain) &&
+      (defaultOpenEnv === 'true' ||
+        defaultOpenEnv === '1' ||
+        ((modeEnv === 'cloud-multi-tenant' || modeEnv === 'cloud') && defaultOpenEnv !== 'false'));
     await this.db.saveInstanceIdentity({
       publicDomain,
       publicKeyPem: pair.publicKeyPem,
       privateKeySecretRef: secretRef,
-      federationEnabled: false,
+      federationEnabled: defaultFederationEnabled,
       allowlistDomains: [],
       denylistDomains: [],
     });
@@ -1527,7 +1534,7 @@ export class NebulaLoomKernel {
       publicDomain,
       instanceFingerprint: this.instanceFingerprint,
       publicKeyPem: pair.publicKeyPem,
-      federationEnabled: false,
+      federationEnabled: defaultFederationEnabled,
       allowlistDomains: [],
       denylistDomains: [],
       updatedAt: new Date().toISOString(),
@@ -1611,7 +1618,7 @@ export class NebulaLoomKernel {
     domain: string;
     instanceFingerprint: string;
     publicKeyPem: string;
-    endpoints: { inbox: string; directory: string };
+    endpoints: { inbox: string; directory: string; handshake: string; orgJoin: string };
   } | null> {
     const id = await this.getInstanceIdentity();
     if (!id.federationEnabled) return null;
@@ -1623,6 +1630,8 @@ export class NebulaLoomKernel {
       endpoints: {
         inbox: '/api/federation/v1/inbox',
         directory: '/api/federation/v1/users/:username',
+        handshake: '/api/federation/v1/handshake',
+        orgJoin: '/api/federation/v1/org-join',
       },
     };
   }

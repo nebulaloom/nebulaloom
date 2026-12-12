@@ -13,10 +13,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  acceptUniversalOrgInviteApi,
   createWorkspaceApi,
   joinPublicLobbyApi,
-  joinWorkspaceByInviteCodeApi,
+  launchFederatedOrgSsoApi,
   regenerateWorkspaceInviteCodeApi,
+  removeFederatedJoinedOrgApi,
   switchWorkspaceApi,
   updateWorkspaceCreationPolicyApi,
   type BootstrapData,
@@ -105,14 +107,24 @@ export function WorkspaceSwitcherModal({
     if (!inviteCodeInput.trim()) return;
     setBusyId('join');
     try {
-      const res = await joinWorkspaceByInviteCodeApi(inviteCodeInput.trim());
+      const res = await acceptUniversalOrgInviteApi(inviteCodeInput.trim());
       setInviteCodeInput('');
       setTab('list');
-      onWorkspaceSwitched(
-        res.workspace.id,
-        l(`已加入并切换至团队「${res.workspace.name}」`, `Joined workspace "${res.workspace.name}"`)
-      );
-      onClose();
+      if (res.kind === 'local' && res.workspace) {
+        onWorkspaceSwitched(
+          res.workspace.id,
+          l(`已加入并切换至团队「${res.workspace.name}」`, `Joined workspace "${res.workspace.name}"`)
+        );
+        onClose();
+      } else if (res.kind === 'federated' && res.remoteWorkspace) {
+        onRefreshBootstrap();
+        onToast(
+          l(
+            `已免密接入外部站点组织「${res.remoteWorkspace.name}」(${res.remoteWorkspace.hostDomain})`,
+            `Joined federated org "${res.remoteWorkspace.name}" on ${res.remoteWorkspace.hostDomain}`
+          )
+        );
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -312,6 +324,64 @@ export function WorkspaceSwitcherModal({
                 })}
               </div>
 
+              {/* Federated External Organizations Joined via Cross-Site Invite */}
+              {(bootstrap.federatedJoinedOrgs ?? []).length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5" />
+                    {l(
+                      `跨站互联组织 (${bootstrap.federatedJoinedOrgs!.length})`,
+                      `Federated External Orgs (${bootstrap.federatedJoinedOrgs!.length})`
+                    )}
+                  </div>
+                  {bootstrap.federatedJoinedOrgs!.map((org) => (
+                    <div
+                      key={org.id}
+                      className="p-3 rounded-xl border border-cyan-500/25 bg-cyan-950/20 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">
+                          {org.remoteWorkspaceName}
+                        </div>
+                        <div className="text-[10px] font-mono text-cyan-300/80 truncate">
+                          {org.remoteDomain} · {org.role}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setBusyId(org.id);
+                            try {
+                              const res = await launchFederatedOrgSsoApi(org.id);
+                              window.open(res.launchUrl, '_blank', 'noopener,noreferrer');
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : String(err), 'error');
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-semibold text-white cursor-pointer"
+                        >
+                          {l('免密进入 ↗', 'SSO Open ↗')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await removeFederatedJoinedOrgApi(org.id).catch(() => {});
+                            onRefreshBootstrap();
+                          }}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-300 cursor-pointer"
+                          title={l('移除记录', 'Remove')}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Active Workspace Admin Invite Code */}
               {isMultiUser && activeWs?.inviteCode && (
                 <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3.5 space-y-2">
@@ -337,23 +407,37 @@ export function WorkspaceSwitcherModal({
                     <code className="text-sm font-mono font-bold tracking-wider text-emerald-300">
                       {activeWs.inviteCode}
                     </code>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyInviteCode(activeWs.inviteCode!)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
-                    >
-                      {copiedCode ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyInviteCode(activeWs.inviteCode!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                      >
+                        {copiedCode ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedCode ? l('已复制', 'Copied') : l('复制码', 'Code')}
+                      </button>
+                      {bootstrap.localDomain && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyInviteCode(`nl-fed://${bootstrap.localDomain}/${activeWs.inviteCode!}`)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 border border-emerald-500/35 hover:bg-emerald-600/30 text-xs text-emerald-300 cursor-pointer"
+                        >
+                          <Globe className="w-3 h-3" />
+                          {l('跨站码', 'Fed Code')}
+                        </button>
                       )}
-                      {copiedCode ? l('已复制', 'Copied') : l('复制', 'Copy')}
-                    </button>
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-400">
                     {l(
-                      '同服务器的其他账号在「邀请码加入」中输入该邀请码即可加入当前团队（不会暴露原团队数据）。',
-                      'Other accounts on this server can join this team with this code without exposing other teams.'
+                      '支持同站直接加入，也支持其他自建站/官方站用户复制「跨站码」免密联邦加入（各自数据严格隔离）。',
+                      'Works for both same-site users and cross-site federated users via the portable Fed Code.'
                     )}
                   </p>
                 </div>
@@ -488,21 +572,21 @@ export function WorkspaceSwitcherModal({
             <form onSubmit={(e) => void handleJoin(e)} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  {l('团队邀请码', 'Workspace Invite Code')}
+                  {l('组织邀请码 / 跨站联邦邀请码', 'Workspace or Cross-Site Federation Invite')}
                 </label>
                 <input
                   type="text"
                   required
                   value={inviteCodeInput}
-                  onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
-                  placeholder="NL-XXXX-XXXX"
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono tracking-wider text-white uppercase focus:outline-none focus:border-emerald-500"
+                  onChange={(e) => setInviteCodeInput(e.target.value)}
+                  placeholder="NL-XXXX-XXXX  或  nl-fed://app.nebulaloom.com/NL-XXXX-XXXX"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 {l(
-                  '输入目标团队管理员分享的邀请码后，当前账号将加入该团队并自动切换过去，可随时在左上角切回原团队。',
-                  'Enter an invite code from a team admin to join that workspace. You can switch back anytime.'
+                  '同时支持本站邀请码与跨站联邦邀请码（nl-fed://域名/邀请码）。跨站加入无需重新注册账号，直接通过 Ed25519 联邦免密互联。',
+                  'Accepts both local invite codes and portable cross-site codes (nl-fed://domain/code) for zero-password federated joining.'
                 )}
               </p>
               <div className="flex justify-end gap-2 pt-1">

@@ -646,6 +646,54 @@ export function registerPlatformOpsRoutes(app: Hono, deps: OpsRoutesDeps): void 
     }
   });
 
+  // ==================== 5. Platform Federation Governance ====================
+
+  app.get('/api/ops/federation', async (c) => {
+    try {
+      await assertPlatformOpsAdmin(c, '查看平台星云联邦互联策略');
+      const identity = await kernel.getInstanceIdentity();
+      return c.json({
+        ok: true,
+        federation: {
+          publicDomain: identity.publicDomain,
+          instanceFingerprint: identity.instanceFingerprint,
+          federationEnabled: identity.federationEnabled,
+          allowlistDomains: identity.allowlistDomains,
+          denylistDomains: identity.denylistDomains,
+          updatedAt: identity.updatedAt,
+        },
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.put('/api/ops/federation', async (c) => {
+    try {
+      const principal = await assertPlatformOpsAdmin(c, '修改平台星云联邦互联策略');
+      const body = (await c.req.json().catch(() => ({}))) as {
+        publicDomain?: string;
+        federationEnabled?: boolean;
+        allowlistDomains?: string[];
+        denylistDomains?: string[];
+      };
+      const updated = await kernel.updateInstanceIdentity(body, principal);
+      return c.json({
+        ok: true,
+        federation: {
+          publicDomain: updated.publicDomain,
+          instanceFingerprint: updated.instanceFingerprint,
+          federationEnabled: updated.federationEnabled,
+          allowlistDomains: updated.allowlistDomains,
+          denylistDomains: updated.denylistDomains,
+          updatedAt: updated.updatedAt,
+        },
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.get('/api/ops/audit', async (c) => {
     try {
       await assertPlatformOpsAdmin(c, '查看平台审计链');

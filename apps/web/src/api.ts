@@ -92,6 +92,29 @@ export interface InstalledPlugin {
   essential?: boolean;
 }
 
+export interface FederatedJoinedOrgRecord {
+  id: string;
+  userId: string;
+  remoteDomain: string;
+  remoteWorkspaceId: string;
+  remoteWorkspaceSlug: string;
+  remoteWorkspaceName: string;
+  hostOrgUri: string;
+  role: string;
+  status: 'active' | 'revoked';
+  joinedAt: string;
+}
+
+export interface WorkspaceFederationPolicy {
+  workspaceId: string;
+  allowExternalJoin: boolean;
+  mode: 'open' | 'allowlist' | 'closed';
+  allowlistDomains: string[];
+  denylistDomains: string[];
+  defaultExternalRole: string;
+  updatedAt: string;
+}
+
 export interface BootstrapData {
   coreVersion?: string;
   protocolVersion?: number;
@@ -106,6 +129,14 @@ export interface BootstrapData {
     siteKey: string | null;
     loginMode: 'adaptive' | 'always';
   };
+  oauthProviders?: {
+    google: boolean;
+    github: boolean;
+  };
+  emailVerificationRequired?: boolean;
+  federatedJoinedOrgs?: FederatedJoinedOrgRecord[];
+  siteFederationEnabled?: boolean;
+  localDomain?: string;
   authMode: 'local-single-user' | 'multi-user';
   safeMode: boolean;
   instanceFingerprint: string;
@@ -401,17 +432,121 @@ export function joinPublicLobbyApi(): Promise<{
 }
 
 export function registerPublicAccountApi(input: {
-  username: string;
+  username?: string;
+  email?: string;
   displayName?: string;
   password: string;
+  orgName?: string;
+  createOrg?: boolean;
+  inviteCode?: string;
   turnstileToken?: string;
 }): Promise<{
-  session: { token: string; principal: Principal; expiresAt: string };
-  workspace: WorkspaceSummary;
+  session?: { token: string; principal: Principal; expiresAt: string } | null;
+  workspace?: WorkspaceSummary | null;
+  requiresEmailVerification?: boolean;
+  email?: string;
+  emailSent?: boolean;
+  emailError?: string;
 }> {
   return apiRequest('/api/auth/register', {
     method: 'POST',
     body: input,
+  });
+}
+
+export function verifyEmailActivationApi(input: {
+  token?: string;
+  email?: string;
+  code?: string;
+}): Promise<{
+  ok: boolean;
+  session: { token: string; principal: Principal; expiresAt: string };
+  workspace: WorkspaceSummary | null;
+  email: string;
+}> {
+  return apiRequest('/api/auth/verify-email', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function resendEmailVerificationApi(email: string): Promise<{
+  ok: boolean;
+  email: string;
+  expiresAt: string;
+}> {
+  return apiRequest('/api/auth/resend-verification', {
+    method: 'POST',
+    body: { email },
+  });
+}
+
+export function acceptUniversalOrgInviteApi(invite: string): Promise<{
+  ok: boolean;
+  kind: 'local' | 'federated';
+  workspace?: WorkspaceSummary;
+  joinedOrg?: FederatedJoinedOrgRecord | null;
+  remoteWorkspace?: { id: string; slug: string; name: string; hostDomain: string; hostOrgUri: string };
+  alreadyMember?: boolean;
+}> {
+  return apiRequest('/api/federation/org-invites/accept', {
+    method: 'POST',
+    body: { invite },
+  });
+}
+
+export function launchFederatedOrgSsoApi(joinedOrgId: string): Promise<{
+  ok: boolean;
+  launchUrl: string;
+  expiresInSec: number;
+}> {
+  return apiRequest(`/api/federation/joined-orgs/${encodeURIComponent(joinedOrgId)}/sso-launch`, {
+    method: 'POST',
+  });
+}
+
+export function removeFederatedJoinedOrgApi(joinedOrgId: string): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/federation/joined-orgs/${encodeURIComponent(joinedOrgId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function quickConnectFederationApi(input: {
+  targetDomain?: string;
+  localPublicDomain?: string;
+}): Promise<{
+  ok: boolean;
+  outboundReachable: boolean;
+  mutualVerified: boolean;
+  targetDomain: string;
+  localDomain: string;
+  latencyMs: number;
+  diagnosis: string;
+}> {
+  return apiRequest('/api/federation/quick-connect', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function getWorkspaceFederationPolicyApi(workspaceId: string): Promise<{
+  ok: boolean;
+  policy: WorkspaceFederationPolicy | null;
+  siteFederationEnabled: boolean;
+  localDomain: string;
+  inviteCode: string | null;
+  portableInvite: string | null;
+}> {
+  return apiRequest(`/api/workspaces/${encodeURIComponent(workspaceId)}/federation-policy`);
+}
+
+export function updateWorkspaceFederationPolicyApi(
+  workspaceId: string,
+  patch: Partial<Omit<WorkspaceFederationPolicy, 'workspaceId' | 'updatedAt'>>
+): Promise<{ ok: boolean; policy: WorkspaceFederationPolicy }> {
+  return apiRequest(`/api/workspaces/${encodeURIComponent(workspaceId)}/federation-policy`, {
+    method: 'PUT',
+    body: patch,
   });
 }
 

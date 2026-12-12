@@ -1,10 +1,25 @@
-import { useState } from 'react';
-import { Loader2, Moon, Server, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Building2,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  Mail,
+  Moon,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  UserPlus,
+} from 'lucide-react';
 import {
   apiRequest,
   createGuestDemoSessionApi,
   registerPublicAccountApi,
+  resendEmailVerificationApi,
+  resolveApiUrl,
   setActiveServerToken,
+  verifyEmailActivationApi,
 } from '../api';
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
 import { LocaleSelector } from '../components/LocaleSelector';
@@ -15,6 +30,8 @@ import { getActiveServerProfile, getActiveServerUrl } from '../lib/server-connec
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 
+type SignupOrgMode = 'create' | 'join' | 'none';
+
 export function AuthGate({
   requiresSetupAdmin,
   publicSignupEnabled = false,
@@ -23,6 +40,8 @@ export function AuthGate({
   noticeBanner = null,
   initialUsername,
   turnstile,
+  oauthProviders,
+  emailVerificationRequired = false,
   onAuthenticated,
   onSwitchServer,
 }: {
@@ -37,6 +56,11 @@ export function AuthGate({
     siteKey: string | null;
     loginMode: 'adaptive' | 'always';
   };
+  oauthProviders?: {
+    google: boolean;
+    github: boolean;
+  };
+  emailVerificationRequired?: boolean;
   onAuthenticated: () => void;
   onSwitchServer?: () => void;
 }) {
@@ -44,10 +68,21 @@ export function AuthGate({
   const { effectiveTheme, cycleQuickTheme } = useTheme();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState(requiresSetupAdmin ? 'admin' : initialUsername ?? '');
+  const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState(
     requiresSetupAdmin ? (isEn ? 'Super Admin' : '超级管理员') : ''
   );
   const [password, setPassword] = useState('');
+  const [orgMode, setOrgMode] = useState<SignupOrgMode>('create');
+  const [orgName, setOrgName] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+
+  // Email activation state
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
+  const [verifyCode, setVerifyCode] = useState('');
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+  const [infoMsg, setInfoMsg] = useState('');
+
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
@@ -55,58 +90,177 @@ export function AuthGate({
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [adaptiveChallengeRequired, setAdaptiveChallengeRequired] = useState(false);
 
+  // Pick up ?inviteCode=..., ?authError=..., ?emailVerified=1 from invite links or OAuth redirects
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const inv = (params.get('inviteCode') || params.get('code') || '').trim().toUpperCase();
+    const authErr = params.get('authError');
+    if (inv && publicSignupEnabled) {
+      setInviteCode(inv);
+      setOrgMode('join');
+      setAuthTab('register');
+    }
+    if (authErr) {
+      setError(authErr);
+    }
+  }, [publicSignupEnabled]);
+
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldownSec((s) => (s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldownSec]);
+
   const isRegisterMode = !requiresSetupAdmin && publicSignupEnabled && authTab === 'register';
-  const webTurnstileActive = Boolean(turnstile?.enabled && turnstile?.siteKey && isWebTurnstileSupported());
+  const webTurnstileActive = Boolean(
+    turnstile?.enabled && turnstile?.siteKey && isWebTurnstileSupported()
+  );
   const shouldShowTurnstile =
     !requiresSetupAdmin &&
+    !pendingVerifyEmail &&
     webTurnstileActive &&
     (isRegisterMode ||
       guestQuickTryEnabled ||
       turnstile?.loginMode === 'always' ||
       adaptiveChallengeRequired);
 
+  const hasOAuth =
+    !requiresSetupAdmin &&
+    !pendingVerifyEmail &&
+    Boolean(oauthProviders?.google || oauthProviders?.github);
+
   const activeProfile = getActiveServerProfile();
   const activeUrl = getActiveServerUrl();
   const macDesktop = isMacDesktop();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    // Dismiss mobile soft keyboard cleanly before transitioning into the full-viewport workspace
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
+  const buildOAuthStartUrl = (provider: 'google' | 'github') => {
+    const qs = new URLSearchParams();
+    if (isRegisterMode) {
+      if (orgMode === 'join' && inviteCode.trim()) {
+        qs.set('inviteCode', inviteCode.trim().toUpperCase());
+      } else if (orgMode === 'create' && orgName.trim()) {
+        qs.set('orgName', orgName.trim());
+      } else if (orgMode === 'none') {
+        qs.set('createOrg', 'false');
+      }
+    } else if (inviteCode.trim()) {
+      qs.set('inviteCode', inviteCode.trim().toUpperCase());
     }
+    const base = resolveApiUrl(`/api/auth/oauth/${provider}`);
+    const query = qs.toString();
+    return query ? `${base}?${query}` : base;
+  };
+
+  const handleVerifyEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingVerifyEmail || !verifyCode.trim()) return;
     setError('');
     setBusy(true);
     try {
-      let res: { session?: { token?: string } };
-      if (requiresSetupAdmin) {
-        res = await apiRequest<{ session?: { token?: string } }>('/api/auth/setup-admin', {
-          method: 'POST',
-          body: { username, displayName, password },
-        });
-      } else if (isRegisterMode) {
-        res = await registerPublicAccountApi({
-          username,
-          displayName: displayName.trim() || undefined,
-          password,
-          turnstileToken: turnstileToken || undefined,
-        });
-      } else {
-        res = await apiRequest<{ session?: { token?: string } }>('/api/auth/login', {
-          method: 'POST',
-          body: {
-            username,
-            password,
-            ...(turnstileToken ? { turnstileToken } : {}),
-          },
-        });
-      }
+      const res = await verifyEmailActivationApi({
+        email: pendingVerifyEmail,
+        code: verifyCode.trim(),
+      });
       if (res.session?.token) {
         setActiveServerToken(res.session.token);
       }
       onAuthenticated();
     } catch (err) {
-      if ((err as { requireTurnstile?: boolean })?.requireTurnstile) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    if (!pendingVerifyEmail || resendCooldownSec > 0) return;
+    setError('');
+    setInfoMsg('');
+    try {
+      await resendEmailVerificationApi(pendingVerifyEmail);
+      setResendCooldownSec(45);
+      setInfoMsg(l('激活邮件已重新发送，请查收收件箱或垃圾箱', 'Activation email resent — please check your inbox.'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setError('');
+    setInfoMsg('');
+    setBusy(true);
+    try {
+      if (requiresSetupAdmin) {
+        const res = await apiRequest<{ session?: { token?: string } }>('/api/auth/setup-admin', {
+          method: 'POST',
+          body: { username, displayName, password },
+        });
+        if (res.session?.token) setActiveServerToken(res.session.token);
+        onAuthenticated();
+        return;
+      }
+
+      if (isRegisterMode) {
+        const res = await registerPublicAccountApi({
+          email: email.trim() || undefined,
+          username: username.trim() || undefined,
+          displayName: displayName.trim() || undefined,
+          password,
+          orgName: orgMode === 'create' ? orgName.trim() || undefined : undefined,
+          createOrg: orgMode === 'create',
+          inviteCode: orgMode === 'join' ? inviteCode.trim().toUpperCase() || undefined : undefined,
+          turnstileToken: turnstileToken || undefined,
+        });
+        if (res.requiresEmailVerification && res.email) {
+          setPendingVerifyEmail(res.email);
+          setResendCooldownSec(45);
+          if (res.emailSent === false && res.emailError) {
+            setError(
+              l(
+                `账号已创建，但发信服务返回异常：${res.emailError}`,
+                `Account created, but email delivery failed: ${res.emailError}`
+              )
+            );
+          } else {
+            setInfoMsg(
+              l(
+                `激活邮件已发送至 ${res.email}，请输入邮件中的 6 位验证码或直接点击邮件内的激活链接`,
+                `Activation email sent to ${res.email}. Enter the 6-digit code or click the link in your inbox.`
+              )
+            );
+          }
+          return;
+        }
+        if (res.session?.token) setActiveServerToken(res.session.token);
+        onAuthenticated();
+        return;
+      }
+
+      const res = await apiRequest<{ session?: { token?: string } }>('/api/auth/login', {
+        method: 'POST',
+        body: {
+          username: username.trim(),
+          password,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        },
+      });
+      if (res.session?.token) setActiveServerToken(res.session.token);
+      onAuthenticated();
+    } catch (err) {
+      const apiErr = err as { code?: string; requireTurnstile?: boolean; message?: string };
+      if (apiErr?.code === 'EmailNotVerifiedError' && username.includes('@')) {
+        setPendingVerifyEmail(username.trim().toLowerCase());
+        setError(apiErr.message || l('邮箱尚未激活，请输入激活码', 'Email not activated yet'));
+        return;
+      }
+      if (apiErr?.requireTurnstile) {
         setAdaptiveChallengeRequired(true);
       }
       if (shouldShowTurnstile) {
@@ -156,25 +310,23 @@ export function AuthGate({
         />
       )}
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-6 sm:p-7 shadow-2xl">
-        <div className="flex items-start justify-between gap-3 mb-6">
+        <div className="flex items-start justify-between gap-3 mb-5">
           <div className="flex items-center gap-3">
             <NebulaLoomLogo size={42} className="shadow-lg rounded-xl" />
             <div>
               <h1 className="text-lg font-bold text-white">
                 {requiresSetupAdmin
                   ? l('初始化企业超级管理员', 'Initialize Organization Super Admin')
-                  : l('登录 NebulaLoom 工作台', 'Sign in to NebulaLoom')}
+                  : pendingVerifyEmail
+                    ? l('激活您的邮箱账号', 'Verify Your Email')
+                    : isRegisterMode
+                      ? l('创建 NebulaLoom 账号', 'Create NebulaLoom Account')
+                      : l('登录 NebulaLoom 工作台', 'Sign in to NebulaLoom')}
               </h1>
               <p className="text-xs text-slate-400">
                 {requiresSetupAdmin
-                  ? l(
-                      '已启用 official.auth-org 账号插件，请创建首个管理员账号',
-                      'official.auth-org is enabled — create the first admin account'
-                    )
-                  : l(
-                      '由 official.auth-org 插件接管的多账号安全认证',
-                      'Multi-user authentication managed by official.auth-org'
-                    )}
+                  ? l('创建首个平台超级管理员账号', 'Create the first super admin account')
+                  : l('自由自治组织 · 跨站点安全互联', 'Autonomous Organizations · Open Federation')}
               </p>
             </div>
           </div>
@@ -196,14 +348,12 @@ export function AuthGate({
           </div>
         </div>
 
-        {/* Session Expired / Re-login Notice Banner */}
         {noticeBanner && (
           <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 leading-relaxed">
             {noticeBanner}
           </div>
         )}
 
-        {/* Connected Server Bar + Switch Server Button */}
         {onSwitchServer && (
           <div className="mb-4 px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -222,168 +372,419 @@ export function AuthGate({
               onClick={onSwitchServer}
               className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-indigo-300 shrink-0 cursor-pointer"
             >
-              {l('切换服务器', 'Switch Server')}
+              {l('切换站点', 'Switch Site')}
             </button>
           </div>
         )}
 
-        {/* Public Demo Instant Guest Quick-Try & Signup Tabs */}
-        {!requiresSetupAdmin && (guestQuickTryEnabled || publicSignupEnabled) && (
-          <div className="mb-4 space-y-3">
-            {guestQuickTryEnabled && (
-              <div className="rounded-xl bg-gradient-to-br from-indigo-600/20 via-violet-600/15 to-sky-500/15 border border-indigo-500/35 p-3.5 space-y-2">
-                <button
-                  type="button"
-                  disabled={guestBusy || busy}
-                  onClick={() => void handleGuestQuickTry()}
-                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-sm font-semibold text-white shadow-lg shadow-indigo-900/40 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
-                >
-                  {guestBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-4 h-4" />
+        {/* ==================== Email Verification Step ==================== */}
+        {pendingVerifyEmail ? (
+          <form onSubmit={(e) => void handleVerifyEmailSubmit(e)} className="space-y-4">
+            <div className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-3.5 text-xs text-indigo-200 space-y-1.5">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <Mail className="w-4 h-4 text-indigo-400" />
+                <span>{pendingVerifyEmail}</span>
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                {infoMsg ||
+                  l(
+                    '请输入注册邮件中的 6 位数字验证码，或直接点击邮件内的激活链接完成激活。',
+                    'Enter the 6-digit code from your activation email, or click the activation link in your inbox.'
                   )}
-                  <span className="truncate">
-                    {guestBusy
-                      ? l('正在为您分配独立沙箱空间...', 'Setting up your workspace...')
-                      : l('一键免注册体验（独立空间）', 'Try Without Sign-Up')}
-                  </span>
-                </button>
-                <p className="text-[11px] text-slate-300/90 leading-relaxed text-center">
-                  {l(
-                    '1 秒进入专属隔离团队（完整体验建群/知识库/Excel/会议），还可一键加入「官方体验大厅」与他人联调',
-                    'Starts in your own isolated workspace with full team features, plus 1-click access to the public demo lobby'
-                  )}
-                </p>
-              </div>
-            )}
+              </p>
+            </div>
 
-            {publicSignupEnabled && (
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950/80 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('login');
-                    setError('');
-                  }}
-                  className={`py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    authTab === 'login'
-                      ? 'bg-indigo-600 text-white shadow'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {l('已有账号登录', 'Sign In')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('register');
-                    setError('');
-                  }}
-                  className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    authTab === 'register'
-                      ? 'bg-indigo-600 text-white shadow'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  {l('注册专属账号', 'Create Account')}
-                </button>
-              </div>
-            )}
-
-            {demoBanner && (
-              <div className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                {demoBanner}
-              </div>
-            )}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">{l('用户名', 'Username')}</label>
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-              required
-              minLength={isRegisterMode ? 3 : 1}
-              placeholder={isRegisterMode ? l('3-32 位小写字母/数字，如 alice', 'e.g. alice') : l('例如 admin', 'e.g. admin')}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-
-          {(requiresSetupAdmin || isRegisterMode) && (
             <div>
               <label className="block text-xs text-slate-300 mb-1">
-                {l('显示名称', 'Display Name')}
+                {l('6 位邮箱激活验证码', '6-Digit Activation Code')}
               </label>
               <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                required={requiresSetupAdmin}
-                placeholder={isRegisterMode ? l('例如 小明（可选，默认同用户名）', 'e.g. Alice (optional)') : undefined}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                value={verifyCode}
+                onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="123456"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-center text-lg font-mono tracking-[0.4em] text-white focus:outline-none focus:border-indigo-500"
               />
             </div>
-          )}
 
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">
-              {l('密码（至少 6 位，scrypt 加密存储）', 'Password (min 6 characters)')}
-            </label>
-            <input
-              type="password"
-              autoComplete={requiresSetupAdmin || isRegisterMode ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={6}
-              placeholder={l('请输入密码', 'Enter password')}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
+            {error && (
+              <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-300">
+                {error}
+              </div>
+            )}
 
-          {shouldShowTurnstile && (
-            <TurnstileWidget
-              enabled={Boolean(turnstile?.enabled)}
-              siteKey={turnstile?.siteKey}
-              resetKey={turnstileResetKey}
-              onToken={setTurnstileToken}
-            />
-          )}
+            <button
+              type="submit"
+              disabled={busy || verifyCode.length < 6}
+              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+            >
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              {l('激活并进入工作台', 'Activate & Continue')}
+            </button>
 
-          {error && (
-            <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-300">
-              {error}
+            <div className="flex items-center justify-between text-xs pt-1">
+              <button
+                type="button"
+                disabled={resendCooldownSec > 0}
+                onClick={() => void handleResendCode()}
+                className="text-indigo-400 hover:text-indigo-300 disabled:text-slate-500 cursor-pointer"
+              >
+                {resendCooldownSec > 0
+                  ? l(`重新发送 (${resendCooldownSec}s)`, `Resend (${resendCooldownSec}s)`)
+                  : l('重新发送激活邮件', 'Resend activation email')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingVerifyEmail(null);
+                  setVerifyCode('');
+                  setError('');
+                }}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                {l('返回登录', 'Back to Sign In')}
+              </button>
             </div>
-          )}
+          </form>
+        ) : (
+          <>
+            {/* Guest Quick-Try & Login/Register Switch */}
+            {!requiresSetupAdmin && (guestQuickTryEnabled || publicSignupEnabled) && (
+              <div className="mb-4 space-y-3">
+                {guestQuickTryEnabled && (
+                  <div className="rounded-xl bg-gradient-to-br from-indigo-600/20 via-violet-600/15 to-sky-500/15 border border-indigo-500/35 p-3.5 space-y-2">
+                    <button
+                      type="button"
+                      disabled={guestBusy || busy}
+                      onClick={() => void handleGuestQuickTry()}
+                      className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-sm font-semibold text-white shadow-lg shadow-indigo-900/40 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+                    >
+                      {guestBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-4 h-4" />
+                      )}
+                      <span className="truncate">
+                        {guestBusy
+                          ? l('正在为您分配独立沙箱空间...', 'Setting up your workspace...')
+                          : l('一键免注册体验（独立空间）', 'Try Without Sign-Up')}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
-          <button
-            type="submit"
-            disabled={busy || guestBusy}
-            className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white transition cursor-pointer disabled:opacity-50"
-          >
-            {busy
-              ? l('处理中...', 'Working...')
-              : requiresSetupAdmin
-                ? l('创建管理员并进入系统', 'Create Admin & Enter Workspace')
-                : isRegisterMode
-                  ? guestQuickTryEnabled
-                    ? l('注册并创建我的独立体验空间', 'Create Account & Sandbox')
-                    : l('注册并创建我的组织工作空间', 'Create Account & Workspace')
-                  : l('安全登录', 'Sign In')}
-          </button>
-        </form>
+                {publicSignupEnabled && (
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('login');
+                        setError('');
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        authTab === 'login'
+                          ? 'bg-indigo-600 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {l('已有账号登录', 'Sign In')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('register');
+                        setError('');
+                      }}
+                      className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        authTab === 'register'
+                          ? 'bg-indigo-600 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      {l('注册新账号', 'Create Account')}
+                    </button>
+                  </div>
+                )}
+
+                {demoBanner && (
+                  <div className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    {demoBanner}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 1-Click Google & GitHub OAuth Buttons */}
+            {hasOAuth && (
+              <div className="mb-4 space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  {oauthProviders?.google && (
+                    <a
+                      href={buildOAuthStartUrl('google')}
+                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.4 14.33A7.22 7.22 0 0 1 5.02 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l4-3.09Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l4 3.09A7.16 7.16 0 0 1 12 4.77Z"
+                        />
+                      </svg>
+                      <span>Google</span>
+                    </a>
+                  )}
+                  {oauthProviders?.github && (
+                    <a
+                      href={buildOAuthStartUrl('github')}
+                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
+                    >
+                      <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.07.78 2.16v3.2c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+                      </svg>
+                      <span>GitHub</span>
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                  <div className="h-px flex-1 bg-slate-800" />
+                  <span>{l('或使用邮箱 / 账号继续', 'or continue with email / account')}</span>
+                  <div className="h-px flex-1 bg-slate-800" />
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-3.5">
+              {isRegisterMode ? (
+                <>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">
+                      {l('电子邮箱 *', 'Email Address *')}
+                    </label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                      placeholder="you@company.com"
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">
+                        {l('姓名 / 昵称', 'Display Name')}
+                      </label>
+                      <input
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder={l('如：李达兴', 'e.g. Alice')}
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">
+                        {l('个人短号（选填）', 'Handle (optional)')}
+                      </label>
+                      <input
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder={l('留空自动生成', 'Auto-generated')}
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">
+                      {requiresSetupAdmin
+                        ? l('管理员用户名', 'Admin Username')
+                        : l('邮箱 / 组织账号 / 用户名', 'Email / Org Account / Username')}
+                    </label>
+                    <input
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                      required
+                      placeholder={
+                        requiresSetupAdmin
+                          ? 'admin'
+                          : l('邮箱、daxing@组织标识 或用户名', 'Email, user@org-slug, or username')
+                      }
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  {requiresSetupAdmin && (
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">
+                        {l('显示名称', 'Display Name')}
+                      </label>
+                      <input
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        required
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {l('密码（至少 6 位，scrypt 加密存储）', 'Password (min 6 characters)')}
+                </label>
+                <input
+                  type="password"
+                  autoComplete={requiresSetupAdmin || isRegisterMode ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={6}
+                  placeholder={l('请输入密码', 'Enter password')}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {/* Independent Organization Option on Signup (Default: Create Own Org, decoupled from Username) */}
+              {isRegisterMode && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-indigo-400" />
+                      {l('组织空间设置（与个人账号独立）', 'Organization Setup (Independent)')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setOrgMode('create')}
+                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                        orgMode === 'create'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {l('建我的组织', 'Create Org')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrgMode('join')}
+                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                        orgMode === 'join'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {l('邀请码加入', 'Join Invite')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrgMode('none')}
+                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                        orgMode === 'none'
+                          ? 'bg-slate-700 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {l('暂不建组织', 'Skip for Now')}
+                    </button>
+                  </div>
+
+                  {orgMode === 'create' && (
+                    <input
+                      value={orgName}
+                      onChange={(e) => setOrgName(e.target.value)}
+                      maxLength={60}
+                      placeholder={l('组织名称（选填，如：星织创新实验室）', 'Organization name (optional, e.g. Acme Lab)')}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  )}
+                  {orgMode === 'join' && (
+                    <div className="relative">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={inviteCode}
+                        onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                        required={orgMode === 'join'}
+                        placeholder="NL-XXXX-XXXX"
+                        className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-8 pr-3 py-1.5 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  )}
+                  {orgMode === 'none' && (
+                    <p className="text-[11px] text-slate-400">
+                      {l(
+                        '仅注册个人账号，稍后可随时输入邀请码/跨站邀请加入任意组织或创建自己的组织。',
+                        'Create a personal account first — join any local or federated org or create one later.'
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {shouldShowTurnstile && (
+                <TurnstileWidget
+                  enabled={Boolean(turnstile?.enabled)}
+                  siteKey={turnstile?.siteKey}
+                  resetKey={turnstileResetKey}
+                  onToken={setTurnstileToken}
+                />
+              )}
+
+              {error && (
+                <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy || guestBusy}
+                className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white transition cursor-pointer disabled:opacity-50"
+              >
+                {busy
+                  ? l('处理中...', 'Working...')
+                  : requiresSetupAdmin
+                    ? l('创建管理员并进入系统', 'Create Admin & Enter Workspace')
+                    : isRegisterMode
+                      ? emailVerificationRequired
+                        ? l('注册并发送邮箱激活码', 'Register & Send Activation Code')
+                        : orgMode === 'join'
+                          ? l('注册并直接加入组织', 'Register & Join Organization')
+                          : orgMode === 'none'
+                            ? l('注册个人账号', 'Create Personal Account')
+                            : l('注册并创建我的组织', 'Create Account & Organization')
+                      : l('安全登录', 'Sign In')}
+              </button>
+            </form>
+          </>
+        )}
 
         <div className="mt-5 pt-4 border-t border-slate-800 space-y-2.5 text-[11px] text-slate-400">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
               {l(
-                'HttpOnly + SameSite=Strict 会话保护 · 全操作写入防篡改审计链',
-                'HttpOnly + SameSite=Strict sessions · Tamper-evident SHA-256 audit log'
+                'HttpOnly + SameSite=Strict 会话保护 · 组织数据独立隔离 · 支持跨站联邦互联',
+                'HttpOnly sessions · Autonomous org isolation · Open cross-site federation'
               )}
             </span>
           </div>
