@@ -126,12 +126,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     'zh-CN': {
       title: '星织 · NebulaLoom — AI 原生模块化组织操作系统',
       brandHtml: '星织 · Nebula<em>Loom</em>',
-      nav: { demo: '实机演示', showcase: '六大场景', plugins: '14+ 模块', federation: '星云互联', calculator: '成本对比', download: '客户端下载', liveDemo: '1 秒在线体验 →' },
+      nav: { demo: '实机演示', showcase: '六大场景', plugins: '14+ 模块', federation: '星云互联', calculator: '成本对比', download: '客户端下载', liveDemo: '免费开始使用 →' },
       hero: {
         h1: '官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台',
         sub: '一个统一客户端融合消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。',
         ctaCloud: '10 秒免费建组织（官方云）',
-        ctaSandbox: '1 秒免注册试玩',
+        ctaSandbox: '1 分钟私有自部署',
         ctaDownload: '下载七端客户端',
       },
       paths: [
@@ -188,12 +188,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     'zh-TW': {
       title: '星織 · NebulaLoom — AI 原生模組化組織作業系統',
       brandHtml: '星織 · Nebula<em>Loom</em>',
-      nav: { demo: '實機展示', showcase: '六大場景', plugins: '14+ 模組', federation: '星雲互聯', calculator: '成本對比', download: '用戶端下載', liveDemo: '1 秒線上體驗 →' },
+      nav: { demo: '實機展示', showcase: '六大場景', plugins: '14+ 模組', federation: '星雲互聯', calculator: '成本對比', download: '用戶端下載', liveDemo: '免費開始使用 →' },
       hero: {
         h1: '官方雲端開箱即用，亦可 1 分鐘私有自部署的 AI 協作平台',
         sub: '單一用戶端整合團隊訊息、協同文件與真公式試算表、免登入掃碼高畫質會議、零程式碼 AI 外掛工坊與多主體 OpenClaw 智慧體。10 秒雲端建組織或 1 分鐘 Docker 私有部署，並透過加密聯邦跨站互聯。',
         ctaCloud: '10 秒免費建組織（官方雲）',
-        ctaSandbox: '1 秒免註冊試玩',
+        ctaSandbox: '1 分鐘私有自部署',
         ctaDownload: '下載七端用戶端',
       },
       paths: [
@@ -250,12 +250,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ja: {
       title: 'NebulaLoom — AI ネイティブ・モジュラー協働ワークスペース',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'デモ動画', showcase: '6 つの機能', plugins: '14+ モジュール', federation: 'フェデレーション', calculator: 'コスト比較', download: 'ダウンロード', liveDemo: '1 秒ライブ体験 →' },
+      nav: { demo: 'デモ動画', showcase: '6 つの機能', plugins: '14+ モジュール', federation: 'フェデレーション', calculator: 'コスト比較', download: 'ダウンロード', liveDemo: '無料で始める →' },
       hero: {
         h1: 'クラウドで 10 秒開始、1 分で自社構築できる AI 協働プラットフォーム',
         sub: 'メッセージ、ドキュメント・数式対応 Excel、ログイン不要の QR ビデオ会議、ノーコード AI プラグインスタジオ、マルチオーナー OpenClaw エージェントを単一アプリに統合。クラウドでもオンプレミスでも、暗号化フェデレーションで安全につながります。',
         ctaCloud: '無料でクラウド組織を作成',
-        ctaSandbox: '1 秒登録なしサンドボックス',
+        ctaSandbox: '1 分セルフホスト構築',
         ctaDownload: 'クライアントをダウンロード',
       },
       paths: [
@@ -312,12 +312,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ko: {
       title: 'NebulaLoom — AI 네이티브 모듈형 조직 협업 운영체제',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: '실기 데모', showcase: '6대 핵심 시나리오', plugins: '14+ 모듈', federation: '크로스사이트 연합', calculator: '비용 비교', download: '다운로드', liveDemo: '1초 무료 체험 →' },
+      nav: { demo: '실기 데모', showcase: '6대 핵심 시나리오', plugins: '14+ 모듈', federation: '크로스사이트 연합', calculator: '비용 비교', download: '다운로드', liveDemo: '무료로 시작 →' },
       hero: {
         h1: '클라우드에서 10초 시작, 1분 만에 자체 호스팅하는 AI 협업 플랫폼',
         sub: '팀 메시징, 협업 문서 및 수식 지원 Excel, 로그인 없는 QR 화상 회의, 노코드 AI 플러그인 스튜디오, 멀티 오너 OpenClaw 에이전트를 하나의 클라이언트에 통합했습니다. 클라우드 또는 사내 서버에서 암호화 연합으로 안전하게 연결하세요.',
         ctaCloud: '10초 무료 클라우드 워크스페이스',
-        ctaSandbox: '1초 가입 없는 샌드박스 체험',
+        ctaSandbox: '1분 자체 호스팅',
         ctaDownload: '클라이언트 다운로드',
       },
       paths: [
@@ -374,12 +374,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     id: {
       title: 'NebulaLoom — OS Kolaborasi Organisasi Modular Berbasis AI',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Demo Video', showcase: '6 Fitur Utama', plugins: '14+ Modul', federation: 'Federasi', calculator: 'Hitung Biaya', download: 'Unduh', liveDemo: 'Coba 1 Detik →' },
+      nav: { demo: 'Demo Video', showcase: '6 Fitur Utama', plugins: '14+ Modul', federation: 'Federasi', calculator: 'Hitung Biaya', download: 'Unduh', liveDemo: 'Mulai Gratis →' },
       hero: {
         h1: 'Kolaborasi Modular Berbasis AI — Siap di Cloud atau Self-Host 1 Menit',
         sub: 'Satu aplikasi terpadu untuk pesan tim, dokumen & Excel rumus nyata, rapat video QR tanpa login di Chrome, Studio Plugin AI tanpa kode, serta agen OpenClaw multi-pemilik. Mulai di cloud dalam 10 detik atau deploy mandiri dengan federasi terenkripsi.',
         ctaCloud: 'Buat Ruang Kerja Cloud Gratis',
-        ctaSandbox: 'Sandbox Instan 1 Detik',
+        ctaSandbox: 'Self-Host 1 Menit',
         ctaDownload: 'Unduh Aplikasi',
       },
       paths: [
@@ -436,12 +436,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     hi: {
       title: 'NebulaLoom — AI-नेटिव मॉड्यूलर संगठन सहयोग प्लेटफ़ॉर्म',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'डेमो वीडियो', showcase: '6 मुख्य दृश्य', plugins: '14+ मॉड्यूल', federation: 'फ़ेडरेशन', calculator: 'लागत तुलना', download: 'डाउनलोड', liveDemo: '1-सेकंड लाइव डेमो →' },
+      nav: { demo: 'डेमो वीडियो', showcase: '6 मुख्य दृश्य', plugins: '14+ मॉड्यूल', federation: 'फ़ेडरेशन', calculator: 'लागत तुलना', download: 'डाउनलोड', liveDemo: 'मुफ़्त शुरू करें →' },
       hero: {
         h1: 'AI-नेटिव मॉड्यूलर सहयोग — क्लाउड पर तुरंत या 1 मिनट में सेल्फ़-होस्ट',
         sub: 'एक ही ऐप में टीम चैट, सहयोगी दस्तावेज़ व फ़ॉर्मूला Excel, बिना लॉगिन Chrome QR वीडियो मीटिंग्स, ज़ीरो-कोड AI प्लगइन स्टूडियो और मल्टी-ओनर OpenClaw एजेंट्स। 10 सेकंड में क्लाउड वर्कस्पेस बनाएँ या 1 मिनट में अपना सर्वर होस्ट करें।',
         ctaCloud: 'मुफ़्त क्लाउड वर्कस्पेस बनाएँ',
-        ctaSandbox: '1-सेकंड बिना साइन-अप डेमो',
+        ctaSandbox: '1-मिनट सेल्फ़-होस्टिंग',
         ctaDownload: 'ऐप डाउनलोड करें',
       },
       paths: [
@@ -498,12 +498,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ru: {
       title: 'NebulaLoom — AI-нативная модульная платформа для совместной работы',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Видео-демо', showcase: '6 сценариев', plugins: '14+ модулей', federation: 'Федерация', calculator: 'Сравнение TCO', download: 'Скачать', liveDemo: 'Демо за 1 сек →' },
+      nav: { demo: 'Видео-демо', showcase: '6 сценариев', plugins: '14+ модулей', federation: 'Федерация', calculator: 'Сравнение TCO', download: 'Скачать', liveDemo: 'Начать бесплатно →' },
       hero: {
         h1: 'AI-нативная модульная платформа — готова в облаке или Self-Host за 1 минуту',
         sub: 'Единый клиент для командного чата, совместных документов и Excel с формулами, HD-встреч по QR в Chrome без регистрации, ИИ-студии плагинов без кода и мульти-владельческих агентов OpenClaw. Облако за 10 секунд или свой сервер с шифрованной федерацией.',
         ctaCloud: 'Создать бесплатное облако',
-        ctaSandbox: 'Песочница без регистрации',
+        ctaSandbox: 'Self-Host за 1 минуту',
         ctaDownload: 'Скачать клиенты',
       },
       paths: [
@@ -560,12 +560,12 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     en: {
       title: 'NebulaLoom — AI-Native Modular Organization OS',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Demo', showcase: '6 Workflows', plugins: '14+ Modules', federation: 'Federation', calculator: 'TCO', download: 'Download', liveDemo: 'Live Demo →' },
+      nav: { demo: 'Demo', showcase: '6 Workflows', plugins: '14+ Modules', federation: 'Federation', calculator: 'TCO', download: 'Download', liveDemo: 'Start Free →' },
       hero: {
         h1: 'AI-Native Modular Collaboration — Cloud Ready or 1-Min Self-Hosted',
         sub: 'One unified client for team messaging, collaborative docs & formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or self-host in 1 minute — and connect across organizations via encrypted federation.',
         ctaCloud: 'Create Free Cloud Workspace',
-        ctaSandbox: '1-Sec Instant Sandbox',
+        ctaSandbox: '1-Min Self-Hosting',
         ctaDownload: 'Download Clients',
       },
       paths: [

@@ -1080,7 +1080,7 @@ export function SettingsView({
               }}
               className="px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] text-indigo-300 cursor-pointer"
             >
-              {l('填入官方体验服', 'Use Demo URL')}
+              {l('填入官方云地址', 'Use Official Cloud')}
             </button>
           </div>
         </form>

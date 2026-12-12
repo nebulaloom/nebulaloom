@@ -14,12 +14,12 @@
 
 <p>
   <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.12-4F46E5?style=flat-square" /></a>
-  <a href="https://test.nebulaloom.com"><img alt="Live Demo" src="https://img.shields.io/badge/live_demo-test.nebulaloom.com-059669?style=flat-square" /></a>
+  <a href="https://app.nebulaloom.com"><img alt="Official Cloud" src="https://img.shields.io/badge/cloud-app.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
 </p>
 
-**English** · [简体中文](./README.zh-CN.md) · [Website](https://nebulaloom.com) · [Live Demo](https://test.nebulaloom.com) · [Plugin Hub](https://hub.nebulaloom.com) · [Clients](./docs/CLIENTS.md) · [Self-Hosting](./docs/SELF_HOSTING.md) · [Commercial License](./COMMERCIAL-LICENSE.md)
+**English** · [简体中文](./README.zh-CN.md) · [Website](https://nebulaloom.com) · [Official Cloud](https://app.nebulaloom.com) · [Plugin Hub](https://hub.nebulaloom.com) · [Clients](./docs/CLIENTS.md) · [Self-Hosting](./docs/SELF_HOSTING.md) · [Commercial License](./COMMERCIAL-LICENSE.md)
 
 </div>
 
@@ -101,9 +101,9 @@ Start on your laptop with **zero external databases**, or deploy straight to pro
 </picture>
 </div>
 
-### Option 1 · Try Online (No Install)
+### Option 1 · Official Multi-Org Cloud (No Install)
 
-- **Multi-Tenant Live Sandbox**: [https://test.nebulaloom.com](https://test.nebulaloom.com)
+- **Official Cloud Workspace**: [https://app.nebulaloom.com](https://app.nebulaloom.com) (Create a free persistent organization with Google, GitHub, or email)
 - **Official Plugin Hub**: [https://hub.nebulaloom.com](https://hub.nebulaloom.com)
 
 ### Option 2 · Docker Compose (Self-Hosting)

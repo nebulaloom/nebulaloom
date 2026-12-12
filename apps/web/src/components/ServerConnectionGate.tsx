@@ -79,8 +79,8 @@ export function ServerConnectionGate({
     } catch {
       throw new Error(
         l(
-          `「${raw.trim()}」不是有效的服务器地址。请输入如 https://test.nebulaloom.com 的域名，或先点击上方「官方体验集群」后再输入账号密码登录。`,
-          `"${raw.trim()}" is not a valid server URL. Enter a domain like https://test.nebulaloom.com, or tap Official Demo Server above before entering your account credentials.`
+          `「${raw.trim()}」不是有效的服务器地址。请输入如 https://app.nebulaloom.com 的域名，或先点击上方「官方云工作台」后再输入账号密码登录。`,
+          `"${raw.trim()}" is not a valid server URL. Enter a domain like https://app.nebulaloom.com, or tap Official Cloud above before entering your account credentials.`
         )
       );
     }
@@ -313,7 +313,7 @@ export function ServerConnectionGate({
               onClick={() =>
                 void handleConnectUrl(
                   OFFICIAL_DEMO_SERVER.url,
-                  l('NebulaLoom 官方体验集群', OFFICIAL_DEMO_SERVER.name)
+                  l('NebulaLoom 官方云工作台', OFFICIAL_DEMO_SERVER.name)
                 )
               }
               className="flex items-center justify-between gap-2.5 p-3.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/50 text-left transition cursor-pointer disabled:opacity-50"
@@ -322,10 +322,10 @@ export function ServerConnectionGate({
                 <Wifi className="w-4 h-4 text-indigo-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-white truncate">
-                    {l('官方体验集群', 'Official Demo Server')}
+                    {l('官方云工作台', 'Official Cloud')}
                   </div>
                   <div className="text-[11px] font-mono text-indigo-300 truncate">
-                    test.nebulaloom.com
+                    app.nebulaloom.com
                   </div>
                 </div>
               </div>

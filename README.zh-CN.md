@@ -14,12 +14,12 @@
 
 <p>
   <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v0.1.12-4F46E5?style=flat-square" /></a>
-  <a href="https://test.nebulaloom.com"><img alt="在线体验" src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-test.nebulaloom.com-059669?style=flat-square" /></a>
+  <a href="https://app.nebulaloom.com"><img alt="官方云端" src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E4%BA%91%E7%AB%AF-app.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="支持平台" src="https://img.shields.io/badge/%E5%85%A8%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="授权协议" src="https://img.shields.io/badge/%E6%8E%88%E6%9D%83-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
 </p>
 
-[English](./README.md) · **简体中文** · [官方网站](https://nebulaloom.com) · [在线体验](https://test.nebulaloom.com) · [插件市场 Hub](https://hub.nebulaloom.com) · [客户端指南](./docs/CLIENTS.md) · [自部署指南](./docs/SELF_HOSTING.md) · [商业授权](./COMMERCIAL-LICENSE.md)
+[English](./README.md) · **简体中文** · [官方网站](https://nebulaloom.com) · [官方云站](https://app.nebulaloom.com) · [插件市场 Hub](https://hub.nebulaloom.com) · [客户端指南](./docs/CLIENTS.md) · [自部署指南](./docs/SELF_HOSTING.md) · [商业授权](./COMMERCIAL-LICENSE.md)
 
 </div>
 
@@ -101,9 +101,9 @@ NebulaLoom 的所有业务能力都基于开源 **MIT 协议插件 SDK（`@nebul
 </picture>
 </div>
 
-### 方式一 · 直接在线体验（免安装）
+### 方式一 · 官方多组织云端开箱即用（免安装）
 
-- **公开多租户体验环境**：[https://test.nebulaloom.com](https://test.nebulaloom.com)
+- **官方云工作台**：[https://app.nebulaloom.com](https://app.nebulaloom.com)（支持 Google / GitHub / 邮箱 10 秒建组织，持久化可用）
 - **官方插件市场 Hub**：[https://hub.nebulaloom.com](https://hub.nebulaloom.com)
 
 ### 方式二 · Docker Compose 一键自部署（推荐）

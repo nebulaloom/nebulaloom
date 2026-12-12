@@ -28,10 +28,12 @@ export interface ServerHealthInfo {
   latencyMs?: number;
 }
 
-export const OFFICIAL_DEMO_SERVER = {
-  name: 'NebulaLoom Cloud Demo',
-  url: 'https://test.nebulaloom.com',
+export const OFFICIAL_CLOUD_SERVER = {
+  name: 'NebulaLoom Official Cloud',
+  url: 'https://app.nebulaloom.com',
 } as const;
+
+export const OFFICIAL_DEMO_SERVER = OFFICIAL_CLOUD_SERVER;
 
 const PROFILES_KEY = 'nebulaloom_server_profiles_v1';
 const ACTIVE_ID_KEY = 'nebulaloom_active_server_id_v1';
