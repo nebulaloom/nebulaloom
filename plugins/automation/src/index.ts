@@ -593,6 +593,14 @@ export const automationPlugin = definePlugin({
       }
     };
 
+    const resolveWorkspaceChannelId = (raw: unknown, workspaceId?: string): string => {
+      const ws = workspaceId || 'ws_default';
+      const wsGeneral = ws === 'ws_default' ? 'chn_general' : `chn_general_${ws}`;
+      const val = String(raw ?? '').trim();
+      if (!val || (val === 'chn_general' && ws !== 'ws_default')) return wsGeneral;
+      return val;
+    };
+
     const executePluginActionStep = async (
       step: AutomationStep,
       resolvedCfg: Record<string, unknown>,
@@ -604,7 +612,7 @@ export const automationPlugin = definePlugin({
       const preset = String(resolvedCfg.preset ?? 'plugin.invoke').trim();
 
       if (preset === 'im.send_message') {
-        const channelId = String(resolvedCfg.channelId ?? 'chn_general').trim() || 'chn_general';
+        const channelId = resolveWorkspaceChannelId(resolvedCfg.channelId, principal.workspaceId);
         const text =
           extractReadableText(resolvedCfg.text) ||
           extractReadableText(resolvedCfg.content) ||
@@ -625,7 +633,7 @@ export const automationPlugin = definePlugin({
       }
 
       if (preset === 'im.send_card') {
-        const channelId = String(resolvedCfg.channelId ?? 'chn_general').trim() || 'chn_general';
+        const channelId = resolveWorkspaceChannelId(resolvedCfg.channelId, principal.workspaceId);
         const title = String(resolvedCfg.title ?? step.name).trim();
         const subtitle = String(resolvedCfg.subtitle ?? '由 NebulaLoom 自动化流推送').trim();
         const summary =
@@ -1010,7 +1018,7 @@ export const automationPlugin = definePlugin({
             }
           } else if (step.kind === 'approval_gate') {
             const resolved = resolveTemplates(step.config, scope);
-            const channelId = String(resolved.channelId ?? 'chn_general').trim() || 'chn_general';
+            const channelId = resolveWorkspaceChannelId(resolved.channelId, principal.workspaceId);
             const title = String(resolved.title ?? `人工确认：${flow.name}`).trim();
             const summary = String(resolved.summary ?? '请确认是否继续执行该自动化流程。').trim();
 

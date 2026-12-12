@@ -392,7 +392,7 @@ export function AutomationTaskHub({
   const [useSandbox, setUseSandbox] = useState(true);
   const [useKnowledgeBase, setUseKnowledgeBase] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<string[]>(['tasks', 'im']);
-  const [selectedChannelId, setSelectedChannelId] = useState<string>('chn_general');
+  const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [triggerOverride, setTriggerOverride] = useState<HubTriggerType | 'auto'>('auto');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);

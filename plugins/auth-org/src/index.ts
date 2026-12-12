@@ -894,17 +894,25 @@ export const authOrgPlugin = definePlugin({
       password: string;
       isGuest: boolean;
     }): Promise<PublicSignupSessionResult> => {
+      const cfg = readPublicDemoConfig();
+      const isPermanentCloudOrg = !opts.isGuest && cfg.deploymentMode === 'cloud-multi-tenant';
       const id = `usr_${randomUUID().slice(0, 10)}`;
       const hash = hashPassword(opts.password);
       const wsId = `ws_${randomUUID().slice(0, 8)}`;
-      const wsName = `${opts.displayName} 的体验空间`.slice(0, 60);
-      const slug = `sandbox-${opts.username.replace(/[^a-z0-9]+/g, '-').slice(0, 18)}-${randomUUID().slice(0, 5)}`;
+      const wsName = (
+        isPermanentCloudOrg ? `${opts.displayName} 的工作空间` : `${opts.displayName} 的体验空间`
+      ).slice(0, 60);
+      const slugPrefix = isPermanentCloudOrg ? 'org' : 'sandbox';
+      const slug = `${slugPrefix}-${opts.username.replace(/[^a-z0-9]+/g, '-').slice(0, 18)}-${randomUUID().slice(0, 5)}`;
+      const wsDesc = isPermanentCloudOrg
+        ? '独立组织工作空间 · 支持组织级独立插件、BYOK 密钥与严格数据隔离'
+        : '个人独立隔离体验空间 · 可邀请好友加入联调，与其他体验者数据严格隔离';
       const inviteCode = generateInviteCode();
 
       await ctx.db.query(
         `INSERT INTO workspaces (id, slug, name, description, owner_user_id, invite_code, status)
-         VALUES ($1, $2, $3, '个人独立隔离体验空间 · 可邀请好友加入联调，与其他体验者数据严格隔离', $4, $5, 'active')`,
-        [wsId, slug, wsName, id, inviteCode]
+         VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+        [wsId, slug, wsName, wsDesc, id, inviteCode]
       );
       await seedWorkspaceBaseline(wsId, wsName);
       await syncNewPluginDefaultPermissions(wsId);

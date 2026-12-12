@@ -111,7 +111,6 @@ export function CustomPluginView({
       await invokePluginAction(pluginId, 'create_record', {
         title: legacyTitle.trim(),
         details: legacyDetails.trim(),
-        channelId: 'chn_general',
       });
       setLegacyTitle('');
       setLegacyDetails('');

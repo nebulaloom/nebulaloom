@@ -1329,7 +1329,14 @@ export const mailPlugin = definePlugin({
     ctx.actions.register('share_to_chat', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'mail.read');
       const messageId = String(payload.messageId ?? '').trim();
-      const channelId = String(payload.channelId ?? 'chn_general').trim();
+      const defaultChannel =
+        principal.workspaceId === 'ws_default'
+          ? 'chn_general'
+          : `chn_general_${principal.workspaceId}`;
+      const rawCh = String(payload.channelId ?? '').trim();
+      const channelId = !rawCh || (rawCh === 'chn_general' && principal.workspaceId !== 'ws_default')
+        ? defaultChannel
+        : rawCh;
       const msg = await assertCanAccessMessage(messageId, principal);
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (!messaging) throw new Error('团队消息插件未启用');

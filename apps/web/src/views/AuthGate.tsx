@@ -370,7 +370,9 @@ export function AuthGate({
               : requiresSetupAdmin
                 ? l('创建管理员并进入系统', 'Create Admin & Enter Workspace')
                 : isRegisterMode
-                  ? l('注册并创建我的独立体验空间', 'Create Account & Workspace')
+                  ? guestQuickTryEnabled
+                    ? l('注册并创建我的独立体验空间', 'Create Account & Sandbox')
+                    : l('注册并创建我的组织工作空间', 'Create Account & Workspace')
                   : l('安全登录', 'Sign In')}
           </button>
         </form>

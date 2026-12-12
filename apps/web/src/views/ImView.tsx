@@ -330,6 +330,9 @@ export function ImView({
 }) {
   const { l, isEn, localizeSlotLabel, localizeText } = useI18n();
   const currentUserId = bootstrap.principal?.id ?? '';
+  const currentWorkspaceId = bootstrap.principal?.workspaceId || 'ws_default';
+  const defaultWorkspaceGeneralChannelId =
+    currentWorkspaceId === 'ws_default' ? 'chn_general' : `chn_general_${currentWorkspaceId}`;
   const isAdmin = Boolean(
     bootstrap.principal?.permissions.includes('*') ||
       bootstrap.principal?.permissions.includes('im.settings.manage') ||
@@ -360,13 +363,24 @@ export function ImView({
   const [candidates, setCandidates] = useState<CandidateUser[]>(
     () => readHotCache<CandidateUser[]>('im:candidates', currentUserId) ?? []
   );
-  const [activeChannelId, setActiveChannelId] = useState<string>(initialChannelId || 'chn_general');
+  const [activeChannelId, setActiveChannelId] = useState<string>(
+    () =>
+      initialChannelId ||
+      readHotCache<Channel[]>('im:channels', currentUserId)?.[0]?.id ||
+      defaultWorkspaceGeneralChannelId
+  );
   const [messages, setMessages] = useState<Message[]>(() => {
-    const initId = initialChannelId || 'chn_general';
+    const initId =
+      initialChannelId ||
+      readHotCache<Channel[]>('im:channels', currentUserId)?.[0]?.id ||
+      defaultWorkspaceGeneralChannelId;
     return readMemoryCache<ChannelCacheEntry>(`im:msgs:${initId}`, currentUserId)?.messages ?? [];
   });
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(() => {
-    const initId = initialChannelId || 'chn_general';
+    const initId =
+      initialChannelId ||
+      readHotCache<Channel[]>('im:channels', currentUserId)?.[0]?.id ||
+      defaultWorkspaceGeneralChannelId;
     return readMemoryCache<ChannelCacheEntry>(`im:msgs:${initId}`, currentUserId)?.hasMore ?? false;
   });
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -773,8 +787,8 @@ export function ImView({
         const ta = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
         const tb = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
         if (tb !== ta) return tb - ta;
-        if (a.id === 'chn_general') return -1;
-        if (b.id === 'chn_general') return 1;
+        if (a.id === defaultWorkspaceGeneralChannelId) return -1;
+        if (b.id === defaultWorkspaceGeneralChannelId) return 1;
         return a.name.localeCompare(b.name);
       });
       writeHotCache('im:channels', updated, currentUserId);

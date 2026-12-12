@@ -62,7 +62,6 @@ export function OaView({
           title: title.trim(),
           amount: Number(amount || 0),
           reason: reason.trim(),
-          channelId: 'chn_general',
         }
       );
       setTitle('');

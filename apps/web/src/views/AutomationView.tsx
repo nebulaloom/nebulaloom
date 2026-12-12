@@ -143,7 +143,7 @@ const STEP_META: Record<
     color: 'border-indigo-500/40 bg-indigo-950/25 text-indigo-300',
     defaultConfig: (l) => ({
       preset: 'im.send_card',
-      channelId: 'chn_general',
+      channelId: '',
       title: l('自动化流执行播报', 'Automation Flow Digest'),
       summary: '{{prev.summary}}',
       badge: l('自动化', 'Automation'),
@@ -191,7 +191,7 @@ const STEP_META: Record<
     labelEn: 'Approval Gate',
     color: 'border-rose-500/40 bg-rose-950/20 text-rose-300',
     defaultConfig: (l) => ({
-      channelId: 'chn_general',
+      channelId: '',
       title: l('请确认是否继续执行自动化任务', 'Confirm to continue automation task'),
       summary: '{{prev.summary}}',
     }),
@@ -1318,20 +1318,18 @@ export function AutomationView({
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <select
                                   disabled={!canManage}
-                                  value={String(step.config.channelId ?? 'chn_general')}
+                                  value={String(step.config.channelId ?? '')}
                                   onChange={(e) => updateStepConfig(idx, 'channelId', e.target.value)}
                                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                                 >
-                                  <option value="chn_general">
-                                    {l('全员协同群 (chn_general)', 'Team Lobby (chn_general)')}
+                                  <option value="">
+                                    {l('当前团队全员协同群（默认）', 'Team Lobby (Default)')}
                                   </option>
-                                  {channels
-                                    .filter((c) => c.id !== 'chn_general')
-                                    .map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {localizeText(c.name)}
-                                      </option>
-                                    ))}
+                                  {channels.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {localizeText(c.name)}
+                                    </option>
+                                  ))}
                                 </select>
                                 {step.config.preset === 'im.send_card' && (
                                   <input
@@ -1630,20 +1628,18 @@ export function AutomationView({
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                             <select
                               disabled={!canManage}
-                              value={String(step.config.channelId ?? 'chn_general')}
+                              value={String(step.config.channelId ?? '')}
                               onChange={(e) => updateStepConfig(idx, 'channelId', e.target.value)}
                               className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                             >
-                              <option value="chn_general">
-                                {l('全员协同群 (chn_general)', 'Team Lobby (chn_general)')}
+                              <option value="">
+                                {l('当前团队全员协同群（默认）', 'Team Lobby (Default)')}
                               </option>
-                              {channels
-                                .filter((c) => c.id !== 'chn_general')
-                                .map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {localizeText(c.name)}
-                                  </option>
-                                ))}
+                              {channels.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {localizeText(c.name)}
+                                </option>
+                              ))}
                             </select>
                             <input
                               disabled={!canManage}
