@@ -1,5 +1,5 @@
-import {readSiteMetadata,stableVersion} from './maintenance.js';
-import { existsSync, readFileSync } from 'node:fs';
+import {approvedUpgrade,readSiteMetadata,stableVersion} from './maintenance.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -110,6 +110,7 @@ export interface CreateServerOptions {
   clientUpdateBaseUrl?: string;
   updateCdnBaseUrl?: string;
   clientUpdateDir?: string;
+  upgradeQueueDir?: string;
   /** One-shot startup admin password reset (env NEBULALOOM_RESET_ADMIN_PASSWORD) */
   resetAdminPassword?: string;
   /** Optional target username for startup password reset (env NEBULALOOM_RESET_ADMIN_USERNAME, default admin) */
@@ -175,7 +176,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.7.0';
+    return '1.8.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -743,20 +744,37 @@ export async function createNebulaLoomServer(
 
   const serverRegion = (process.env.NEBULALOOM_REGION ?? '').trim() || 'default';
 
-  app.get('/api/admin/server-update/check', async (c) => {
+  app.on(['GET','POST'], '/api/admin/server-update/:operation', async (c) => {
     try {
       c.header('Cache-Control','private, no-store');
       const principal=await requirePrincipal(c);
       if (!principal.isServerAdmin && !principal.isLocalSingleUser) return c.json({error:'仅站点管理员可查看'},403);
       assertServerSuperAdmin(principal,'检查站点升级');
+      const apply=c.req.method==='POST';
+      if(c.req.param('operation')!==(apply?'apply':'check'))return c.json({error:'Not found'},404);
       const metadata=readSiteMetadata(clientUpdateDir);
-      const target=c.req.query('target') ?? metadata.mirrorVersion ?? serverVersion;
-      if (!stableVersion.test(target)) return c.json({error:'请输入稳定版本号，例如 1.4.0'},400);
+      if(apply && (!principal.isServerAdmin || principal.isLocalSingleUser ||
+          !c.req.header('content-type')?.startsWith('application/json'))) return c.json({error:'需要登录站点管理员账号'},403);
+      const body=apply?await c.req.json<{target?:string;confirm?:string}>():{};
+      const target=apply?body.target:(c.req.query('target') ?? metadata.mirrorVersion ?? serverVersion);
+      if (typeof target!=='string'|| !stableVersion.test(target)) return c.json({error:'请输入稳定版本号'},400);
       const incompatible=kernel.listPlugins().filter(p=>p.status==='enabled' &&
         !satisfiesSemverRange(target,p.manifest.minCoreVersion || '*')).map(p=>p.manifest.id);
+      const upgradeAvailable=compareSemver(target,serverVersion)>0;
+      const majorChange=target.split('.')[0]!==serverVersion.split('.')[0];
+      const approval=approvedUpgrade(options.upgradeQueueDir,serverVersion,target);
+      const canApply=Boolean(approval && !approval.queued && principal.isServerAdmin && !principal.isLocalSingleUser &&
+        upgradeAvailable && !majorChange && !incompatible.length && metadata.backup?.fresh && metadata.backup.kind==='pg_dump');
+      if(apply){
+        if(!canApply || !approval || body.confirm!==target)return c.json({error:'升级条件已变化，请重新检查'},409);
+        await kernel.audit.record({workspaceId:principal.workspaceId,actorId:principal.id,actorType:'user',
+          action:'site.upgrade.request',resource:target,decision:'allow',metadata:{from:serverVersion}});
+        try { writeFileSync(approval.path,'ready\n',{flag:'wx',mode:0o600}); }
+        catch {return c.json({error:'升级已提交或队列不可写，请重新检查'},409);}
+        return c.json({queued:true,target},202);
+      }
       return c.json({version:serverVersion,target,...metadata,protocolVersion,minClientVersion,
-        upgradeAvailable:compareSemver(target,serverVersion)>0,majorChange:target.split('.')[0]!==serverVersion.split('.')[0],
-        incompatible,canApply:false,db:kernel.db.backend.driverName,storage:kernel.storage.driverName});
+        upgradeAvailable,majorChange,incompatible,canApply,queued:!!approval?.queued,db:kernel.db.backend.driverName,storage:kernel.storage.driverName});
     } catch (err) { return handleError(c, err); }
   });
 

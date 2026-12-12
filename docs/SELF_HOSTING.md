@@ -132,3 +132,12 @@ server {
 - **数据目录**：单机版所有数据位于容器 `/data` 卷（`pgdata/` 数据库 + `blobs/` 文件存储）。升级镜像时请务必保留该持久化卷与 `.env` 中的 `NEBULALOOM_VAULT_MASTER_KEY`（丢失主密钥将导致 Vault 中已加密保存的模型/会议密钥无法解密）。
 - **安全模式恢复**：如果安装了异常第三方插件导致启动异常，可通过 `NEBULALOOM_SAFE_MODE=true`（或命令行 `--safe-mode`）启动，内核将仅启用官方核心插件，便于管理员在「插件与安全中心」中停用或隔离问题插件。
 - **零数据锁定**：每个已启用插件均支持在「插件与安全中心」一键导出标准 JSON 业务数据。
+
+## v1.8 · Managed upgrade confirmation (opt-in)
+
+Only for reviewed Linux cloud-ha Compose installations using PostgreSQL. Other installations remain read-only. Never expose a Docker socket to the server. Keep the deployment scripts, `.env`, Docker credentials, backups and image selection on the operator host. The web service must not have write access to those paths.
+
+1. Compare and merge the three `deploy/cloud-ha/scripts` files with host customizations. Make a separate copy of the configuration, keys, database and object store and rehearse a restore. The script verifies a PostgreSQL archive listing, not a full restore.
+2. Bind only a dedicated empty directory (`/opt/nebulaloom-cloud/upgrade-queue`, writable by the container's node user) to `/run/nl-upgrade` on `nebulaloom-cloud`. Set `NEBULALOOM_UPGRADE_QUEUE_DIR=/run/nl-upgrade` in that container. Keep the updates mount read-only and separate. Never mount the host stack directory or use a public web directory as the queue. Restart the application at a maintenance window.
+3. Verify and preload a version-specific image. The operator must trust it and the writable queue's application container; the queue is a trigger, not an authentication boundary against a compromised container. Run `bash scripts/arm-upgrade.sh nebulaloom-app:1.9.0 1.9.0` (example only) on the host for a single 10-minute window. This authorizes exactly the chosen local image, not a client-supplied command. Make sure no other deployment is running.
+4. A signed-in site administrator opens Settings → Site maintenance, enters the target, checks plugin compatibility and backup age, then types the target version again. Refresh after reconnection. HTTP 202 means queued **only**. Verify `/api/health`, logs and the actual version. The host attempts image rollback on failed health checks. Do not downgrade through incompatible database migrations. Nothing runs permanently; an expired window needs fresh operator approval.

@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.8.0] - 2026-12-13
+
+- 站点管理员可在设置中确认主机维护者预先批准的升级。默认只读，要求近期备份、插件兼容、同主版本以及人工输入目标版本。
+- 仅适用于已配置的 Linux cloud-ha 主机。升级请求与升级成功分开显示；健康检查会验证实际版本，失败尝试回退。
+
 ## [v1.7.0] - 2026-12-13
 
 - 知识空间管理员可为本站跨组织好友建立限时项目资料授权，明确勾选最多 100 份文档，默认只读，支持整组撤销。

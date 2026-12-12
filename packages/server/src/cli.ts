@@ -116,6 +116,7 @@ async function main() {
     corsOrigins,
     updateCdnBaseUrl: process.env.NEBULALOOM_UPDATE_CDN_BASE,
     clientUpdateDir: process.env.NEBULALOOM_CLIENT_UPDATE_DIR,
+    upgradeQueueDir: process.env.NEBULALOOM_UPGRADE_QUEUE_DIR,
     opsDomain: process.env.NEBULALOOM_OPS_DOMAIN,
     opsStrictHost: /^(1|true|yes|on)$/i.test((process.env.NEBULALOOM_OPS_STRICT_HOST ?? '').trim()),
     enableLocalAdminSocket: true,

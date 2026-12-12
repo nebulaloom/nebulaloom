@@ -19,7 +19,7 @@ rollback(){ trap - ERR; echo 'Restoring previous app image' >&2; apply "$previou
 trap rollback ERR
 apply "$NEW_IMAGE"
 for i in {1..40};do
-  if docker exec nebulaloom-cloud node -e "fetch('http://127.0.0.1:3100/api/health').then(r=>r.json()).then(d=>process.exit(d.ok&&d.dbDriver==='postgres'?0:1))" 2>/dev/null;then
+  if docker exec -e EXPECTED_VERSION="${EXPECTED_VERSION:-}" nebulaloom-cloud node -e "fetch('http://127.0.0.1:3100/api/health').then(r=>r.json()).then(d=>process.exit(d.ok&&d.dbDriver==='postgres'&&(!process.env.EXPECTED_VERSION||d.version===process.env.EXPECTED_VERSION)?0:1))" 2>/dev/null;then
     mv .upgrade-lock/next .env
     trap - ERR
     echo 'Application healthy. Database, storage and hub containers unchanged.'
