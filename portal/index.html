@@ -1950,16 +1950,26 @@
         } catch {}
       });
 
-      // Dynamically resolve latest GitHub Release assets for 1-click download
+      // Dynamically resolve latest GitHub Release assets for 1-click download (never downgrade badge below deployed version)
+      function cmpSemverTag(a, b) {
+        const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+        const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+        for (let i = 0; i < 3; i++) {
+          if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        }
+        return 0;
+      }
       fetch('https://api.github.com/repos/nebulaloom/nebulaloom/releases/latest', {
         headers: { Accept: 'application/vnd.github+json' },
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((rel) => {
           if (!rel || !Array.isArray(rel.assets) || !rel.tag_name) return;
-          latestTag = rel.tag_name;
-          if (releaseBadge) {
-            releaseBadge.textContent = I18N.buildBadge(getOpt().ui, latestTag);
+          if (cmpSemverTag(rel.tag_name, latestTag) >= 0) {
+            latestTag = rel.tag_name;
+            if (releaseBadge) {
+              releaseBadge.textContent = I18N.buildBadge(getOpt().ui, latestTag);
+            }
           }
           const findAsset = (suffix) => rel.assets.find((a) => typeof a.name === 'string' && a.name.endsWith(suffix));
           const map = [
