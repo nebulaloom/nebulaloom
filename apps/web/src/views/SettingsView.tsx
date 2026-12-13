@@ -1,5 +1,5 @@
-import { SiteMaintenance } from '../components/SiteMaintenance';
 import { IdentityPortabilityPanel } from '../components/IdentityPortabilityPanel';
+import { SiteLifecyclePanel } from '../components/SiteLifecyclePanel';
 import { useEffect, useState } from 'react';
 import {
   BellRing,
@@ -1493,7 +1493,9 @@ export function SettingsView({
       {bootstrap.principal && !bootstrap.principal.isLocalSingleUser && (
         <IdentityPortabilityPanel onToast={onToast} />
       )}
-      {(bootstrap.principal?.isServerAdmin || bootstrap.principal?.isLocalSingleUser) && <SiteMaintenance />}
+      {(bootstrap.principal?.isServerAdmin || bootstrap.principal?.isLocalSingleUser) && (
+        <SiteLifecyclePanel onToast={onToast} />
+      )}
       {/* 4. About NebulaLoom & Client / Server Versions + Update Checker */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
