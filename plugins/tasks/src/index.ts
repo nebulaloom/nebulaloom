@@ -34,6 +34,7 @@ interface TaskRow extends Record<string, unknown> {
   due_date: string | null;
   list_name?: string | null;
   subtasks_json?: string | null;
+  version?: number | string | null;
   channel_id: string | null;
   card_id: string | null;
   created_by: string;
@@ -312,6 +313,13 @@ export const tasksPlugin = definePlugin({
       );
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS list_name TEXT NOT NULL DEFAULT '默认清单';
       ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subtasks_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE tasks ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+
+      CREATE TABLE IF NOT EXISTS task_fence_epochs (
+        fence_key TEXT PRIMARY KEY,
+        min_epoch BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
     `);
 
     const countRows = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM tasks');
@@ -337,6 +345,7 @@ export const tasksPlugin = definePlugin({
       dueDate: r.due_date,
       listName: r.list_name || '默认清单',
       subtasks: parseSubtasks(r.subtasks_json),
+      version: Number(r.version ?? 1) || 1,
       channelId: r.channel_id,
       cardId: r.card_id,
       createdBy: r.created_by,
@@ -365,7 +374,8 @@ export const tasksPlugin = definePlugin({
     const createTaskCore = async (
       payload: Record<string, unknown>,
       principal: Principal,
-      idempotencyKey?: string
+      idempotencyKey?: string,
+      fence?: { fenceKey: string; fenceEpoch: number; fenceLeaseExpiresAt?: string }
     ): Promise<{ task: ReturnType<typeof formatTask>; reused?: boolean }> => {
       ctx.security.assertPermission(principal, 'tasks.write');
       const title = String(payload.title ?? '').trim();
@@ -387,27 +397,89 @@ export const tasksPlugin = definePlugin({
         principal
       );
 
-      const inserted = await ctx.db.query<TaskRow>(
-        `INSERT INTO tasks
-          (id, workspace_id, title, description, priority, status, assignee_id, assignee_name, due_date, channel_id, card_id, created_by, created_by_name)
-         VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9,$10,$11,$12) ${idempotencyKey ? 'ON CONFLICT (id) DO NOTHING' : ''} RETURNING *`,
-        [
-          id,
-          principal.workspaceId,
-          hookOut.title,
-          hookOut.description,
-          normalizePriority(hookOut.priority),
-          assignee.id,
-          assignee.name,
-          hookOut.dueDate ?? null,
-          hookOut.channelId ?? null,
-          cardId,
-          principal.id,
-          principal.displayName,
-        ]
-      );
+      let row: TaskRow | undefined;
+      if (fence && fence.fenceKey && Number.isFinite(fence.fenceEpoch) && fence.fenceEpoch > 0) {
+        // Zero-window atomic fencing inside PostgreSQL/PGlite write boundary:
+        // 1. Lease expiry guard (`$15::timestamptz > NOW()`) uses the SAME DB clock as lease takeover,
+        //    so an expired runner is atomically blocked even BEFORE a successor calls `advance_fence_epoch`!
+        // 2. Monotonic epoch guard (`min_epoch <= $14`) permanently fences stale epochs once superseded!
+        const hasLeaseDeadline = Boolean(fence.fenceLeaseExpiresAt);
+        const leaseDeadlineIso = fence.fenceLeaseExpiresAt || new Date(Date.now() + 86_400_000).toISOString();
+        const fencedRows = await ctx.db.query<TaskRow & { fence_ok: number | string }>(
+          `WITH fence AS (
+             INSERT INTO task_fence_epochs (fence_key, min_epoch, updated_at)
+             SELECT $13, $14, clock_timestamp()
+             WHERE ($16::boolean = FALSE OR $15::timestamptz > clock_timestamp())
+             ON CONFLICT (fence_key) DO UPDATE
+               SET min_epoch = GREATEST(task_fence_epochs.min_epoch, EXCLUDED.min_epoch),
+                   updated_at = clock_timestamp()
+             WHERE task_fence_epochs.min_epoch <= $14
+               AND ($16::boolean = FALSE OR $15::timestamptz > clock_timestamp())
+             RETURNING min_epoch
+           ),
+           ins AS (
+             INSERT INTO tasks
+               (id, workspace_id, title, description, priority, status, assignee_id, assignee_name, due_date, channel_id, card_id, created_by, created_by_name)
+             SELECT $1, $2, $3, $4, $5, 'todo', $6, $7, $8, $9, $10, $11, $12
+             FROM fence
+             ${idempotencyKey ? 'ON CONFLICT (id) DO NOTHING' : ''}
+             RETURNING *
+           )
+           SELECT (SELECT COUNT(*)::int FROM fence) AS fence_ok, ins.*
+           FROM (SELECT 1) AS _probe
+           LEFT JOIN ins ON TRUE`,
+          [
+            id,
+            principal.workspaceId,
+            hookOut.title,
+            hookOut.description,
+            normalizePriority(hookOut.priority),
+            assignee.id,
+            assignee.name,
+            hookOut.dueDate ?? null,
+            hookOut.channelId ?? null,
+            cardId,
+            principal.id,
+            principal.displayName,
+            fence.fenceKey,
+            Math.trunc(fence.fenceEpoch),
+            leaseDeadlineIso,
+            hasLeaseDeadline,
+          ]
+        );
+        const probe = fencedRows[0];
+        if (!probe || Number(probe.fence_ok ?? 0) === 0) {
+          const err = new Error(
+            `任务写入被原子围栏拦截（fenceEpoch=${fence.fenceEpoch} 或租约已过期）`
+          );
+          err.name = 'ConflictError';
+          (err as Error & { code?: string }).code = 'fence_epoch_stale';
+          throw err;
+        }
+        row = probe.id ? probe : undefined;
+      } else {
+        const inserted = await ctx.db.query<TaskRow>(
+          `INSERT INTO tasks
+            (id, workspace_id, title, description, priority, status, assignee_id, assignee_name, due_date, channel_id, card_id, created_by, created_by_name)
+           VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9,$10,$11,$12) ${idempotencyKey ? 'ON CONFLICT (id) DO NOTHING' : ''} RETURNING *`,
+          [
+            id,
+            principal.workspaceId,
+            hookOut.title,
+            hookOut.description,
+            normalizePriority(hookOut.priority),
+            assignee.id,
+            assignee.name,
+            hookOut.dueDate ?? null,
+            hookOut.channelId ?? null,
+            cardId,
+            principal.id,
+            principal.displayName,
+          ]
+        );
+        row = inserted[0];
+      }
 
-      const row = inserted[0];
       if (!row) {
         const [existing] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 AND workspace_id=$2',[id,principal.workspaceId]);
         if (!existing) throw new Error('任务已被移除，请刷新后重试');
@@ -491,8 +563,8 @@ export const tasksPlugin = definePlugin({
       if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
 
       await ctx.db.query(
-        `UPDATE tasks SET status = $1, updated_at = NOW() WHERE id = $2`,
-        [status, taskId]
+        `UPDATE tasks SET status = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3`,
+        [status, taskId, principal.workspaceId]
       );
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
 
@@ -689,9 +761,57 @@ export const tasksPlugin = definePlugin({
       return { tasks: filtered.map(formatTask) };
     });
 
-    ctx.actions.register('create_task', async (payload, { principal }) =>
-      createTaskCore(payload, principal)
-    );
+    ctx.actions.register('get_tasks_by_ids', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.read');
+      const rawIds = Array.isArray(payload.taskIds) ? payload.taskIds : [];
+      const ids = Array.from(
+        new Set(rawIds.map((x) => String(x ?? '').trim()).filter(Boolean))
+      ).slice(0, 500);
+      if (ids.length === 0) return { tasks: [] };
+      const placeholders = ids.map((_, idx) => `$${idx + 2}`).join(', ');
+      const rows = await ctx.db.query<TaskRow>(
+        `SELECT * FROM tasks WHERE workspace_id = $1 AND id IN (${placeholders})`,
+        [principal.workspaceId, ...ids]
+      );
+      return { tasks: rows.map(formatTask) };
+    });
+
+    ctx.actions.register('advance_fence_epoch', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const fenceKey = String(payload.fenceKey ?? '').trim();
+      const epoch = Math.trunc(Number(payload.epoch));
+      if (!fenceKey || !Number.isFinite(epoch) || epoch < 1) {
+        throw new Error('advance_fence_epoch requires valid fenceKey and epoch >= 1');
+      }
+      const [row] = await ctx.db.query<{ min_epoch: number | string }>(
+        `INSERT INTO task_fence_epochs (fence_key, min_epoch, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (fence_key) DO UPDATE
+           SET min_epoch = GREATEST(task_fence_epochs.min_epoch, EXCLUDED.min_epoch),
+               updated_at = NOW()
+         RETURNING min_epoch`,
+        [fenceKey, epoch]
+      );
+      return { ok: true, fenceKey, minEpoch: Number(row?.min_epoch ?? epoch) };
+    });
+
+    ctx.actions.register('create_task', async (payload, { principal }) => {
+      const idemKey =
+        typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
+          ? payload.idempotencyKey.trim()
+          : undefined;
+      const fenceKey = typeof payload.fenceKey === 'string' && payload.fenceKey.trim() ? payload.fenceKey.trim() : '';
+      const fenceEpoch = Number(payload.fenceEpoch);
+      const fenceLeaseExpiresAt =
+        typeof payload.fenceLeaseExpiresAt === 'string' && payload.fenceLeaseExpiresAt.trim()
+          ? payload.fenceLeaseExpiresAt.trim()
+          : undefined;
+      const fence =
+        fenceKey && Number.isFinite(fenceEpoch) && fenceEpoch > 0
+          ? { fenceKey, fenceEpoch, fenceLeaseExpiresAt }
+          : undefined;
+      return createTaskCore(payload, principal, idemKey, fence);
+    });
 
     ctx.actions.register('update_status', async (payload, { principal }) => {
       const taskId = String(payload.taskId ?? '').trim();
@@ -758,7 +878,7 @@ export const tasksPlugin = definePlugin({
       await ctx.db.query(
         `UPDATE tasks
          SET title = $1, description = $2, priority = $3, status = $4, assignee_id = $5, assignee_name = $6,
-             due_date = $7, list_name = $8, subtasks_json = $9, updated_at = NOW()
+             due_date = $7, list_name = $8, subtasks_json = $9, version = COALESCE(version, 1) + 1, updated_at = NOW()
          WHERE id = $10 AND workspace_id = $11`,
         [
           title,
@@ -793,10 +913,10 @@ export const tasksPlugin = definePlugin({
         ...parseSubtasks(existing.subtasks_json),
         { id: `sub_${randomUUID().slice(0, 6)}`, title, done: false },
       ];
-      await ctx.db.query('UPDATE tasks SET subtasks_json = $1, updated_at = NOW() WHERE id = $2', [
-        JSON.stringify(next),
-        taskId,
-      ]);
+      await ctx.db.query(
+        'UPDATE tasks SET subtasks_json = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
+        [JSON.stringify(next), taskId, principal.workspaceId]
+      );
       ctx.events.publish('tasks.updated', { action: 'subtask_added', taskId });
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
       return { task: formatTask(updated!) };
@@ -814,10 +934,10 @@ export const tasksPlugin = definePlugin({
       const next = parseSubtasks(existing.subtasks_json).map((s) =>
         s.id === subtaskId ? { ...s, done: payload.done !== undefined ? Boolean(payload.done) : !s.done } : s
       );
-      await ctx.db.query('UPDATE tasks SET subtasks_json = $1, updated_at = NOW() WHERE id = $2', [
-        JSON.stringify(next),
-        taskId,
-      ]);
+      await ctx.db.query(
+        'UPDATE tasks SET subtasks_json = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
+        [JSON.stringify(next), taskId, principal.workspaceId]
+      );
       ctx.events.publish('tasks.updated', { action: 'subtask_toggled', taskId });
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
       return { task: formatTask(updated!) };
@@ -872,7 +992,7 @@ export const tasksPlugin = definePlugin({
         [taskId, principal.workspaceId]
       );
       if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
-      await ctx.db.query('DELETE FROM tasks WHERE id = $1', [taskId]);
+      await ctx.db.query('DELETE FROM tasks WHERE id = $1 AND workspace_id = $2', [taskId, principal.workspaceId]);
       await ctx.security.audit({
         principal,
         action: 'tasks.delete',
@@ -882,6 +1002,69 @@ export const tasksPlugin = definePlugin({
       });
       ctx.events.publish('tasks.updated', { action: 'delete', taskId });
       return { deleted: true, taskId };
+    });
+
+    /**
+     * Atomic CAS conditional delete: deletes a task ONLY if its live version & core fields still match
+     * the expected initial snapshot (eliminates TOCTOU race between human-edit check and DELETE!).
+     */
+    ctx.actions.register('delete_task_if_unmodified', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.delete');
+      const taskId = String(payload.taskId ?? '').trim();
+      const expectedVersion = Number(payload.expectedVersion);
+      const expectedTitle = typeof payload.expectedTitle === 'string' ? payload.expectedTitle : '';
+      const expectedStatus = typeof payload.expectedStatus === 'string' ? payload.expectedStatus : '';
+      const expectedPriority = typeof payload.expectedPriority === 'string' ? payload.expectedPriority : '';
+      const expectedAssigneeId = payload.expectedAssigneeId ? String(payload.expectedAssigneeId) : '';
+      const expectedDueDate = payload.expectedDueDate ? String(payload.expectedDueDate) : '';
+      if (!taskId || !Number.isFinite(expectedVersion) || expectedVersion < 1 || !expectedTitle || !expectedStatus) {
+        throw new Error('delete_task_if_unmodified requires valid taskId, expectedVersion, expectedTitle, and expectedStatus');
+      }
+
+      const deletedRows = await ctx.db.query<Pick<TaskRow, 'id' | 'title'>>(
+        `DELETE FROM tasks
+         WHERE id = $1
+           AND workspace_id = $2
+           AND COALESCE(version, 1) = $3
+           AND title = $4
+           AND status = $5
+           AND priority = $6
+           AND COALESCE(assignee_id, '') = $7
+           AND COALESCE(due_date, '') = $8
+         RETURNING id, title`,
+        [
+          taskId,
+          principal.workspaceId,
+          expectedVersion,
+          expectedTitle,
+          expectedStatus,
+          expectedPriority,
+          expectedAssigneeId,
+          expectedDueDate,
+        ]
+      );
+
+      if (deletedRows.length > 0) {
+        await ctx.security.audit({
+          principal,
+          action: 'tasks.delete_if_unmodified',
+          resource: taskId,
+          decision: 'allow',
+          metadata: { title: deletedRows[0]!.title, expectedVersion },
+        });
+        ctx.events.publish('tasks.updated', { action: 'delete', taskId });
+        return { deleted: true, outcome: 'deleted' as const, taskId };
+      }
+
+      // Atomic DELETE matched 0 rows -> re-read exact task to distinguish already_absent vs modified!
+      const [live] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2 LIMIT 1',
+        [taskId, principal.workspaceId]
+      );
+      if (live) {
+        return { deleted: false, outcome: 'modified' as const, taskId, task: formatTask(live) };
+      }
+      return { deleted: false, outcome: 'already_absent' as const, taskId };
     });
 
     /**

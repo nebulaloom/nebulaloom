@@ -22,7 +22,17 @@ interface AiPmProposal {
     tasks?: Array<{ title: string; priority: string; assigneeId?: string; assigneeName?: string }>;
     messageText?: string;
   };
-  status: 'pending' | 'approved' | 'rejected' | 'invalidated' | 'compensated';
+  status:
+    | 'pending'
+    | 'executing'
+    | 'approved'
+    | 'partial'
+    | 'failed'
+    | 'rejected'
+    | 'invalidated'
+    | 'compensating'
+    | 'partially_compensated'
+    | 'compensated';
   correlationId?: string;
   policyRevisionSnapshot?: number;
   argsHash?: string;
@@ -31,7 +41,7 @@ interface AiPmProposal {
     compensable?: boolean;
     targetCount?: number;
   } | null;
-  verificationStatus?: 'verified' | 'failed' | 'unknown' | null;
+  verificationStatus?: 'accepted' | 'executed' | 'verified' | 'failed' | 'unknown' | null;
   verificationDetail?: string | null;
   createdByName: string;
   reviewedByName?: string | null;
@@ -129,16 +139,55 @@ export function ProjectAiPmPanel({
     }
   };
 
+  const handleResume = async (propId: string) => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        proposal?: { status?: string };
+        verificationStatus?: string;
+        verificationDetail?: string;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/resume`,
+        { method: 'POST', body: {} }
+      );
+      await loadOverview();
+      onMutated();
+      if (res.proposal?.status === 'approved' && res.verificationStatus === 'verified') {
+        onToast(res.verificationDetail || l('已从断点幂等恢复执行并完成核验', 'Proposal resumed & verified'));
+      } else {
+        onToast(
+          res.verificationDetail ||
+            l(`恢复后当前状态为 ${res.proposal?.status || 'partial'}，仍需核对或重试`, 'Resume partially completed — check status'),
+          'error'
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCompensate = async (propId: string) => {
     setBusy(true);
     try {
-      await apiRequest(
+      const res = await apiRequest<{ partial?: boolean; compensationResult?: { manualReviewTaskIds?: string[] } }>(
         `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/compensate`,
         { method: 'POST', body: {} }
       );
       await loadOverview();
       onMutated();
-      onToast(l('已执行幂等补偿撤销（已移除 AI 创建的任务与关联）', 'Compensation undo completed'));
+      if (res.partial) {
+        const manualCount = res.compensationResult?.manualReviewTaskIds?.length ?? 0;
+        onToast(
+          manualCount > 0
+            ? l(`已部分补偿：${manualCount} 条任务已被人工编辑，已保护转人工核对`, `Partially undone (${manualCount} human-edited tasks preserved for manual review)`)
+            : l('已部分补偿撤销，部分任务待重试或人工核对', 'Partially undone — retry remaining items'),
+          'error'
+        );
+      } else {
+        onToast(l('已执行安全补偿撤销并回查确认移除', 'Compensation undo verified'));
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -202,7 +251,15 @@ export function ProjectAiPmPanel({
   if (!data) return null;
   const pending = data.proposals.filter((p) => p.status === 'pending');
   const recentExecuted = data.proposals.filter(
-    (p) => p.status === 'approved' || p.status === 'compensated' || p.status === 'invalidated'
+    (p) =>
+      p.status === 'approved' ||
+      p.status === 'partial' ||
+      p.status === 'failed' ||
+      p.status === 'executing' ||
+      p.status === 'compensating' ||
+      p.status === 'partially_compensated' ||
+      p.status === 'compensated' ||
+      p.status === 'invalidated'
   ).slice(0, 5);
 
   return (
@@ -359,6 +416,18 @@ export function ProjectAiPmPanel({
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
                       {l('已补偿撤销', 'Undone')}
                     </span>
+                  ) : p.status === 'partially_compensated' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px]">
+                      {l('部分补偿(含人工保护/待重试)', 'Partially Undone')}
+                    </span>
+                  ) : p.status === 'partial' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px]">
+                      {l('部分完成(可断点恢复)', 'Partial — Resumable')}
+                    </span>
+                  ) : p.status === 'failed' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">
+                      {l('执行失败', 'Failed')}
+                    </span>
                   ) : p.status === 'invalidated' ? (
                     <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
                       {l('策略漂移已作废', 'Invalidated')}
@@ -377,20 +446,37 @@ export function ProjectAiPmPanel({
                   <div className="text-[10px] text-slate-500 truncate">{p.verificationDetail}</div>
                 )}
               </div>
-              {data.canManageSchedule &&
-                p.status === 'approved' &&
-                p.kind === 'create_tasks' &&
-                p.verificationStatus === 'verified' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {data.canApproveProposals &&
+                  p.kind === 'create_tasks' &&
+                  (p.status === 'partial' || p.status === 'failed') && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleCompensate(p.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-rose-950/50 hover:border-rose-500/40 hover:text-rose-200 text-slate-300 cursor-pointer disabled:opacity-50"
+                    onClick={() => void handleResume(p.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 cursor-pointer disabled:opacity-50"
                   >
-                    <RotateCcw className="w-3 h-3" />
-                    {l('撤销补偿', 'Undo Tasks')}
+                    <RefreshCw className="w-3 h-3" />
+                    {l('断点恢复', 'Resume')}
                   </button>
                 )}
+                {data.canManageSchedule &&
+                  (p.status === 'approved' || p.status === 'partial' || p.status === 'partially_compensated') &&
+                  p.kind === 'create_tasks' &&
+                  p.verificationStatus !== 'unknown' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCompensate(p.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-rose-950/50 hover:border-rose-500/40 hover:text-rose-200 text-slate-300 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      {p.status === 'partially_compensated'
+                        ? l('重试剩余补偿', 'Retry Undo')
+                        : l('撤销补偿', 'Undo Tasks')}
+                    </button>
+                  )}
+              </div>
             </div>
           ))}
         </div>

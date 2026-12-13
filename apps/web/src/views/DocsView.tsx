@@ -1832,14 +1832,16 @@ export function DocsView({
                     <RotateCcw className="w-3 h-3" />
                     {l('加载最新版本', 'Reload Latest')}
                   </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSave({ forceOverwrite: true })}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/50 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200 cursor-pointer disabled:opacity-50"
-                  >
-                    {l('强制覆盖保存', 'Overwrite Anyway')}
-                  </button>
+                  {activeDoc.canManageShare && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSave({ forceOverwrite: true })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/50 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {l('强制覆盖保存', 'Overwrite Anyway')}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

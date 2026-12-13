@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.8.1] - 2026-12-14
+
+- AI 项目经理执行一致性与零窗口原子围栏（[project-ai-pm-executor.ts](packages/server/src/project-ai-pm-executor.ts)）：引入逐项持久化账本 `core_project_ai_proposal_items` 与 `executing / partial / failed` 状态机，审批抢占时持久化不可变执行计划与 `execution_epoch` 租约；新增 `/resume` 断点恢复与 `/approve` 共享同一执行/逐项实时授权/精确核验引擎；在任务插件隔离 Schema 内实现基于 PostgreSQL 实时壁钟 `clock_timestamp()` 与单调代际 `task_fence_epochs` 的单语句原子写入围栏，彻底消除失租/锁等待跨期重复写入。
+- AI 补偿安全加固与大工作区精确回查：任务表新增 `version` 乐观计数与单语句原子条件删除 `delete_task_if_unmodified`，在检查与删除之间毫秒级并发发生的人工编辑以及缺失初始快照的历史任务一律转入 `manual_review_required` 完整保留人工成果；新增精确 ID 集合查询 `get_tasks_by_ids` 替换原 `LIMIT 200` 列表回查，超过 200 条任务的工作区也能准确核验与补偿；群聊提案补齐独立 `list_messages` 本站落库回查并明确区分远端送达状态。
+- AI Harness 诚实核验与 Fail-Closed 加固：拆分 `accepted / executed / verified / failed / unknown` 五态（无独立业务回查器的写工具如实标记 `executed`，不再伪标 `verified`）；取消影响预览按工具名前缀猜测可撤销性；审批票据持久化/消费与多用户企业治理表缺失均遵循 Fail-Closed，写配额落库原子预留且不再被落败并发方误扣。
+- 知识库统一原子 CAS、修订一致性与多消费端 ACL：`update_doc` 与 `cap:docs/v1.appendContent` 统一升级为单语句可写 CTE 同步更新正文与 `doc_revisions`，即便旧调用未传 `expectedVersion` 也默认按当前版本 CAS 杜绝并发静默覆盖；`forceOverwrite` 仅限文档管理权限并审计真实被覆盖版本；`cap:docs/v1`（含自动化消费者）与 `restore_revision` 全面补齐工作空间绑定与文档级 ACL 校验，并完成真实 PostgreSQL 17.11 双实例 32 路并发与跨实例撤权实测。
+
 ## [v2.8.0] - 2026-12-14
 
 - 统一可信 AI 执行生命周期与动态权限重验（[ai-lifecycle.ts](packages/harness/src/ai-lifecycle.ts)）：AI Harness 全面联动企业治理 `require_hitl_for_ai_actions` 策略拦截 `write`/`critical` 变更操作；审批票据持久化落库并绑定 `correlationId`、`argsHash`（防「批 A 执行 B」参数篡改）、影响范围预览与权限交集快照；人工确认执行前强制重验账号活跃状态、当前角色权限、插件状态及关联项目有效期与策略版本，彻底阻断离职/降权/策略漂移后旧票据继续执行，并配备单轮/单会话防自激写操作配额上限。

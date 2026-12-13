@@ -217,9 +217,10 @@ export interface AiApprovalTicket {
     affectedKeys: string[];
     permissionIntersection: string[];
     compensable: boolean;
+    compensationNote?: string;
     summary: string;
   };
-  verificationStatus?: 'verified' | 'failed' | 'unknown';
+  verificationStatus?: 'accepted' | 'executed' | 'verified' | 'failed' | 'unknown';
   verificationDetail?: string;
   summary: string;
   status: string;

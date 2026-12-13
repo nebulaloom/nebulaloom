@@ -1,4 +1,5 @@
 import type { InteractiveCard } from './cards.js';
+import type { Principal } from './identity.js';
 import type { PluginManifest, RiskLevel } from './manifest.js';
 
 export interface MessagingAttachment {
@@ -270,6 +271,7 @@ export interface DocsCapabilityV1 {
   getDocument(input: {
     workspaceId: string;
     docId: string;
+    principal?: Principal;
   }): Promise<{
     id: string;
     spaceId: string;
@@ -285,11 +287,13 @@ export interface DocsCapabilityV1 {
     docId: string;
     markdown: string;
     authorId: string;
+    principal?: Principal;
   }): Promise<{ ok: boolean; version: number }>;
   searchDocuments(input: {
     workspaceId: string;
     query: string;
     limit?: number;
+    principal?: Principal;
   }): Promise<
     Array<{
       id: string;
@@ -507,10 +511,11 @@ export interface AiImpactPreview {
   affectedKeys: string[];
   permissionIntersection: string[];
   compensable: boolean;
+  compensationNote?: string;
   summary: string;
 }
 
-export type AiVerificationStatus = 'verified' | 'failed' | 'unknown';
+export type AiVerificationStatus = 'accepted' | 'executed' | 'verified' | 'failed' | 'unknown';
 
 export interface AiApprovalTicket {
   ticketId: string;

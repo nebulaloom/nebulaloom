@@ -37,8 +37,21 @@ export function computeCanonicalArgsHash(toolName: string, args: Record<string, 
   return createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 
+export interface AiToolReadBackVerifierResult {
+  verified: boolean;
+  detail: string;
+}
+
+export type AiToolReadBackVerifier = (input: {
+  kernel: NebulaLoomKernel;
+  principal: Principal;
+  args: Record<string, unknown>;
+  result: unknown;
+}) => Promise<AiToolReadBackVerifierResult>;
+
 /**
  * Builds a strictly permission-scoped impact preview (never queries or leaks unauthorized records).
+ * Only explicitly registered compensable tools report `compensable: true` (never inferred from tool name prefix).
  */
 export function buildAiImpactPreview(input: {
   tool: RegisteredAiTool;
@@ -47,6 +60,7 @@ export function buildAiImpactPreview(input: {
   projectId?: string;
   policyRevision?: number;
   enterpriseHitlRequired: boolean;
+  compensableTools?: ReadonlySet<string>;
 }): AiImpactPreview {
   const affectedKeys = Object.keys(input.args ?? {})
     .filter((k) => !/password|secret|token|key|pem/i.test(k))
@@ -65,10 +79,8 @@ export function buildAiImpactPreview(input: {
   if (input.enterpriseHitlRequired) {
     intersection.push('enterprise:require_hitl_for_ai_actions');
   }
-  const compensable =
-    input.tool.declaration.name === 'create_task' ||
-    input.tool.declaration.name.startsWith('create_') ||
-    input.tool.declaration.name.startsWith('link_');
+  const compensable = Boolean(input.compensableTools?.has(input.tool.fullName));
+  const compensationNote = compensable ? '已注册白名单补偿处理器' : '不保证可自动撤销';
   const riskZh =
     input.tool.declaration.riskLevel === 'critical'
       ? '高危不可逆/关键操作'
@@ -82,13 +94,15 @@ export function buildAiImpactPreview(input: {
     affectedKeys,
     permissionIntersection: intersection,
     compensable,
-    summary: `${riskZh}：将调用 ${input.tool.fullName}（字段：${affectedKeys.join(', ') || '无'}）`,
+    compensationNote,
+    summary: `${riskZh}：将调用 ${input.tool.fullName}（字段：${affectedKeys.join(', ') || '无'}；${compensationNote}）`,
   };
 }
 
 /**
- * Evaluates whether workspace enterprise governance explicitly requires HITL approval for write-level AI tools.
- * Gracefully returns false if no explicit enterprise governance row exists (preserves local-single-user/default behavior).
+ * Evaluates whether workspace enterprise governance requires HITL approval for write-level AI tools.
+ * - Missing workspace row or uninitialized governance table (42P01): returns false (preserves local-single-user/default behavior).
+ * - Any real DB query failure / unavailability: FAIL-CLOSED (returns true, requiring explicit human approval).
  */
 export async function isEnterpriseWriteHitlRequired(
   kernel: NebulaLoomKernel,
@@ -101,8 +115,17 @@ export async function isEnterpriseWriteHitlRequired(
     );
     if (rows.length === 0) return false;
     return Boolean(rows[0]?.require_hitl_for_ai_actions);
-  } catch {
-    return false;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = err instanceof Error ? err.message : String(err);
+    const missingTable =
+      code === '42P01' || /relation\s+"?core_enterprise_policies"?\s+does not exist/i.test(msg);
+    if (missingTable) {
+      // If multi-user/enterprise auth plugin is enabled, missing governance table must fail CLOSED!
+      const multiUserEnabled = kernel.getPlugin('official.auth-org')?.status === 'enabled';
+      return multiUserEnabled;
+    }
+    return true;
   }
 }
 
@@ -157,7 +180,52 @@ export async function ensureAiApprovalTicketTable(kernel: NebulaLoomKernel): Pro
       ON core_ai_approval_tickets (actor_id, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_core_ai_approval_project
       ON core_ai_approval_tickets (project_id, status);
+
+    CREATE TABLE IF NOT EXISTS core_ai_write_quotas (
+      session_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      write_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
+}
+
+export async function getPersistedSessionWriteCount(
+  kernel: NebulaLoomKernel,
+  sessionId: string
+): Promise<number> {
+  const rows = await kernel.db.backend.coreQuery<{ write_count: number | string }>(
+    `SELECT write_count FROM core_ai_write_quotas WHERE session_id = $1 LIMIT 1`,
+    [sessionId]
+  );
+  return rows[0] ? Number(rows[0].write_count) || 0 : 0;
+}
+
+/**
+ * Atomically reserves 1 write-quota slot for a session in DB (safe across concurrent calls & multi-instance).
+ * Returns `{ allowed: true, writeCount }` if reserved, or `{ allowed: false, writeCount }` when exhausted.
+ */
+export async function reservePersistedSessionWriteQuota(
+  kernel: NebulaLoomKernel,
+  sessionId: string,
+  workspaceId: string,
+  maxPerSession = AI_MAX_WRITE_TOOLS_PER_SESSION
+): Promise<{ allowed: boolean; writeCount: number }> {
+  const rows = await kernel.db.backend.coreQuery<{ write_count: number | string }>(
+    `INSERT INTO core_ai_write_quotas (session_id, workspace_id, write_count, updated_at)
+     VALUES ($1, $2, 1, NOW())
+     ON CONFLICT (session_id) DO UPDATE
+       SET write_count = core_ai_write_quotas.write_count + 1,
+           updated_at = NOW()
+       WHERE core_ai_write_quotas.write_count < $3
+     RETURNING write_count`,
+    [sessionId, workspaceId, maxPerSession]
+  );
+  if (rows.length > 0) {
+    return { allowed: true, writeCount: Number(rows[0]!.write_count) || 1 };
+  }
+  const current = await getPersistedSessionWriteCount(kernel, sessionId);
+  return { allowed: false, writeCount: current };
 }
 
 function toIso(v: string | Date | null | undefined): string {
@@ -298,12 +366,17 @@ export async function reverifyAiExecutionIntersection(input: {
 }
 
 /**
- * Classifies post-execution tool outcome into explicit 3-state verification:
- *   - 'verified': tool returned structured confirmation object/result without error flag
- *   - 'failed': tool returned explicit failure (ok: false or error property)
- *   - 'unknown': ambiguous/empty response (NEVER auto-compensated!)
+ * Classifies post-execution tool outcome honestly:
+ *   - 'verified': ONLY when an independent business read-back verifier explicitly confirmed persistence
+ *   - 'executed': tool completed and returned a structured result, WITHOUT independent business read-back
+ *   - 'accepted': tool returned an explicit async acceptance status ('accepted' | 'queued' | 'pending')
+ *   - 'failed': tool returned explicit failure (ok: false, error, status: 'failed') or read-back failed
+ *   - 'unknown': ambiguous/empty response or read-back error (NEVER auto-compensated!)
  */
-export function classifyToolExecutionVerification(result: unknown): {
+export function classifyToolExecutionVerification(
+  result: unknown,
+  verifierOutcome?: { status: 'verified' | 'failed' | 'unknown'; detail: string }
+): {
   status: AiVerificationStatus;
   detail: string;
 } {
@@ -312,14 +385,29 @@ export function classifyToolExecutionVerification(result: unknown): {
   }
   if (typeof result === 'object') {
     const rec = result as Record<string, unknown>;
-    if (rec.ok === false || typeof rec.error === 'string') {
+    if (rec.ok === false || typeof rec.error === 'string' || rec.status === 'failed') {
       return { status: 'failed', detail: String(rec.error || '工具返回失败回执') };
+    }
+    if (rec.status === 'accepted' || rec.status === 'queued' || rec.status === 'pending') {
+      return {
+        status: 'accepted',
+        detail: `工具已受理异步请求（status=${String(rec.status)}），尚未完成最终业务核验`,
+      };
+    }
+    if (verifierOutcome) {
+      return verifierOutcome;
     }
     const keys = Object.keys(rec);
     if (keys.length > 0) {
-      return { status: 'verified', detail: `已核验业务回执字段：${keys.slice(0, 6).join(', ')}` };
+      return {
+        status: 'executed',
+        detail: `工具已执行并返回字段（${keys.slice(0, 6).join(', ')}），未经独立业务回查不标为 verified`,
+      };
     }
     return { status: 'unknown', detail: '工具返回空对象回执，状态标记为 unknown（不触发自动补偿）' };
   }
-  return { status: 'verified', detail: '工具已返回非空执行结果' };
+  if (verifierOutcome) {
+    return verifierOutcome;
+  }
+  return { status: 'executed', detail: '工具已返回非空执行结果（未经独立业务回查）' };
 }

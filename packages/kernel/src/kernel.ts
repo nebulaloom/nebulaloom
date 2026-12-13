@@ -234,6 +234,16 @@ export class NebulaLoomKernel {
     this.egress = new EgressGuard();
     this.audit = new AuditLogger();
     this.search = new GlobalSearchService(this.policy);
+    // Cross-replica cache/index invalidation: evict any push-indexed doc immediately on ACL revocation
+    this.eventBus.subscribe((event) => {
+      if (event.topic === 'docs.acl.revoked' || event.topic === 'docs.external_share.revoked') {
+        const p = (event.payload ?? {}) as { docId?: string; docIds?: string[] };
+        if (p.docId) this.search.removeDocument('official.docs', `doc:${p.docId}`);
+        if (Array.isArray(p.docIds)) {
+          for (const did of p.docIds) this.search.removeDocument('official.docs', `doc:${did}`);
+        }
+      }
+    });
     const resolvedBlobDir =
       options.blobDir ??
       (options.dataDir && options.dataDir !== ':memory:'

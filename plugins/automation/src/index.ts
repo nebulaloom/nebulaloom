@@ -712,6 +712,7 @@ export const automationPlugin = definePlugin({
           workspaceId: principal.workspaceId,
           query,
           limit,
+          principal,
         });
         return { count: items.length, docs: items };
       }

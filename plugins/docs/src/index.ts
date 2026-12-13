@@ -1066,12 +1066,23 @@ export const docsPlugin = definePlugin({
           route: `/docs?doc=${encodeURIComponent(res.doc.id)}`,
         };
       },
-      getDocument: async ({ workspaceId, docId }) => {
+      getDocument: async ({ workspaceId, docId, principal }) => {
+        if (principal && principal.workspaceId !== workspaceId) {
+          return null;
+        }
         const [r] = await ctx.db.query<DocRow>(
           'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
           [docId, workspaceId]
         );
         if (!r) return null;
+        if (principal) {
+          if (!ctx.security.checkPermission(principal, 'docs.read').allowed) return null;
+          const grant = await getSingleDocGrant(r.id, principal.id);
+          if (resolveDocAccess(r, principal, grant) === 'none') return null;
+        } else if (normalizeShareScope(r.share_scope) === 'restricted') {
+          // Fail-closed: never expose restricted documents to callers that omit principal context
+          return null;
+        }
         return {
           id: r.id,
           spaceId: r.space_id,
@@ -1088,27 +1099,83 @@ export const docsPlugin = definePlugin({
           updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
         };
       },
-      appendContent: async ({ workspaceId, docId, markdown, authorId }) => {
-        const [r] = await ctx.db.query<DocRow>(
-          'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
-          [docId, workspaceId]
-        );
-        if (!r) throw new Error(`Document "${docId}" not found`);
-        const nextMd = `${r.content_md || ''}\n\n${markdown}`.trim();
-        const nextVer = Number(r.version ?? 1) + 1;
-        await ctx.db.query(
-          `UPDATE documents SET content_md = $1, version = $2, updated_by = $3, updated_at = NOW() WHERE id = $4`,
-          [nextMd, nextVer, authorId, docId]
-        );
-        return { ok: true, version: nextVer };
+      appendContent: async ({ workspaceId, docId, markdown, authorId, principal }) => {
+        if (principal && principal.workspaceId !== workspaceId) {
+          const err = new Error('不允许跨工作空间直接追加文档内容');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        // Atomic CAS retry loop + writable CTE: prevents concurrent lost updates AND keeps doc_revisions consistent
+        const maxRetries = 6;
+        for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+          const [r] = await ctx.db.query<DocRow>(
+            'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+            [docId, workspaceId]
+          );
+          if (!r) throw new Error(`Document "${docId}" not found`);
+          if (principal) {
+            ctx.security.assertPermission(principal, 'docs.write');
+            const grant = await getSingleDocGrant(r.id, principal.id);
+            const access = resolveDocAccess(r, principal, grant);
+            if (access !== 'edit' && access !== 'manage') {
+              const err = new Error('无权向该文档追加内容');
+              err.name = 'PermissionDeniedError';
+              throw err;
+            }
+          } else if (normalizeShareScope(r.share_scope) === 'restricted') {
+            const err = new Error('受限文档必须提供有效用户上下文方可追加内容');
+            err.name = 'PermissionDeniedError';
+            throw err;
+          }
+          const currentVer = Number(r.version ?? 1);
+          const nextMd = `${r.content_md || ''}\n\n${markdown}`.trim();
+          const nextHtml = markdownToHtml(nextMd);
+          const revId = `rev_${randomUUID().slice(0, 8)}`;
+          const authorName = principal?.displayName || authorId;
+          const rows = await ctx.db.query<DocRow>(
+            `WITH updated AS (
+               UPDATE documents
+               SET content_md = $1, content_html = $2, version = version + 1,
+                   updated_by = $3, updated_by_name = $4, updated_at = NOW()
+               WHERE id = $5 AND workspace_id = $6 AND version = $7
+               RETURNING *
+             ),
+             rev AS (
+               INSERT INTO doc_revisions
+                 (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
+               SELECT $8, u.id, u.version, u.title, u.content_md, u.content_html, u.content_json, '追加内容', $3, $4
+               FROM updated u
+             )
+             SELECT * FROM updated`,
+            [nextMd, nextHtml, authorId, authorName, docId, workspaceId, currentVer, revId]
+          );
+          if (rows[0]) {
+            return { ok: true, version: Number(rows[0].version) };
+          }
+        }
+        throw new Error(`文档 "${docId}" 并发写入冲突过多，追加内容失败，请重试`);
       },
-      searchDocuments: async ({ workspaceId, query, limit }) => {
+      searchDocuments: async ({ workspaceId, query, limit, principal }) => {
         const q = query.trim().toLowerCase();
-        const rows = await ctx.db.query<DocRow>(
-          'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
-          [workspaceId]
-        );
+        if (principal && principal.workspaceId !== workspaceId) {
+          return [];
+        }
+        if (principal && !ctx.security.checkPermission(principal, 'docs.read').allowed) {
+          return [];
+        }
+        const [rows, grants] = await Promise.all([
+          ctx.db.query<DocRow>(
+            'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
+            [workspaceId]
+          ),
+          principal ? getUserGrantsMap(workspaceId, principal.id) : Promise.resolve(new Map()),
+        ]);
         return rows
+          .filter((r) =>
+            principal
+              ? resolveDocAccess(r, principal, grants.get(r.id)) !== 'none'
+              : normalizeShareScope(r.share_scope) !== 'restricted'
+          )
           .filter((r) => !q || r.title.toLowerCase().includes(q) || r.content_md.toLowerCase().includes(q))
           .slice(0, Math.min(50, limit ?? 20))
           .map((r) => ({
@@ -1656,18 +1723,45 @@ export const docsPlugin = definePlugin({
           ? Number(expectedVersionRaw)
           : undefined;
       const forceOverwrite = Boolean(payload.forceOverwrite);
+      if (forceOverwrite && access !== 'manage') {
+        await ctx.security.audit({
+          principal,
+          action: 'docs.update.force_overwrite_denied',
+          resource: docId,
+          decision: 'deny',
+          metadata: { expectedVersion, currentVersion: Number(existing.version), access },
+        });
+        const err = new Error('仅文档作者或管理员可执行强制覆盖保存，普通协作者请先复制修改并加载最新版本');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       const revId = `rev_${randomUUID().slice(0, 8)}`;
 
-      // Atomic optimistic concurrency guard: under N concurrent writers sharing expectedVersion,
-      // PostgreSQL/PGlite row-level `WHERE id = $8 AND version = $9` guarantees exactly 1 succeeds and N-1 receive HTTP 409.
+      // Unified atomic CAS + revision history writable CTE:
+      // 1. ALL non-forceOverwrite saves enforce `WHERE id = $8 AND version = $9` (defaulting to existing.version
+      //    for legacy callers that omit expectedVersion, so even concurrent legacy writes NEVER silently overwrite!).
+      // 2. Content UPDATE + `doc_revisions` INSERT execute in a single atomic SQL statement/transaction.
+      const effectiveExpectedVersion = expectedVersion ?? Number(existing.version);
+      const effectiveChangeSummary = forceOverwrite
+        ? `${changeSummary}（管理员强制覆盖）`
+        : changeSummary;
       let updated: DocRow | undefined;
-      if (expectedVersion !== undefined && !forceOverwrite) {
+      if (!forceOverwrite) {
         const updatedRows = await ctx.db.query<DocRow>(
-          `UPDATE documents
-           SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
-               version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
-           WHERE id = $8 AND version = $9
-           RETURNING *`,
+          `WITH updated AS (
+             UPDATE documents
+             SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
+                 version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
+             WHERE id = $8 AND version = $9
+             RETURNING *
+           ),
+           rev AS (
+             INSERT INTO doc_revisions
+               (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
+             SELECT $10, u.id, u.version, u.title, u.content_md, u.content_html, u.content_json, $11, $6, $7
+             FROM updated u
+           )
+           SELECT * FROM updated`,
           [
             title,
             parentId,
@@ -1677,7 +1771,9 @@ export const docsPlugin = definePlugin({
             principal.id,
             principal.displayName,
             docId,
-            expectedVersion,
+            effectiveExpectedVersion,
+            revId,
+            effectiveChangeSummary,
           ]
         );
         updated = updatedRows[0];
@@ -1693,17 +1789,26 @@ export const docsPlugin = definePlugin({
             action: 'docs.update.version_conflict',
             resource: docId,
             decision: 'deny',
-            metadata: { expectedVersion, currentVersion: Number(latest.version) },
+            metadata: { expectedVersion: effectiveExpectedVersion, currentVersion: Number(latest.version) },
           });
-          throw createDocVersionConflictError(latest, expectedVersion);
+          throw createDocVersionConflictError(latest, effectiveExpectedVersion);
         }
       } else {
         const updatedRows = await ctx.db.query<DocRow>(
-          `UPDATE documents
-           SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
-               version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
-           WHERE id = $8
-           RETURNING *`,
+          `WITH updated AS (
+             UPDATE documents
+             SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
+                 version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
+             WHERE id = $8
+             RETURNING *
+           ),
+           rev AS (
+             INSERT INTO doc_revisions
+               (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
+             SELECT $9, u.id, u.version, u.title, u.content_md, u.content_html, u.content_json, $10, $6, $7
+             FROM updated u
+           )
+           SELECT * FROM updated`,
           [
             title,
             parentId,
@@ -1713,6 +1818,8 @@ export const docsPlugin = definePlugin({
             principal.id,
             principal.displayName,
             docId,
+            revId,
+            effectiveChangeSummary,
           ]
         );
         updated = updatedRows[0];
@@ -1723,23 +1830,7 @@ export const docsPlugin = definePlugin({
         throw err;
       }
       const nextVersion = Number(updated.version);
-      await ctx.db.query(
-        `INSERT INTO doc_revisions
-          (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
-        [
-          revId,
-          docId,
-          nextVersion,
-          title,
-          contentMd,
-          contentHtml,
-          contentJson ? JSON.stringify(contentJson) : null,
-          changeSummary,
-          principal.id,
-          principal.displayName,
-        ]
-      );
+      const overwrittenVersion = Math.max(1, nextVersion - 1);
 
       const [revisions, provenance] = await Promise.all([
         ctx.db.query<RevisionRow>(
@@ -1752,10 +1843,17 @@ export const docsPlugin = definePlugin({
       await ctx.hooks.emit('docs.afterSave', { docId, version: nextVersion, title, docType }, principal);
       await ctx.security.audit({
         principal,
-        action: 'docs.update',
+        action: forceOverwrite ? 'docs.update.force_overwrite' : 'docs.update',
         resource: docId,
         decision: 'allow',
-        metadata: { version: nextVersion, docType, changeSummary },
+        metadata: {
+          version: nextVersion,
+          docType,
+          changeSummary: effectiveChangeSummary,
+          ...(forceOverwrite
+            ? { forceOverwrite: true, expectedVersion, overwrittenVersion }
+            : {}),
+        },
       });
       ctx.events.publish('docs.updated', {
         action: 'update',
@@ -1777,6 +1875,18 @@ export const docsPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'docs.write');
       const docId = String(payload.docId ?? '').trim();
       const revisionId = String(payload.revisionId ?? '').trim();
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error(`文档 "${docId}" 不存在`);
+      const grant = await getSingleDocGrant(doc.id, principal.id);
+      const access = resolveDocAccess(doc, principal, grant);
+      if (access !== 'edit' && access !== 'manage') {
+        const err = new Error('无权恢复该文档的历史版本');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       const [rev] = await ctx.db.query<RevisionRow>(
         'SELECT * FROM doc_revisions WHERE id = $1 AND doc_id = $2',
         [revisionId, docId]
@@ -1792,6 +1902,8 @@ export const docsPlugin = definePlugin({
           contentMd: rev.content_md,
           contentHtml: rev.content_html ?? undefined,
           contentJson: rev.content_json ?? undefined,
+          expectedVersion:
+            payload.expectedVersion !== undefined ? Number(payload.expectedVersion) : Number(doc.version),
           changeSummary: `回滚恢复至 v${rev.version}`,
         },
         principal
@@ -2491,6 +2603,8 @@ export const docsPlugin = definePlugin({
           regenerated: regeneratePublicToken,
         },
       });
+      ctx.search.removeDocument(`doc:${docId}`);
+      ctx.events.publish('docs.acl.revoked', { docId, shareScope: nextScope, reason: 'share_settings_updated' });
       ctx.events.publish('docs.updated', { action: 'share_settings', docId, shareScope: nextScope });
 
       return {
@@ -2569,6 +2683,8 @@ export const docsPlugin = definePlugin({
         'DELETE FROM doc_permissions WHERE doc_id = $1 AND principal_id = $2',
         [docId, targetUserId]
       );
+      ctx.search.removeDocument(`doc:${docId}`);
+      ctx.events.publish('docs.acl.revoked', { docId, targetUserId, reason: 'collaborator_removed' });
       await ctx.security.audit({
         principal,
         action: 'docs.share.acl_remove',
@@ -2747,6 +2863,14 @@ export const docsPlugin = definePlugin({
           );
         }
       }
+
+      ctx.search.removeDocument(`doc:${docId}`);
+      ctx.events.publish('docs.acl.revoked', {
+        docId,
+        grantId: grantId || undefined,
+        granteeHandle: granteeHandle || undefined,
+        reason: 'external_grant_revoked',
+      });
 
       await ctx.security.audit({
         principal,
