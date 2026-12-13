@@ -273,6 +273,7 @@ export class KernelDatabase {
       CREATE TABLE IF NOT EXISTS core_instance_identity (
         id TEXT PRIMARY KEY,
         public_domain TEXT NOT NULL DEFAULT '',
+        instance_fingerprint TEXT NOT NULL DEFAULT '',
         public_key_pem TEXT NOT NULL,
         private_key_secret_ref TEXT NOT NULL,
         federation_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -280,6 +281,7 @@ export class KernelDatabase {
         denylist_domains_json TEXT NOT NULL DEFAULT '[]',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE core_instance_identity ADD COLUMN IF NOT EXISTS instance_fingerprint TEXT NOT NULL DEFAULT '';
 
       CREATE TABLE IF NOT EXISTS core_entity_links (
         id TEXT PRIMARY KEY,
@@ -847,6 +849,7 @@ export class KernelDatabase {
 
   async loadInstanceIdentity(): Promise<{
     publicDomain: string;
+    instanceFingerprint: string;
     publicKeyPem: string;
     privateKeySecretRef: string;
     federationEnabled: boolean;
@@ -856,6 +859,7 @@ export class KernelDatabase {
   } | null> {
     const rows = await this.coreQuery<{
       public_domain: string;
+      instance_fingerprint?: string | null;
       public_key_pem: string;
       private_key_secret_ref: string;
       federation_enabled: boolean;
@@ -867,6 +871,7 @@ export class KernelDatabase {
     if (!r) return null;
     return {
       publicDomain: r.public_domain ?? '',
+      instanceFingerprint: r.instance_fingerprint ?? '',
       publicKeyPem: r.public_key_pem,
       privateKeySecretRef: r.private_key_secret_ref,
       federationEnabled: Boolean(r.federation_enabled),
@@ -878,6 +883,7 @@ export class KernelDatabase {
 
   async saveInstanceIdentity(input: {
     publicDomain: string;
+    instanceFingerprint?: string;
     publicKeyPem: string;
     privateKeySecretRef: string;
     federationEnabled: boolean;
@@ -886,10 +892,11 @@ export class KernelDatabase {
   }): Promise<void> {
     await this.coreQuery(
       `INSERT INTO core_instance_identity
-       (id, public_domain, public_key_pem, private_key_secret_ref, federation_enabled, allowlist_domains_json, denylist_domains_json, updated_at)
-       VALUES ('default', $1, $2, $3, $4, $5, $6, NOW())
+       (id, public_domain, instance_fingerprint, public_key_pem, private_key_secret_ref, federation_enabled, allowlist_domains_json, denylist_domains_json, updated_at)
+       VALUES ('default', $1, $2, $3, $4, $5, $6, $7, NOW())
        ON CONFLICT (id) DO UPDATE SET
          public_domain = EXCLUDED.public_domain,
+         instance_fingerprint = COALESCE(NULLIF(EXCLUDED.instance_fingerprint, ''), core_instance_identity.instance_fingerprint),
          public_key_pem = EXCLUDED.public_key_pem,
          private_key_secret_ref = EXCLUDED.private_key_secret_ref,
          federation_enabled = EXCLUDED.federation_enabled,
@@ -898,6 +905,7 @@ export class KernelDatabase {
          updated_at = NOW()`,
       [
         input.publicDomain,
+        input.instanceFingerprint ?? '',
         input.publicKeyPem,
         input.privateKeySecretRef,
         input.federationEnabled,

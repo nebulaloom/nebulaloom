@@ -9,7 +9,7 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import type { Context, Hono } from 'hono';
-import type { Principal } from '@nebulaloom/protocol';
+import type { ContactsCapabilityV1, Principal } from '@nebulaloom/protocol';
 import type { NebulaLoomKernel } from '@nebulaloom/kernel';
 import type { FederationS2sHandle } from './federation-connect.js';
 
@@ -110,6 +110,7 @@ export interface SignedPersonalPortabilityBundle {
 }
 
 export interface SignedMigrationStatement {
+  statementId?: string;
   oldHandle: string;
   oldDomain: string;
   newHandle: string;
@@ -120,6 +121,7 @@ export interface SignedMigrationStatement {
   reason: 'departure' | 'site_shutdown' | 'migration';
   note: string;
   issuedAt: string;
+  expiresAt?: string;
   signature: string;
 }
 
@@ -257,6 +259,13 @@ export async function registerIdentityPortabilityRoutes(
       resolved_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS idx_core_identity_mig_recipient ON core_identity_migration_notices (recipient_user_id, status);
+
+    CREATE TABLE IF NOT EXISTS core_identity_seen_statements (
+      statement_id TEXT PRIMARY KEY,
+      recovery_fingerprint TEXT NOT NULL,
+      new_handle TEXT NOT NULL,
+      seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 
   const getLocalDomain = async (): Promise<string> => {
@@ -719,7 +728,13 @@ export async function registerIdentityPortabilityRoutes(
   const storeLocalMigrationNotice = async (
     targetUsername: string,
     statement: SignedMigrationStatement
-  ): Promise<boolean> => {
+  ): Promise<{ stored: boolean; reason?: 'user_not_found' | 'blocked_by_recipient' | 'replayed_or_expired' }> => {
+    if (statement.expiresAt) {
+      const expMs = Date.parse(statement.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        return { stored: false, reason: 'replayed_or_expired' };
+      }
+    }
     const lookupRes = await kernel
       .invokeAction<{ found?: boolean; user?: { userId?: string | null } }>(
         'official.auth-org',
@@ -738,7 +753,36 @@ export async function registerIdentityPortabilityRoutes(
       )
       .catch(() => ({ found: false, user: undefined }));
     const recipientUserId = lookupRes.found && lookupRes.user?.userId ? lookupRes.user.userId : null;
-    if (!recipientUserId) return false;
+    if (!recipientUserId) return { stored: false, reason: 'user_not_found' };
+
+    // Strict Anti-Bypass Guard: NEVER bypass recipient's current block/refusal decision!
+    const contactsCap = kernel.getCapability<ContactsCapabilityV1>('cap:contacts/v1');
+    if (contactsCap?.getContactByPeer) {
+      const [oldRel, newRel] = await Promise.all([
+        contactsCap.getContactByPeer(recipientUserId, statement.oldHandle).catch(() => null),
+        contactsCap.getContactByPeer(recipientUserId, statement.newHandle).catch(() => null),
+      ]);
+      if (oldRel?.status === 'blocked' || newRel?.status === 'blocked') {
+        return { stored: false, reason: 'blocked_by_recipient' };
+      }
+    }
+
+    // Per-recipient statement anti-replay check
+    const replayScopeId = statement.statementId
+      ? `${statement.statementId}:${recipientUserId}`
+      : '';
+    if (replayScopeId) {
+      const insertedStmt = await db.coreQuery<{ statement_id: string }>(
+        `INSERT INTO core_identity_seen_statements (statement_id, recovery_fingerprint, new_handle)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (statement_id) DO NOTHING
+         RETURNING statement_id`,
+        [replayScopeId, statement.recoveryFingerprint, statement.newHandle.toLowerCase()]
+      );
+      if (insertedStmt.length === 0) {
+        return { stored: false, reason: 'replayed_or_expired' };
+      }
+    }
 
     const noticeId = `idmig_${randomUUID().slice(0, 10)}`;
     await db.coreQuery(
@@ -758,7 +802,7 @@ export async function registerIdentityPortabilityRoutes(
         statement.note,
       ]
     );
-    return true;
+    return { stored: true };
   };
 
   app.post('/api/identity/portability/import-recover', async (c) => {
@@ -803,8 +847,10 @@ export async function registerIdentityPortabilityRoutes(
       const note = String(body.note ?? '').trim().slice(0, 240);
 
       // Cryptographically sign a verifiable migration statement using the OLD personal recovery key!
-      // This proves ownership of oldHandle EVEN IF oldDomain is permanently offline / shut down.
+      // Includes statementId + expiresAt for anti-replay and proves ownership of oldHandle EVEN IF oldDomain is gone.
+      const nowMs = Date.now();
       const unsignedStatement = {
+        statementId: `stmt_${randomUUID()}`,
         oldHandle: payload.sourceHandle.toLowerCase(),
         oldDomain: normalizeDomain(payload.sourceDomain) || 'local',
         newHandle,
@@ -814,7 +860,8 @@ export async function registerIdentityPortabilityRoutes(
         recoveryFingerprint: payload.recoveryFingerprint,
         reason,
         note,
-        issuedAt: new Date().toISOString(),
+        issuedAt: new Date(nowMs).toISOString(),
+        expiresAt: new Date(nowMs + 7 * 24 * 60 * 60_000).toISOString(),
       };
       const statement: SignedMigrationStatement = {
         ...unsignedStatement,
@@ -842,16 +889,20 @@ export async function registerIdentityPortabilityRoutes(
           if (parsed.normalized === newHandle.toLowerCase()) continue;
           const peerDomain = normalizeDomain(parsed.domain);
           if (!peerDomain || peerDomain === localDomain || peerDomain === 'local') {
-            const ok = await storeLocalMigrationNotice(parsed.username, statement);
-            deliveries.push({ peerHandle: parsed.normalized, delivered: ok, error: ok ? undefined : 'user_not_found' });
+            const res = await storeLocalMigrationNotice(parsed.username, statement);
+            deliveries.push({ peerHandle: parsed.normalized, delivered: res.stored, error: res.reason });
           } else {
             try {
-              const s2s = await sendSignedS2sPost<{ ok?: boolean; delivered?: boolean }>(
+              const s2s = await sendSignedS2sPost<{ ok?: boolean; delivered?: boolean; reason?: string }>(
                 peerDomain,
                 '/api/federation/v1/identity-migration-notice',
                 { targetUsername: parsed.username, statement }
               );
-              deliveries.push({ peerHandle: parsed.normalized, delivered: Boolean(s2s?.ok && s2s?.delivered) });
+              deliveries.push({
+                peerHandle: parsed.normalized,
+                delivered: Boolean(s2s?.ok && s2s?.delivered),
+                ...(s2s?.reason ? { error: s2s.reason } : {}),
+              });
             } catch (err) {
               deliveries.push({
                 peerHandle: parsed.normalized,
@@ -874,6 +925,7 @@ export async function registerIdentityPortabilityRoutes(
           metadata: {
             reason,
             newHandle,
+            statementId: unsignedStatement.statementId,
             contactsNotified: deliveries.filter((d) => d.delivered).length,
             contactsTotal: deliveries.length,
           },
@@ -885,6 +937,9 @@ export async function registerIdentityPortabilityRoutes(
         linkedPreviousIdentity: formatLink(link),
         statement,
         deliveries,
+        identityIndexRestored: true,
+        trustRelationshipsAutoRestored: false,
+        requiresRecipientApproval: true,
         enterprisePermissionsInherited: false,
       });
     } catch (err) {
@@ -923,6 +978,16 @@ export async function registerIdentityPortabilityRoutes(
 
       let contactResult: unknown = null;
       if (action === 'accept') {
+        const contactsCap = kernel.getCapability<ContactsCapabilityV1>('cap:contacts/v1');
+        if (contactsCap?.getContactByPeer) {
+          const [oldRel, newRel] = await Promise.all([
+            contactsCap.getContactByPeer(principal.id, notice.old_handle).catch(() => null),
+            contactsCap.getContactByPeer(principal.id, notice.new_handle).catch(() => null),
+          ]);
+          if (oldRel?.status === 'blocked' || newRel?.status === 'blocked') {
+            return c.json({ error: '对方已在黑名单中，已保持拒绝状态' }, 403);
+          }
+        }
         // Reconnect by sending a real verified contact request to the friend's new handle
         contactResult = await kernel
           .invokeAction(
@@ -1029,8 +1094,11 @@ export async function registerIdentityPortabilityRoutes(
         return c.json({ error: '个人恢复密钥签名校验失败' }, 403);
       }
 
-      const delivered = await storeLocalMigrationNotice(targetUsername, statement);
-      return c.json({ ok: true, delivered });
+      const res = await storeLocalMigrationNotice(targetUsername, statement);
+      if (res.reason === 'replayed_or_expired') {
+        return c.json({ error: '迁移声明已过期或已处理，拒绝重放', reason: res.reason }, 409);
+      }
+      return c.json({ ok: true, delivered: res.stored, ...(res.reason ? { reason: res.reason } : {}) });
     } catch (err) {
       return handleError(c, err);
     }

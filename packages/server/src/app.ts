@@ -751,7 +751,7 @@ export async function createNebulaLoomServer(
   });
   await authProvidersRuntime.loadConfig(true);
 
-  const federationS2s = registerFederationConnectRoutes(app, {
+  const federationS2s = await registerFederationConnectRoutes(app, {
     extractToken,
     kernel,
     requirePrincipal,
@@ -987,6 +987,81 @@ export async function createNebulaLoomServer(
         ? await fedCap.getOutboxSummary()
         : { pending: 0, delivered: 0, dead: 0 };
       return c.json({ ok: true, identity, outboxSummary, pluginActive: Boolean(fedCap) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/federation/rotate-key', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const identity = await kernel.rotateInstanceKey(principal);
+      return c.json({ ok: true, identity });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/api/federation/peers', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      const [capPeers, s2sPeers] = await Promise.all([
+        fedCap?.listPeers ? fedCap.listPeers().catch(() => []) : Promise.resolve([]),
+        federationS2s.listPinnedPeers ? federationS2s.listPinnedPeers().catch(() => []) : Promise.resolve([]),
+      ]);
+      const merged = new Map<
+        string,
+        {
+          domain: string;
+          instanceFingerprint: string;
+          trustStatus: string;
+          conflictFingerprint: string | null;
+          keyRotationCount: number;
+          updatedAt: string;
+        }
+      >();
+      for (const p of capPeers) {
+        merged.set(p.domain, {
+          domain: p.domain,
+          instanceFingerprint: p.instanceFingerprint,
+          trustStatus: p.trustStatus,
+          conflictFingerprint: p.conflictFingerprint ?? null,
+          keyRotationCount: p.keyRotationCount,
+          updatedAt: p.fetchedAt,
+        });
+      }
+      for (const p of s2sPeers) {
+        const cur = merged.get(p.domain);
+        if (!cur || p.trustStatus === 'fingerprint_conflict') {
+          merged.set(p.domain, p);
+        }
+      }
+      return c.json({ ok: true, peers: Array.from(merged.values()) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/federation/peers/:domain/retrust', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      kernel.policy.assertAllowed({ principal, requiredPermission: 'core.plugins.manage' });
+      const domain = c.req.param('domain');
+      const fedCap = kernel.getCapability<FederationRuntimeCapabilityV1>('cap:federation/v1');
+      let peer = null;
+      if (fedCap?.retrustPeer) {
+        peer = await fedCap.retrustPeer(domain, {
+          id: principal.id,
+          workspaceId: principal.workspaceId,
+          displayName: principal.displayName,
+        });
+      }
+      if (federationS2s.retrustPinnedPeer) {
+        await federationS2s.retrustPinnedPeer(domain);
+      }
+      return c.json({ ok: true, peer });
     } catch (err) {
       return handleError(c, err);
     }

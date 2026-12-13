@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.7.0] - 2026-12-13
+
+- 跨站项目资源统一归属与生命周期模型：项目空间及关联资源全面补齐 `originSiteId`（主办站点指纹）、`ownerWorkspaceId`、`projectId`、`policyRevision`（成员/文档/策略变更自动递增并事件广播）、`expiresAt`（协作到期自动阻断新成员加入与非管理访问）与 `retentionPolicy`（`standard` / `retain_audit` / `purge_external_cache`），并在项目页头清晰展示策略版本与来源站点指纹。
+- 组织离职/停用全链路级联撤权：在组织管理中停用或删除成员（含批量停用）时，系统自动级联收回该成员在所有活跃跨站项目空间中的成员身份、项目群聊访问、文档协同授权及外部会话，同时递增 `policyRevision` 并写入防篡改审计链。
+- 站点密钥无损轮换与域名过户防劫持（Pinning）：创世 `instanceFingerprint` 绑定首次生成的 Ed25519 公钥（老站点升级无缝保留原指纹）；新增「轮换本机签名密钥」能力（保留站点指纹、无感跨站轮换），同时在检测到已有合作域名指纹突变时自动冻结信任继承（`fingerprint_conflict`），须由站点超管在联邦控制台人工复核后方可重新信任。
+- v2.1 离线个人关系恢复包安全加固与诚实边界：恢复声明新增唯一 `statementId` 与有效期防重放校验（重放/过期直接返回 `409`）；投递与响应前强制检查接收方当前拉黑状态（已拉黑联系人绝不弹出迁移通知且不可绕过）；界面清晰区分「个人联系人索引恢复」与「好友重连须对方同意」及「已下载本地离线副本无法远程销毁」的真实技术边界。
+
 ## [v2.6.0] - 2026-12-13
 
 - 诚实分层消息状态机与持久幂等防重：服务端 `messages` 表新增 `client_msg_id` 唯一索引与 `delivery_state` 状态字段，跨服务重启/断网重发零重复；跨站消息严格区分「服务端已接收 / 对方站点暂离线·等待补投 / 对方站点已接收 / 已读 / 发送失败（细分原因）」，绝不把本地落库伪装为对方已收到。

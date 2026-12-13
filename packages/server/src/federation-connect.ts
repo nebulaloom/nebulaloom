@@ -117,12 +117,21 @@ export interface FederationS2sHandle {
     path: string,
     bodyObj: Record<string, unknown>
   ) => Promise<T>;
+  listPinnedPeers?: () => Promise<Array<{
+    domain: string;
+    instanceFingerprint: string;
+    trustStatus: string;
+    conflictFingerprint: string | null;
+    keyRotationCount: number;
+    updatedAt: string;
+  }>>;
+  retrustPinnedPeer?: (domain: string) => Promise<void>;
 }
 
-export function registerFederationConnectRoutes(
+export async function registerFederationConnectRoutes(
   app: Hono,
   deps: FederationConnectDeps
-): FederationS2sHandle {
+): Promise<FederationS2sHandle> {
   const {
     kernel,
     requirePrincipal,
@@ -134,6 +143,19 @@ export function registerFederationConnectRoutes(
 
   const usingCustomFetch = Boolean(federationFetchFn);
   const httpFetch = federationFetchFn ?? fetch;
+  const db = kernel.db.backend;
+
+  await db.coreExec(`
+    CREATE TABLE IF NOT EXISTS core_federation_pinned_peers (
+      domain TEXT PRIMARY KEY,
+      instance_fingerprint TEXT NOT NULL,
+      public_key_pem TEXT NOT NULL,
+      trust_status TEXT NOT NULL DEFAULT 'trusted',
+      conflict_fingerprint TEXT,
+      key_rotation_count INT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
 
   const isOriginAllowedByInstance = async (
     originDomain: string
@@ -182,6 +204,48 @@ export function registerFederationConnectRoutes(
     if (!doc.publicKeyPem || !doc.instanceFingerprint) {
       throw new Error(`对方站点 (${norm}) 返回的联邦身份文档格式无效`);
     }
+
+    const existingRows = await db.coreQuery<{
+      domain: string;
+      instance_fingerprint: string;
+      public_key_pem: string;
+      trust_status: string;
+      key_rotation_count: number;
+    }>(`SELECT * FROM core_federation_pinned_peers WHERE domain = $1 LIMIT 1`, [norm]);
+    const existing = existingRows[0];
+
+    if (existing) {
+      if (existing.trust_status === 'fingerprint_conflict' || existing.instance_fingerprint !== doc.instanceFingerprint) {
+        await db.coreQuery(
+          `UPDATE core_federation_pinned_peers
+           SET trust_status = 'fingerprint_conflict', conflict_fingerprint = $1, updated_at = NOW()
+           WHERE domain = $2`,
+          [doc.instanceFingerprint, norm]
+        );
+        const err = new Error(
+          `对端站点 (${norm}) 实例指纹发生变更（原 ${existing.instance_fingerprint.slice(0, 10)}… → 现 ${doc.instanceFingerprint.slice(0, 10)}…），已拒绝自动继承旧信任（防止域名转让/劫持），请管理员核实后重新信任`
+        );
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      if (existing.public_key_pem !== doc.publicKeyPem) {
+        const nextRot = Number(existing.key_rotation_count ?? 0) + 1;
+        await db.coreQuery(
+          `UPDATE core_federation_pinned_peers
+           SET public_key_pem = $1, key_rotation_count = $2, updated_at = NOW()
+           WHERE domain = $3`,
+          [doc.publicKeyPem, nextRot, norm]
+        );
+      }
+    } else {
+      await db.coreQuery(
+        `INSERT INTO core_federation_pinned_peers (domain, instance_fingerprint, public_key_pem, trust_status, key_rotation_count, updated_at)
+         VALUES ($1, $2, $3, 'trusted', 0, NOW())
+         ON CONFLICT (domain) DO NOTHING`,
+        [norm, doc.instanceFingerprint, doc.publicKeyPem]
+      );
+    }
+
     return {
       domain: normalizeDomain(doc.domain || norm),
       instanceFingerprint: doc.instanceFingerprint,
@@ -767,5 +831,28 @@ export function registerFederationConnectRoutes(
     buildRemoteBaseUrl,
     verifyInboundSignedRequest,
     sendSignedS2sPost,
+    listPinnedPeers: async () => {
+      const rows = await db.coreQuery<{
+        domain: string;
+        instance_fingerprint: string;
+        trust_status: string;
+        conflict_fingerprint: string | null;
+        key_rotation_count: number;
+        updated_at: string | Date;
+      }>(`SELECT * FROM core_federation_pinned_peers ORDER BY updated_at DESC LIMIT 100`);
+      return rows.map((r) => ({
+        domain: r.domain,
+        instanceFingerprint: r.instance_fingerprint,
+        trustStatus: r.trust_status,
+        conflictFingerprint: r.conflict_fingerprint ?? null,
+        keyRotationCount: Number(r.key_rotation_count ?? 0),
+        updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+      }));
+    },
+    retrustPinnedPeer: async (domainRaw: string) => {
+      const norm = normalizeDomain(domainRaw);
+      await db.coreQuery(`DELETE FROM core_federation_pinned_peers WHERE domain = $1`, [norm]);
+      await fetchWellKnown(norm);
+    },
   };
 }

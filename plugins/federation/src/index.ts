@@ -35,6 +35,16 @@ export interface FederationOutboxRecord {
   updatedAt: string;
 }
 
+export interface FederationPeerRecord {
+  domain: string;
+  instanceFingerprint: string;
+  publicKeyPem: string;
+  trustStatus: 'trusted' | 'fingerprint_conflict';
+  keyRotationCount: number;
+  conflictFingerprint?: string | null;
+  fetchedAt: string;
+}
+
 export interface FederationRuntimeCapabilityV1 extends FederationCapabilityV1 {
   handleInboundInbox(input: {
     rawBody: string;
@@ -49,6 +59,8 @@ export interface FederationRuntimeCapabilityV1 extends FederationCapabilityV1 {
     pending: number;
     dead: number;
   }>;
+  listPeers?(): Promise<FederationPeerRecord[]>;
+  retrustPeer?(domain: string, actorPrincipal?: { id: string; workspaceId: string; displayName?: string }): Promise<FederationPeerRecord | null>;
   resolveLocalPublicUser(
     username: string
   ): Promise<{ handle: string; username: string; domain: string; displayName: string } | null>;
@@ -60,6 +72,9 @@ interface PeerRow extends Record<string, unknown> {
   public_key_pem: string;
   inbox_path: string;
   directory_path: string;
+  trust_status?: string | null;
+  key_rotation_count?: number | null;
+  conflict_fingerprint?: string | null;
   fetched_at: Date | string;
 }
 
@@ -171,8 +186,16 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
           public_key_pem TEXT NOT NULL,
           inbox_path TEXT NOT NULL DEFAULT '/api/federation/v1/inbox',
           directory_path TEXT NOT NULL DEFAULT '/api/federation/v1/users/:username',
+          trust_status TEXT NOT NULL DEFAULT 'trusted',
+          key_rotation_count INT NOT NULL DEFAULT 0,
+          previous_public_key_pem TEXT,
+          conflict_fingerprint TEXT,
           fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE federation_peers ADD COLUMN IF NOT EXISTS trust_status TEXT NOT NULL DEFAULT 'trusted';
+        ALTER TABLE federation_peers ADD COLUMN IF NOT EXISTS key_rotation_count INT NOT NULL DEFAULT 0;
+        ALTER TABLE federation_peers ADD COLUMN IF NOT EXISTS previous_public_key_pem TEXT;
+        ALTER TABLE federation_peers ADD COLUMN IF NOT EXISTS conflict_fingerprint TEXT;
 
         CREATE TABLE IF NOT EXISTS federation_nonces (
           origin TEXT NOT NULL,
@@ -225,10 +248,22 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             [domain]
           );
           if (cached[0]) {
+            if (cached[0].trust_status === 'fingerprint_conflict') {
+              throw Object.assign(
+                new Error(`对端站点 (${domain}) 实例指纹已变更，拒绝自动继承信任（防范域名转让/劫持），需管理员核实后重新信任`),
+                { name: 'PermissionDeniedError' }
+              );
+            }
             const ageMs = Date.now() - new Date(cached[0].fetched_at).getTime();
             if (ageMs < 15 * 60_000) return cached[0];
           }
         }
+
+        const existingRows = await ctx.db.query<PeerRow>(
+          'SELECT * FROM federation_peers WHERE domain = $1 LIMIT 1',
+          [domain]
+        );
+        const existing = existingRows[0];
 
         const base = buildRemoteBaseUrl(domain);
         const candidates = [
@@ -237,6 +272,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
         ];
 
         for (const url of candidates) {
+          let conflictErr: Error | null = null;
           try {
             const res = await httpFetch(url, {
               method: 'GET',
@@ -248,23 +284,97 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             if (!doc?.publicKeyPem || !doc?.instanceFingerprint) continue;
             const inboxPath = doc.endpoints?.inbox || '/api/federation/v1/inbox';
             const directoryPath = doc.endpoints?.directory || '/api/federation/v1/users/:username';
-            const rows = await ctx.db.query<PeerRow>(
-              `INSERT INTO federation_peers
-               (domain, instance_fingerprint, public_key_pem, inbox_path, directory_path, fetched_at)
-               VALUES ($1, $2, $3, $4, $5, NOW())
-               ON CONFLICT (domain) DO UPDATE SET
-                 instance_fingerprint = EXCLUDED.instance_fingerprint,
-                 public_key_pem = EXCLUDED.public_key_pem,
-                 inbox_path = EXCLUDED.inbox_path,
-                 directory_path = EXCLUDED.directory_path,
-                 fetched_at = NOW()
-               RETURNING *`,
-              [domain, doc.instanceFingerprint, doc.publicKeyPem, inboxPath, directoryPath]
-            );
-            return rows[0] ?? null;
+
+            // Domain transfer / hijack defense: same fingerprint + new key = valid key rotation;
+            // DIFFERENT instanceFingerprint = freeze auto-trust until explicit admin verification!
+            if (existing && existing.instance_fingerprint !== doc.instanceFingerprint) {
+              await ctx.db.query(
+                `UPDATE federation_peers
+                 SET trust_status = 'fingerprint_conflict', conflict_fingerprint = $1, fetched_at = NOW()
+                 WHERE domain = $2`,
+                [doc.instanceFingerprint, domain]
+              );
+              await ctx.security
+                .audit({
+                  principal: {
+                    id: `fed:${domain}`,
+                    workspaceId: 'ws_default',
+                    type: 'system',
+                    username: `federation@${domain}`,
+                    displayName: `Federation (${domain})`,
+                    roles: ['federation'],
+                    permissions: [],
+                  },
+                  action: 'federation.peer.fingerprint_conflict',
+                  resource: domain,
+                  decision: 'deny',
+                  metadata: {
+                    expectedFingerprint: existing.instance_fingerprint,
+                    observedFingerprint: doc.instanceFingerprint,
+                  },
+                })
+                .catch(() => {});
+              conflictErr = Object.assign(
+                new Error(
+                  `对端站点 (${domain}) 实例指纹发生变更（原指纹 ${existing.instance_fingerprint.slice(0, 10)}…，新指纹 ${doc.instanceFingerprint.slice(0, 10)}…），已阻断自动继承旧信任，请管理员核实是否发生域名转让或重建`
+                ),
+                { name: 'PermissionDeniedError' }
+              );
+            } else {
+              const rotatedKey = Boolean(existing && existing.public_key_pem !== doc.publicKeyPem);
+              const nextRotations = Number(existing?.key_rotation_count ?? 0) + (rotatedKey ? 1 : 0);
+              const rows = await ctx.db.query<PeerRow>(
+                `INSERT INTO federation_peers
+                 (domain, instance_fingerprint, public_key_pem, inbox_path, directory_path, trust_status, key_rotation_count, previous_public_key_pem, conflict_fingerprint, fetched_at)
+                 VALUES ($1, $2, $3, $4, $5, 'trusted', 0, NULL, NULL, NOW())
+                 ON CONFLICT (domain) DO UPDATE SET
+                   public_key_pem = EXCLUDED.public_key_pem,
+                   inbox_path = EXCLUDED.inbox_path,
+                   directory_path = EXCLUDED.directory_path,
+                   trust_status = 'trusted',
+                   key_rotation_count = $6,
+                   previous_public_key_pem = $7,
+                   conflict_fingerprint = NULL,
+                   fetched_at = NOW()
+                 RETURNING *`,
+                [
+                  domain,
+                  doc.instanceFingerprint,
+                  doc.publicKeyPem,
+                  inboxPath,
+                  directoryPath,
+                  nextRotations,
+                  rotatedKey ? existing?.public_key_pem ?? null : null,
+                ]
+              );
+              if (rotatedKey) {
+                await ctx.security
+                  .audit({
+                    principal: {
+                      id: `fed:${domain}`,
+                      workspaceId: 'ws_default',
+                      type: 'system',
+                      username: `federation@${domain}`,
+                      displayName: `Federation (${domain})`,
+                      roles: ['federation'],
+                      permissions: [],
+                    },
+                    action: 'federation.peer.key_rotated',
+                    resource: domain,
+                    decision: 'allow',
+                    metadata: {
+                      instanceFingerprint: doc.instanceFingerprint,
+                      keyRotationCount: nextRotations,
+                    },
+                  })
+                  .catch(() => {});
+              }
+              return rows[0] ?? null;
+            }
           } catch {
             // try next candidate URL
           }
+          if (conflictErr) throw conflictErr;
         }
         return null;
       };
@@ -561,7 +671,15 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             return { status: 403, body: { error: policy.reason ?? 'Origin domain blocked by policy' } };
           }
 
-          let peer = await discoverPeer(origin);
+          let peer: PeerRow | null = null;
+          try {
+            peer = await discoverPeer(origin);
+          } catch (err) {
+            return {
+              status: 403,
+              body: { error: err instanceof Error ? err.message : `Peer fingerprint verification failed for "${origin}"` },
+            };
+          }
           if (!peer) {
             return {
               status: 401,
@@ -576,9 +694,17 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             headers,
             trustedPublicKeyPem: peer.public_key_pem,
           });
-          // Retry once with fresh peer discovery in case remote rotated keys
+          // Retry once with fresh peer discovery in case remote rotated keys (same fingerprint required!)
           if (!verifyRes.valid && /Invalid Ed25519/i.test(verifyRes.reason ?? '')) {
-            const refreshed = await discoverPeer(origin, { forceRefresh: true });
+            let refreshed: PeerRow | null = null;
+            try {
+              refreshed = await discoverPeer(origin, { forceRefresh: true });
+            } catch (err) {
+              return {
+                status: 403,
+                body: { error: err instanceof Error ? err.message : 'Peer fingerprint conflict' },
+              };
+            }
             if (refreshed && refreshed.public_key_pem !== peer.public_key_pem) {
               peer = refreshed;
               verifyRes = verifyHttpRequestSignature({
@@ -989,11 +1115,79 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
           }
           return { attempted: rows.length, delivered, pending, dead };
         },
+
+        async listPeers() {
+          const rows = await ctx.db.query<PeerRow>(
+            'SELECT * FROM federation_peers ORDER BY fetched_at DESC LIMIT 100'
+          );
+          return rows.map((r) => ({
+            domain: r.domain,
+            instanceFingerprint: r.instance_fingerprint,
+            publicKeyPem: r.public_key_pem,
+            trustStatus:
+              r.trust_status === 'fingerprint_conflict'
+                ? ('fingerprint_conflict' as const)
+                : ('trusted' as const),
+            keyRotationCount: Number(r.key_rotation_count ?? 0),
+            conflictFingerprint: r.conflict_fingerprint ?? null,
+            fetchedAt: isoStr(r.fetched_at),
+          }));
+        },
+
+        async retrustPeer(domainRaw: string, actorPrincipal) {
+          const domain = normalizeDomain(domainRaw);
+          await ctx.db.query('DELETE FROM federation_peers WHERE domain = $1', [domain]);
+          const refreshed = await discoverPeer(domain, { forceRefresh: true });
+          if (!refreshed) return null;
+          await ctx.security
+            .audit({
+              principal: {
+                id: actorPrincipal?.id || 'system:admin',
+                workspaceId: actorPrincipal?.workspaceId || 'ws_default',
+                type: 'user',
+                username: actorPrincipal?.id || 'admin',
+                displayName: actorPrincipal?.displayName || 'Admin',
+                roles: ['owner'],
+                permissions: ['*'],
+              },
+              action: 'federation.peer.retrusted',
+              resource: domain,
+              decision: 'allow',
+              metadata: { instanceFingerprint: refreshed.instance_fingerprint },
+            })
+            .catch(() => {});
+          return {
+            domain: refreshed.domain,
+            instanceFingerprint: refreshed.instance_fingerprint,
+            publicKeyPem: refreshed.public_key_pem,
+            trustStatus: 'trusted' as const,
+            keyRotationCount: Number(refreshed.key_rotation_count ?? 0),
+            conflictFingerprint: null,
+            fetchedAt: isoStr(refreshed.fetched_at),
+          };
+        },
       };
 
       ctx.capabilities.register('cap:federation/v1', federationCap, {
         priority: 100,
         providerKey: 'official.federation',
+      });
+
+      ctx.actions.register('list_peers', async (_payload, { principal }) => {
+        ctx.security.assertPermission(principal, 'core.plugins.manage');
+        return { peers: await federationCap.listPeers?.() };
+      });
+
+      ctx.actions.register('retrust_peer', async (payload, { principal }) => {
+        ctx.security.assertPermission(principal, 'core.plugins.manage');
+        const domain = String(payload.domain ?? '').trim();
+        if (!domain) throw new Error('缺少 peer domain');
+        const peer = await federationCap.retrustPeer?.(domain, {
+          id: principal.id,
+          workspaceId: principal.workspaceId,
+          displayName: principal.displayName,
+        });
+        return { ok: Boolean(peer), peer };
       });
 
       ctx.actions.register('list_outbox', async (payload, { principal }) => {

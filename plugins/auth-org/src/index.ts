@@ -3825,7 +3825,13 @@ export const authOrgPlugin = definePlugin({
         cleanGrants,
         nextDirectDenies
       );
-      ctx.events.publish('org.updated', { entity: 'user', action: 'update', id: userId });
+      ctx.events.publish('org.updated', {
+        entity: 'user',
+        action: 'update',
+        id: userId,
+        workspaceId: principal.workspaceId,
+        status: nextStatus,
+      });
       return { user: updatedUser, effectivePermissions };
     });
 
@@ -3938,7 +3944,13 @@ export const authOrgPlugin = definePlugin({
         decision: 'allow',
         metadata: { status },
       });
-      ctx.events.publish('org.updated', { entity: 'user', action: 'status', id: userId });
+      ctx.events.publish('org.updated', {
+        entity: 'user',
+        action: 'status',
+        id: userId,
+        workspaceId: principal.workspaceId,
+        status,
+      });
       const updated = await loadMemberRow(principal.workspaceId, userId);
       return { user: updated ? serializeDirectoryUser(updated) : null };
     });
@@ -4062,7 +4074,13 @@ export const authOrgPlugin = definePlugin({
         decision: 'allow',
         metadata: { username: target.username, displayName: target.display_name },
       });
-      ctx.events.publish('org.updated', { entity: 'user', action: 'delete', id: userId });
+      ctx.events.publish('org.updated', {
+        entity: 'user',
+        action: 'delete',
+        id: userId,
+        workspaceId: principal.workspaceId,
+        status: 'disabled',
+      });
       return { ok: true, deletedUserId: userId };
     });
 
@@ -4152,7 +4170,13 @@ export const authOrgPlugin = definePlugin({
         decision: 'allow',
         metadata: { userIds, departmentId: nextDept, roles: nextRoles, status: nextStatus },
       });
-      ctx.events.publish('org.updated', { entity: 'users', action: 'batch_update' });
+      ctx.events.publish('org.updated', {
+        entity: 'users',
+        action: 'batch_update',
+        workspaceId: principal.workspaceId,
+        userIds,
+        status: nextStatus,
+      });
       return { ok: true, updatedCount: userIds.length };
     });
 

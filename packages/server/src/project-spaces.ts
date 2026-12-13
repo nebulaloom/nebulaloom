@@ -9,6 +9,7 @@ export type ProjectRole = 'owner' | 'manager' | 'collaborator' | 'viewer';
 export type ProjectExternalPolicy = 'open' | 'allowlist' | 'closed';
 export type ProjectResourceType = 'doc' | 'task' | 'meeting';
 export type ProjectAiResourceScope = 'chat' | 'docs' | 'tasks' | 'meetings';
+export type ProjectRetentionPolicy = 'standard' | 'retain_audit' | 'purge_external_cache';
 
 export interface ProjectAiPolicy {
   enabled: boolean;
@@ -31,6 +32,7 @@ interface ProjectRow extends Record<string, unknown> {
   id: string;
   workspace_id: string;
   host_domain: string;
+  origin_site_id?: string | null;
   name: string;
   description: string;
   status: string;
@@ -39,6 +41,9 @@ interface ProjectRow extends Record<string, unknown> {
   allowlist_domains_json: string;
   channel_id: string | null;
   ai_policy_json: string;
+  policy_revision?: number | string | null;
+  expires_at?: string | Date | null;
+  retention_policy?: string | null;
   created_by: string;
   created_by_name: string;
   archived_at: string | Date | null;
@@ -163,6 +168,11 @@ function normalizeRole(raw: unknown): ProjectRole {
   return 'collaborator';
 }
 
+function normalizeRetentionPolicy(raw: unknown): ProjectRetentionPolicy {
+  if (raw === 'retain_audit' || raw === 'purge_external_cache') return raw;
+  return 'standard';
+}
+
 function canManageProject(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'manager';
 }
@@ -252,6 +262,7 @@ export async function registerProjectSpaceRoutes(
       id TEXT PRIMARY KEY,
       workspace_id TEXT NOT NULL,
       host_domain TEXT NOT NULL DEFAULT '',
+      origin_site_id TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'active',
@@ -260,12 +271,19 @@ export async function registerProjectSpaceRoutes(
       allowlist_domains_json TEXT NOT NULL DEFAULT '[]',
       channel_id TEXT,
       ai_policy_json TEXT NOT NULL DEFAULT '{"enabled":true,"allowExternalMembers":true,"allowedResourceTypes":["chat","docs","tasks","meetings"]}',
+      policy_revision INTEGER NOT NULL DEFAULT 1,
+      expires_at TIMESTAMPTZ,
+      retention_policy TEXT NOT NULL DEFAULT 'standard',
       created_by TEXT NOT NULL,
       created_by_name TEXT NOT NULL DEFAULT '',
       archived_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE core_projects ADD COLUMN IF NOT EXISTS origin_site_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE core_projects ADD COLUMN IF NOT EXISTS policy_revision INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE core_projects ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE core_projects ADD COLUMN IF NOT EXISTS retention_policy TEXT NOT NULL DEFAULT 'standard';
     CREATE INDEX IF NOT EXISTS idx_core_projects_ws ON core_projects (workspace_id, status);
 
     CREATE TABLE IF NOT EXISTS core_project_members (
@@ -345,16 +363,59 @@ export async function registerProjectSpaceRoutes(
     return normalizeDomain(id.publicDomain || '');
   };
 
+  const getLocalOriginSiteId = async (): Promise<string> => {
+    const id = await kernel.getInstanceIdentity();
+    return String(id.instanceFingerprint || '');
+  };
+
+  const isProjectExpired = (p: ProjectRow): boolean => {
+    if (!p.expires_at) return false;
+    const ms = p.expires_at instanceof Date ? p.expires_at.getTime() : Date.parse(String(p.expires_at));
+    return Number.isFinite(ms) && ms <= Date.now();
+  };
+
+  const bumpProjectPolicyRevision = async (projectId: string, reason: string): Promise<number> => {
+    const [row] = await db.coreQuery<{ policy_revision: number | string; workspace_id: string }>(
+      `UPDATE core_projects
+       SET policy_revision = COALESCE(policy_revision, 1) + 1, updated_at = NOW()
+       WHERE id = $1
+       RETURNING policy_revision, workspace_id`,
+      [projectId]
+    );
+    const rev = Number(row?.policy_revision ?? 1);
+    if (row) {
+      await Promise.resolve(
+        kernel.eventBus.publish({
+          topic: 'project.policy_updated',
+          pluginId: 'core.projects',
+          workspaceId: row.workspace_id,
+          payload: {
+            projectId,
+            policyRevision: rev,
+            reason,
+          },
+          timestamp: new Date().toISOString(),
+        })
+      ).catch(() => {});
+    }
+    return rev;
+  };
+
   const formatProjectSummary = (
     p: ProjectRow,
     myRole: ProjectRole,
     counts: { memberCount: number; externalCount: number; docCount: number; taskCount: number; meetingCount: number },
-    localDomain: string
+    localDomain: string,
+    fallbackOriginSiteId = ''
   ) => {
     const hostDomain = normalizeDomain(p.host_domain || localDomain);
+    const originSiteId = String(p.origin_site_id || fallbackOriginSiteId || '');
+    const expired = isProjectExpired(p);
+    const policyRevision = Number(p.policy_revision ?? 1) || 1;
+    const retentionPolicy = normalizeRetentionPolicy(p.retention_policy);
     const allowlist = parseJsonSafe<string[]>(p.allowlist_domains_json, []);
     const aiPolicy = normalizeAiPolicy(parseJsonSafe(p.ai_policy_json, DEFAULT_AI_POLICY));
-    const showInvite = canManageProject(myRole) && p.status === 'active';
+    const showInvite = canManageProject(myRole) && p.status === 'active' && !expired;
     const inviteLink =
       showInvite && hostDomain
         ? `${buildRemoteBaseUrl(hostDomain)}/?projectInvite=${encodeURIComponent(p.invite_code)}`
@@ -365,15 +426,22 @@ export async function registerProjectSpaceRoutes(
       showInvite && hostDomain ? `nl-proj://${hostDomain}/${p.invite_code}` : showInvite ? p.invite_code : null;
     return {
       id: p.id,
+      projectId: p.id,
       workspaceId: p.workspace_id,
+      ownerWorkspaceId: p.workspace_id,
       hostDomain,
+      originSiteId,
       hostProjectUri: `nl-project://${hostDomain || 'local'}/${p.id}`,
       name: p.name,
       description: p.description,
       status: p.status === 'archived' ? ('archived' as const) : ('active' as const),
+      expired,
+      expiresAt: toIso(p.expires_at),
+      policyRevision,
+      retentionPolicy,
       myRole,
       canManage: canManageProject(myRole),
-      canEditResources: canEditProjectResources(myRole) && p.status === 'active',
+      canEditResources: canEditProjectResources(myRole) && p.status === 'active' && !expired,
       channelId: p.channel_id,
       externalJoinPolicy: normalizePolicyMode(p.external_join_policy),
       allowlistDomains: allowlist,
@@ -401,9 +469,13 @@ export async function registerProjectSpaceRoutes(
     joinedAt: toIso(m.joined_at)!,
   });
 
-  const formatResource = (r: ProjectResourceRow) => ({
+  const formatResource = (r: ProjectResourceRow, project?: ProjectRow, fallbackOriginSiteId = '') => ({
     id: r.id,
     projectId: r.project_id,
+    originSiteId: project ? String(project.origin_site_id || fallbackOriginSiteId || '') : fallbackOriginSiteId,
+    ownerWorkspaceId: project?.workspace_id ?? '',
+    policyRevision: project ? Number(project.policy_revision ?? 1) || 1 : 1,
+    expiresAt: project ? toIso(project.expires_at) : null,
     resourceType: r.resource_type as ProjectResourceType,
     resourceId: r.resource_id,
     title: r.title,
@@ -632,6 +704,89 @@ export async function registerProjectSpaceRoutes(
     return { revokedDocs: activeGrants.length, revokedSessions };
   };
 
+  // v2.7.0 Full-lifecycle offboarding cascade: when an org user is disabled or deleted,
+  // automatically revoke active project memberships, doc grants, IM channels, and federated sessions.
+  const cascadeOffboardUsers = async (
+    targetUserIds: string[],
+    workspaceId?: string,
+    reason = 'org.offboarding'
+  ): Promise<void> => {
+    if (targetUserIds.length === 0) return;
+    const rows = workspaceId
+      ? await db.coreQuery<ProjectMemberRow>(
+          `SELECT m.* FROM core_project_members m
+           JOIN core_projects p ON p.id = m.project_id
+           WHERE m.user_id = ANY($1::text[]) AND m.status = 'active' AND p.workspace_id = $2`,
+          [targetUserIds, workspaceId]
+        )
+      : await db.coreQuery<ProjectMemberRow>(
+          `SELECT * FROM core_project_members
+           WHERE user_id = ANY($1::text[]) AND status = 'active'`,
+          [targetUserIds]
+        );
+    for (const member of rows) {
+      const [project] = await db.coreQuery<ProjectRow>(
+        `SELECT * FROM core_projects WHERE id = $1 LIMIT 1`,
+        [member.project_id]
+      );
+      if (!project) continue;
+      const sysActor = makeSystemAdminPrincipal(project.workspace_id);
+      const cleanup = await revokeMemberFromProjectAtomically(project, member, 'removed', sysActor);
+      const policyRevision = await bumpProjectPolicyRevision(project.id, reason);
+      await kernel.audit
+        .record({
+          workspaceId: project.workspace_id,
+          actorId: 'system_offboarding_cascade',
+          actorType: 'system',
+          action: 'project.member.offboarded_cascade',
+          resource: project.id,
+          decision: 'allow',
+          metadata: {
+            targetUserId: member.user_id,
+            reason,
+            policyRevision,
+            revokedDocs: cleanup.revokedDocs,
+            revokedSessions: cleanup.revokedSessions,
+          },
+        })
+        .catch(() => {});
+    }
+  };
+
+  kernel.eventBus.subscribe((event) => {
+    if (event.topic !== 'org.updated') return;
+    const payload = (event.payload ?? {}) as {
+      entity?: string;
+      action?: string;
+      status?: string;
+      id?: string;
+      userId?: string;
+      userIds?: string[];
+      workspaceId?: string;
+    };
+    if (payload.entity && payload.entity !== 'user') return;
+    const isOffboarding =
+      payload.action === 'delete' ||
+      payload.action === 'delete_user' ||
+      payload.status === 'disabled';
+    if (!isOffboarding) return;
+    const targetIds = Array.from(
+      new Set(
+        [
+          ...(payload.id ? [String(payload.id)] : []),
+          ...(payload.userId ? [String(payload.userId)] : []),
+          ...(Array.isArray(payload.userIds) ? payload.userIds.map(String) : []),
+        ].filter(Boolean)
+      )
+    );
+    if (targetIds.length === 0) return;
+    void cascadeOffboardUsers(
+      targetIds,
+      payload.workspaceId || event.workspaceId,
+      payload.action || 'user.offboarded'
+    ).catch((err) => console.error('[project-spaces] offboarding cascade error:', err));
+  });
+
   const loadCountsForProjects = async (projectIds: string[]) => {
     const map = new Map<
       string,
@@ -680,7 +835,7 @@ export async function registerProjectSpaceRoutes(
   app.get('/api/projects', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const localDomain = await getLocalDomain();
+      const [localDomain, originSiteId] = await Promise.all([getLocalDomain(), getLocalOriginSiteId()]);
       const statusFilter = (c.req.query('status') || 'all').trim().toLowerCase();
 
       const memberRows = await db.coreQuery<ProjectMemberRow & { ws_id: string }>(
@@ -710,7 +865,8 @@ export async function registerProjectSpaceRoutes(
             p,
             normalizeRole(m.role),
             countsMap.get(p.id) ?? { memberCount: 1, externalCount: 0, docCount: 0, taskCount: 0, meetingCount: 0 },
-            localDomain
+            localDomain,
+            originSiteId
           );
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x));
@@ -762,6 +918,8 @@ export async function registerProjectSpaceRoutes(
         allowlistDomains?: string[];
         aiPolicy?: Partial<ProjectAiPolicy>;
         initialMemberIds?: string[];
+        expiresAt?: string | null;
+        retentionPolicy?: ProjectRetentionPolicy;
       };
       const name = String(body.name ?? '').trim();
       if (!name || name.length > 80) {
@@ -773,7 +931,12 @@ export async function registerProjectSpaceRoutes(
         ? Array.from(new Set(body.allowlistDomains.map((d) => normalizeDomain(String(d))).filter(Boolean)))
         : [];
       const aiPolicy = normalizeAiPolicy(body.aiPolicy);
-      const localDomain = await getLocalDomain();
+      const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
+      if (expiresAt && Number.isNaN(expiresAt.getTime())) {
+        return c.json({ error: '项目到期时间格式无效' }, 400);
+      }
+      const retentionPolicy = normalizeRetentionPolicy(body.retentionPolicy);
+      const [localDomain, originSiteId] = await Promise.all([getLocalDomain(), getLocalOriginSiteId()]);
 
       const projectId = `prj_${randomUUID().slice(0, 10)}`;
       const inviteCode = generateProjectInviteCode();
@@ -797,13 +960,14 @@ export async function registerProjectSpaceRoutes(
 
       const [saved] = await db.coreQuery<ProjectRow>(
         `INSERT INTO core_projects
-         (id, workspace_id, host_domain, name, description, status, invite_code, external_join_policy, allowlist_domains_json, channel_id, ai_policy_json, created_by, created_by_name)
-         VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12)
+         (id, workspace_id, host_domain, origin_site_id, name, description, status, invite_code, external_join_policy, allowlist_domains_json, channel_id, ai_policy_json, policy_revision, expires_at, retention_policy, created_by, created_by_name)
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, 1, $12, $13, $14, $15)
          RETURNING *`,
         [
           projectId,
           principal.workspaceId,
           localDomain,
+          originSiteId,
           name,
           description,
           inviteCode,
@@ -811,6 +975,8 @@ export async function registerProjectSpaceRoutes(
           JSON.stringify(allowlistDomains),
           channelId,
           JSON.stringify(aiPolicy),
+          expiresAt ? expiresAt.toISOString() : null,
+          retentionPolicy,
           principal.id,
           principal.displayName || principal.username,
         ]
@@ -879,7 +1045,12 @@ export async function registerProjectSpaceRoutes(
     try {
       const principal = await requirePrincipal(c);
       const { project, member } = await loadProjectAndMembership(c.req.param('id'), principal);
-      const localDomain = await getLocalDomain();
+      if (isProjectExpired(project) && !canManageProject(normalizeRole(member.role))) {
+        const err = new Error('该项目空间已过协作有效期，访问授权已自动失效，请联系项目负责人续期');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const [localDomain, originSiteId] = await Promise.all([getLocalDomain(), getLocalOriginSiteId()]);
 
       const [memberRows, resourceRows, countsMap] = await Promise.all([
         db.coreQuery<ProjectMemberRow>(
@@ -962,7 +1133,7 @@ export async function registerProjectSpaceRoutes(
       }
 
       const resources = resourceRows.map((r) => {
-        const base = formatResource(r);
+        const base = formatResource(r, project, originSiteId);
         if (r.resource_type === 'task') {
           const live = taskStatusMap.get(r.resource_id);
           if (live) {
@@ -978,7 +1149,8 @@ export async function registerProjectSpaceRoutes(
           project,
           normalizeRole(member.role),
           countsMap.get(project.id) ?? { memberCount: memberRows.length, externalCount: 0, docCount: 0, taskCount: 0, meetingCount: 0 },
-          localDomain
+          localDomain,
+          originSiteId
         ),
         members: memberRows.map(formatMember),
         resources,
@@ -1005,6 +1177,8 @@ export async function registerProjectSpaceRoutes(
         allowlistDomains?: string[];
         aiPolicy?: Partial<ProjectAiPolicy>;
         rotateInviteCode?: boolean;
+        expiresAt?: string | null;
+        retentionPolicy?: ProjectRetentionPolicy;
       };
       const nextName = body.name !== undefined ? String(body.name).trim().slice(0, 80) : project.name;
       if (!nextName) return c.json({ error: '项目名称不能为空' }, 400);
@@ -1021,12 +1195,29 @@ export async function registerProjectSpaceRoutes(
       const curAi = normalizeAiPolicy(parseJsonSafe(project.ai_policy_json, DEFAULT_AI_POLICY));
       const nextAi = body.aiPolicy ? normalizeAiPolicy({ ...curAi, ...body.aiPolicy }) : curAi;
       const nextCode = body.rotateInviteCode ? generateProjectInviteCode() : project.invite_code;
+      let nextExpiresAt: string | null = project.expires_at ? toIso(project.expires_at) : null;
+      if (body.expiresAt !== undefined) {
+        if (body.expiresAt === null || body.expiresAt === '') {
+          nextExpiresAt = null;
+        } else {
+          const parsedExp = new Date(body.expiresAt);
+          if (Number.isNaN(parsedExp.getTime())) {
+            return c.json({ error: '项目到期时间格式无效' }, 400);
+          }
+          nextExpiresAt = parsedExp.toISOString();
+        }
+      }
+      const nextRetention =
+        body.retentionPolicy !== undefined
+          ? normalizeRetentionPolicy(body.retentionPolicy)
+          : normalizeRetentionPolicy(project.retention_policy);
 
       const [updated] = await db.coreQuery<ProjectRow>(
         `UPDATE core_projects
          SET name = $1, description = $2, external_join_policy = $3, allowlist_domains_json = $4,
-             ai_policy_json = $5, invite_code = $6, updated_at = NOW()
-         WHERE id = $7
+             ai_policy_json = $5, invite_code = $6, expires_at = $7, retention_policy = $8,
+             policy_revision = COALESCE(policy_revision, 1) + 1, updated_at = NOW()
+         WHERE id = $9
          RETURNING *`,
         [
           nextName,
@@ -1035,9 +1226,24 @@ export async function registerProjectSpaceRoutes(
           JSON.stringify(nextAllowlist),
           JSON.stringify(nextAi),
           nextCode,
+          nextExpiresAt,
+          nextRetention,
           project.id,
         ]
       );
+      await Promise.resolve(
+        kernel.eventBus.publish({
+          topic: 'project.policy_updated',
+          pluginId: 'core.projects',
+          workspaceId: project.workspace_id,
+          payload: {
+            projectId: project.id,
+            policyRevision: Number(updated?.policy_revision ?? 1),
+            reason: 'project.settings.updated',
+          },
+          timestamp: new Date().toISOString(),
+        })
+      ).catch(() => {});
 
       await kernel.audit
         .record({
@@ -1082,7 +1288,7 @@ export async function registerProjectSpaceRoutes(
       // Rotate invite code & mark archived
       const [archived] = await db.coreQuery<ProjectRow>(
         `UPDATE core_projects
-         SET status = 'archived', invite_code = $1, archived_at = NOW(), updated_at = NOW()
+         SET status = 'archived', invite_code = $1, archived_at = NOW(), policy_revision = COALESCE(policy_revision, 1) + 1, updated_at = NOW()
          WHERE id = $2
          RETURNING *`,
         [generateProjectInviteCode(), project.id]
@@ -1140,7 +1346,7 @@ export async function registerProjectSpaceRoutes(
         throw err;
       }
       const [restored] = await db.coreQuery<ProjectRow>(
-        `UPDATE core_projects SET status = 'active', archived_at = NULL, updated_at = NOW() WHERE id = $1 RETURNING *`,
+        `UPDATE core_projects SET status = 'active', archived_at = NULL, policy_revision = COALESCE(policy_revision, 1) + 1, updated_at = NOW() WHERE id = $1 RETURNING *`,
         [project.id]
       );
       await kernel.audit
@@ -1218,6 +1424,7 @@ export async function registerProjectSpaceRoutes(
           .catch(() => {});
       }
       await syncAllProjectDocsToMember(project, saved!, principal);
+      await bumpProjectPolicyRevision(project.id, 'project.member.added');
 
       await kernel.audit
         .record({
@@ -1275,6 +1482,7 @@ export async function registerProjectSpaceRoutes(
         [nextRole, project.id, targetUserId]
       );
       await syncAllProjectDocsToMember(project, updated!, principal);
+      await bumpProjectPolicyRevision(project.id, 'project.member.role_updated');
 
       await kernel.audit
         .record({
@@ -1319,6 +1527,7 @@ export async function registerProjectSpaceRoutes(
       }
 
       const cleanup = await revokeMemberFromProjectAtomically(project, target, 'removed', principal);
+      await bumpProjectPolicyRevision(project.id, 'project.member.removed');
 
       await kernel.audit
         .record({
@@ -1358,6 +1567,7 @@ export async function registerProjectSpaceRoutes(
       }
 
       const cleanup = await revokeMemberFromProjectAtomically(project, member, 'left', principal);
+      await bumpProjectPolicyRevision(project.id, 'project.member.left');
 
       await kernel.audit
         .record({
@@ -1384,6 +1594,7 @@ export async function registerProjectSpaceRoutes(
       const principal = await requirePrincipal(c);
       const { project, member } = await loadProjectAndMembership(c.req.param('id'), principal);
       if (project.status !== 'active') return c.json({ error: '已归档项目不可新增资料' }, 400);
+      if (isProjectExpired(project)) return c.json({ error: '该项目空间已过协作有效期，不能再关联新资料' }, 400);
       if (!canManageProject(member.role) && member.role !== 'collaborator') {
         const err = new Error('当前角色为只读访客，不能向项目关联新资源');
         err.name = 'PermissionDeniedError';
@@ -1455,6 +1666,7 @@ export async function registerProjectSpaceRoutes(
           await grantDocToProjectMember(project, resourceId, accessLevel, m, principal);
         }
       }
+      await bumpProjectPolicyRevision(project.id, 'project.resource.linked');
 
       await kernel.audit
         .record({
@@ -1468,7 +1680,7 @@ export async function registerProjectSpaceRoutes(
         })
         .catch(() => {});
 
-      return c.json({ ok: true, resource: formatResource(saved!) }, 201);
+      return c.json({ ok: true, resource: formatResource(saved!, project) }, 201);
     } catch (err) {
       return handleError(c, err);
     }
@@ -1502,6 +1714,7 @@ export async function registerProjectSpaceRoutes(
           await revokeDocFromProjectMember(project, revoked.resource_id, g.user_id, principal);
         }
       }
+      await bumpProjectPolicyRevision(project.id, 'project.resource.revoked');
 
       await kernel.audit
         .record({
@@ -1975,6 +2188,8 @@ export async function registerProjectSpaceRoutes(
         [code]
       );
       if (!project) return c.json({ error: '项目邀请码无效或已重置' }, 404);
+      if (project.status !== 'active') return c.json({ error: '该项目空间已归档，不再接受新成员加入' }, 400);
+      if (isProjectExpired(project)) return c.json({ error: '该项目空间已过协作有效期，邀请已失效' }, 403);
       assertProjectAllowsExternalOrigin(project, originDomain);
       const localDomain = await getLocalDomain();
       const countsMap = await loadCountsForProjects([project.id]);
@@ -2024,6 +2239,8 @@ export async function registerProjectSpaceRoutes(
         [code]
       );
       if (!project) return c.json({ error: '项目邀请码无效或已重置' }, 404);
+      if (project.status !== 'active') return c.json({ error: '该项目空间已归档，不再接受新成员加入' }, 400);
+      if (isProjectExpired(project)) return c.json({ error: '该项目空间已过协作有效期，无法加入该项目' }, 403);
       assertProjectAllowsExternalOrigin(project, originDomain);
 
       const idp = kernel.getIdentityProvider();
@@ -2173,6 +2390,7 @@ export async function registerProjectSpaceRoutes(
           );
           if (!project) return c.json({ error: '项目邀请码无效或已重置' }, 404);
           if (project.status !== 'active') return c.json({ error: '该项目空间已归档，不再接受新成员加入' }, 400);
+          if (isProjectExpired(project)) return c.json({ error: '该项目空间已过协作有效期，无法加入该项目' }, 403);
           if (project.workspace_id !== principal.workspaceId) {
             return c.json({ error: '请先切换到对应团队空间或使用跨站链接加入该项目' }, 400);
           }

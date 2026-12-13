@@ -16,11 +16,15 @@ import {
 import {
   acceptUniversalOrgInviteApi,
   getWorkspaceFederationPolicyApi,
+  listFederationPeersApi,
   openFederatedOrgSeamless,
   quickConnectFederationApi,
   regenerateWorkspaceInviteCodeApi,
+  retrustFederationPeerApi,
+  rotateFederationInstanceKeyApi,
   updateWorkspaceFederationPolicyApi,
   type BootstrapData,
+  type FederationPeerTrustSummary,
   type WorkspaceFederationPolicy,
 } from '../api';
 import { useI18n } from '../i18n';
@@ -73,6 +77,11 @@ export function OrgFederationPanel({
   const [joinInput, setJoinInput] = useState('');
   const [joining, setJoining] = useState(false);
 
+  // Peer trust pinning & key rotation (v2.7.0)
+  const [peers, setPeers] = useState<FederationPeerTrustSummary[]>([]);
+  const [rotatingKey, setRotatingKey] = useState(false);
+  const [retrustingDomain, setRetrustingDomain] = useState<string | null>(null);
+
   const loadPolicy = useCallback(async () => {
     if (!wsId || wsId === '__personal__') return;
     setLoading(true);
@@ -89,12 +98,16 @@ export function OrgFederationPanel({
         setAllowlistText(res.policy.allowlistDomains.join(', '));
         setDenylistText(res.policy.denylistDomains.join(', '));
       }
+      if (isServerAdmin) {
+        const peerRes = await listFederationPeersApi().catch(() => ({ ok: false, peers: [] }));
+        setPeers(peerRes.peers ?? []);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setLoading(false);
     }
-  }, [wsId, onToast]);
+  }, [wsId, isServerAdmin, onToast]);
 
   useEffect(() => {
     void loadPolicy();
@@ -160,6 +173,37 @@ export function OrgFederationPanel({
       });
     } finally {
       setConnecting(false);
+    }
+  };
+
+  const handleRotateKey = async () => {
+    setRotatingKey(true);
+    try {
+      const res = await rotateFederationInstanceKeyApi();
+      onToast(
+        l(
+          `站点密钥已轮换（实例指纹保持不变：${res.identity.instanceFingerprint.slice(0, 10)}）`,
+          `Instance key rotated (fingerprint preserved: ${res.identity.instanceFingerprint.slice(0, 10)})`
+        )
+      );
+      onRefreshBootstrap();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setRotatingKey(false);
+    }
+  };
+
+  const handleRetrustPeer = async (domain: string) => {
+    setRetrustingDomain(domain);
+    try {
+      await retrustFederationPeerApi(domain);
+      await loadPolicy();
+      onToast(l(`已确认并重新信任对端站点 ${domain} 的新指纹`, `Approved updated fingerprint for ${domain}`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setRetrustingDomain(null);
     }
   };
 
@@ -355,6 +399,77 @@ export function OrgFederationPanel({
                   </span>
                 )}
               </div>
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-indigo-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-400">
+              {l(
+                '站点密钥安全：支持保留站点指纹进行无损密钥轮换；若对端域名更换指纹，将自动冻结并待人工复核。',
+                'Key security: rotate keys while keeping your site fingerprint; peer fingerprint changes freeze trust pending review.'
+              )}
+            </span>
+            <button
+              type="button"
+              disabled={rotatingKey}
+              onClick={() => void handleRotateKey()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-50"
+            >
+              {rotatingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              {l('轮换本机签名密钥', 'Rotate Site Key')}
+            </button>
+          </div>
+
+          {peers.length > 0 && (
+            <div className="space-y-2 pt-1">
+              {peers.map((peer) => {
+                const isConflict = peer.trustStatus === 'fingerprint_conflict';
+                return (
+                  <div
+                    key={peer.domain}
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      isConflict
+                        ? 'border-rose-500/45 bg-rose-950/30 text-rose-200'
+                        : 'border-slate-800 bg-slate-950/60 text-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-semibold text-white">{peer.domain}</span>
+                        {isConflict ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
+                            {l('指纹冲突已冻结', 'Fingerprint Conflict Frozen')}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px]">
+                            {l('指纹已锁定', 'Pinned')} · #{peer.keyRotationCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono opacity-80 truncate">
+                        {isConflict && peer.conflictFingerprint
+                          ? l(
+                              `疑似域名过户或重装：原 ${peer.instanceFingerprint.slice(0, 10)} → 新 ${peer.conflictFingerprint.slice(0, 10)}`,
+                              `Fingerprint changed: ${peer.instanceFingerprint.slice(0, 10)} → ${peer.conflictFingerprint.slice(0, 10)}`
+                            )
+                          : `${l('指纹', 'FP')}: ${peer.instanceFingerprint.slice(0, 12)}...`}
+                      </div>
+                    </div>
+                    {isConflict && (
+                      <button
+                        type="button"
+                        disabled={retrustingDomain === peer.domain}
+                        onClick={() => void handleRetrustPeer(peer.domain)}
+                        className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {retrustingDomain === peer.domain
+                          ? l('确认中...', 'Approving...')
+                          : l('核实并重新信任', 'Approve New Fingerprint')}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

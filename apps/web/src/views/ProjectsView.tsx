@@ -718,6 +718,22 @@ export function ProjectsView({
                   <span className="px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">
                     {l(ROLE_LABELS[detail.project.myRole].zh, ROLE_LABELS[detail.project.myRole].en)}
                   </span>
+                  <span
+                    className="px-2 py-0.5 rounded-full bg-slate-800/80 border border-slate-700/80 text-[10px] font-mono text-slate-300"
+                    title={
+                      detail.project.originSiteId
+                        ? l(`主办站点指纹 ${detail.project.originSiteId}`, `Origin Site ${detail.project.originSiteId}`)
+                        : undefined
+                    }
+                  >
+                    {l(`策略 v${detail.project.policyRevision ?? 1}`, `Policy v${detail.project.policyRevision ?? 1}`)}
+                    {detail.project.originSiteId ? ` · ${detail.project.originSiteId.slice(0, 8)}` : ''}
+                  </span>
+                  {detail.project.expired && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-[10px] font-semibold text-rose-300">
+                      {l('协作已到期', 'Expired')}
+                    </span>
+                  )}
                 </div>
                 {detail.project.description && (
                   <p className="text-xs text-slate-400 truncate max-w-2xl">{detail.project.description}</p>
@@ -929,8 +945,8 @@ export function ProjectsView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-slate-400">
                       {l(
-                        '只有下方明确关联的文档才会对本项目外部成员开放；撤回文档或移除成员时权限立即自动收回，且不影响独立文档授权。',
-                        'Only docs explicitly linked below are shared with external project members. Unlinking or leaving revokes access atomically.'
+                        '只有下方明确关联的文档才会对本项目外部成员开放；撤回文档或移除成员时在线协同访问授权立即收回，且不影响独立文档授权（成员此前已下载到本地的离线副本无法远程销毁）。',
+                        'Only docs explicitly linked below are shared with external project members. Unlinking or leaving revokes live collaborative access immediately (note: previously downloaded local copies cannot be remotely destroyed).'
                       )}
                     </p>
                     {detail.project.canEditResources && !bootstrap.principal?.isExternal && (

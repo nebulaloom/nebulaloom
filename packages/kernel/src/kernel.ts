@@ -166,7 +166,11 @@ export class NebulaLoomKernel {
   readonly safeMode: boolean;
   readonly coreVersion: string;
   readonly useWorkerThreadsForUntrusted: boolean;
-  readonly instanceFingerprint: string;
+  private _instanceFingerprint: string;
+  private readonly hasExplicitInstanceFingerprint: boolean;
+  get instanceFingerprint(): string {
+    return this._instanceFingerprint;
+  }
   readonly hubPublicKeyPem: string;
   /** Additional trusted Hub / Enterprise Private Registry Ed25519 public keys */
   private readonly trustedPublicKeys = new Map<string, string>();
@@ -262,7 +266,8 @@ export class NebulaLoomKernel {
       : (deployMode === 'cloud-multi-tenant' || deployMode === 'cloud') && publicDomainSeed
         ? `nebulaloom-cloud:${publicDomainSeed}:${options.dataDir ?? 'postgres'}`
         : `nebulaloom-instance:${options.dataDir ?? 'memory'}`;
-    this.instanceFingerprint =
+    this.hasExplicitInstanceFingerprint = Boolean(options.instanceFingerprint || explicitInstanceId);
+    this._instanceFingerprint =
       options.instanceFingerprint ?? sha256Hex(fingerprintSeed).slice(0, 24);
 
     if (options.hubPublicKeyPem) {
@@ -1496,6 +1501,20 @@ export class NebulaLoomKernel {
     const existing = await this.db.loadInstanceIdentity();
     if (existing) {
       this.instancePrivateKeyRef = existing.privateKeySecretRef;
+      if (!this.hasExplicitInstanceFingerprint && existing.instanceFingerprint) {
+        this._instanceFingerprint = existing.instanceFingerprint;
+      } else if (!existing.instanceFingerprint) {
+        // Backfill legacy DB row so existing installations retain their pre-v2.7 fingerprint
+        await this.db.saveInstanceIdentity({
+          publicDomain: existing.publicDomain,
+          instanceFingerprint: this._instanceFingerprint,
+          publicKeyPem: existing.publicKeyPem,
+          privateKeySecretRef: existing.privateKeySecretRef,
+          federationEnabled: existing.federationEnabled,
+          allowlistDomains: existing.allowlistDomains,
+          denylistDomains: existing.denylistDomains,
+        });
+      }
       const resolvedDomain =
         existing.publicDomain || (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
       this.instanceIdentityCache = {
@@ -1511,6 +1530,11 @@ export class NebulaLoomKernel {
     }
 
     const pair = generateSigningKeyPair();
+    // Derive cryptographically unique genesis instanceFingerprint bound to the initial Ed25519 keypair
+    // so a fresh server taking over the same domain/dataDir cannot impersonate this instance.
+    if (!this.hasExplicitInstanceFingerprint) {
+      this._instanceFingerprint = sha256Hex(`nebulaloom-genesis-key:${pair.publicKeyPem}`).slice(0, 24);
+    }
     const secretRef = 'ed25519_private_key';
     await this.vault.setSecret('core.instance', secretRef, pair.privateKeyPem);
     const publicDomain = (process.env.NEBULALOOM_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
@@ -1521,6 +1545,7 @@ export class NebulaLoomKernel {
       isRealPublicDomain && defaultOpenEnv !== 'false' && defaultOpenEnv !== '0';
     await this.db.saveInstanceIdentity({
       publicDomain,
+      instanceFingerprint: this._instanceFingerprint,
       publicKeyPem: pair.publicKeyPem,
       privateKeySecretRef: secretRef,
       federationEnabled: defaultFederationEnabled,
@@ -1607,6 +1632,44 @@ export class NebulaLoomKernel {
       action: 'instance.identity.update',
       decision: 'allow',
       metadata: { publicDomain: nextDomain, federationEnabled: nextEnabled },
+    });
+    return { ...this.instanceIdentityCache };
+  }
+
+  /**
+   * Rotates the instance's Ed25519 federation signing keypair while preserving its
+   * cryptographic instanceFingerprint so peers distinguish key rotation from domain transfer.
+   */
+  async rotateInstanceKey(actor: Principal): Promise<InstanceIdentityPublic> {
+    this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    const cur = await this.getInstanceIdentity();
+    const pair = generateSigningKeyPair();
+    const secretRef = this.instancePrivateKeyRef || 'ed25519_private_key';
+    await this.vault.setSecret('core.instance', secretRef, pair.privateKeyPem);
+    await this.db.saveInstanceIdentity({
+      publicDomain: cur.publicDomain,
+      instanceFingerprint: cur.instanceFingerprint,
+      publicKeyPem: pair.publicKeyPem,
+      privateKeySecretRef: secretRef,
+      federationEnabled: cur.federationEnabled,
+      allowlistDomains: cur.allowlistDomains,
+      denylistDomains: cur.denylistDomains,
+    });
+    this.instanceIdentityCache = {
+      ...cur,
+      publicKeyPem: pair.publicKeyPem,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      action: 'instance.identity.key_rotated',
+      decision: 'allow',
+      metadata: {
+        publicDomain: cur.publicDomain,
+        instanceFingerprint: cur.instanceFingerprint,
+      },
     });
     return { ...this.instanceIdentityCache };
   }

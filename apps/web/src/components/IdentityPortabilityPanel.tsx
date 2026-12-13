@@ -191,8 +191,8 @@ export function IdentityPortabilityPanel({
       await loadOverview();
       onToast(
         l(
-          `身份迁移校验通过！已向 ${okCnt}/${res.deliveries.length} 位原个人好友发送加密验证重连通知`,
-          `Recovery verified! Notified ${okCnt}/${res.deliveries.length} personal contacts`
+          `联系人索引已校验恢复，并已向 ${okCnt}/${res.deliveries.length} 位原好友投递签名迁移确认通知（需对方同意后重建好友关系，不绕过拉黑且不含企业数据）`,
+          `Contact index restored and signed migration notices sent to ${okCnt}/${res.deliveries.length} contacts (peer approval required; respects blocks, zero enterprise data)`
         )
       );
     } catch (err) {
@@ -235,8 +235,8 @@ export function IdentityPortabilityPanel({
           </h3>
           <p className="text-xs text-slate-400 mt-1">
             {l(
-              '不凭邮箱自动合并账号；支持确认关联多站账号，并导出纯个人恢复密钥包——即便离职或原站点停服，仍可向原个人好友核实并恢复联系（绝不带走企业数据）。',
-              'Never auto-merges by email. Link accounts across sites with mutual verification and export an offline personal recovery kit (zero enterprise data) to reconnect with contacts anytime.'
+              '不凭邮箱自动合并账号；支持确认关联多站账号，并导出纯个人恢复密钥包——即便离职或原站点停服，仍可恢复个人联系人索引并向未拉黑的原好友发送签名重连请求（需对方同意，绝不继承企业权限或数据）。',
+              'Never auto-merges by email. Export an offline personal recovery kit (zero enterprise data) to restore your contact index and send signed reconnect requests that require peer approval and respect blocks.'
             )}
           </p>
         </div>
@@ -340,7 +340,7 @@ export function IdentityPortabilityPanel({
           <form onSubmit={(e) => void handleImportRecover(e)} className="pt-3 border-t border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-emerald-300">
-                {l('使用离线恢复包恢复原个人关系（原站点已停服亦可用）', 'Recover Contacts from Offline Kit (Works Even If Old Server Is Gone)')}
+                {l('导入离线包：恢复个人索引并发起好友重连通知', 'Import Kit: Restore Personal Index & Send Reconnect Notices')}
               </span>
               <button type="button" onClick={() => setRecoverOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-3.5 h-3.5" />

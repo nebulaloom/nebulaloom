@@ -683,12 +683,19 @@ export interface ProjectAiPolicy {
 
 export interface ProjectSummary {
   id: string;
+  projectId?: string;
   workspaceId: string;
+  ownerWorkspaceId?: string;
   hostDomain: string;
+  originSiteId?: string;
   hostProjectUri: string;
   name: string;
   description: string;
   status: 'active' | 'archived';
+  expired?: boolean;
+  expiresAt?: string | null;
+  policyRevision?: number;
+  retentionPolicy?: 'standard' | 'retain_audit' | 'purge_external_cache';
   myRole: ProjectRole;
   canManage: boolean;
   canEditResources: boolean;
@@ -727,6 +734,10 @@ export interface ProjectMember {
 export interface ProjectResource {
   id: string;
   projectId: string;
+  originSiteId?: string;
+  ownerWorkspaceId?: string;
+  policyRevision?: number;
+  expiresAt?: string | null;
   resourceType: ProjectResourceType;
   resourceId: string;
   title: string;
@@ -1070,6 +1081,39 @@ export function leaveRemoteProjectApi(
   remoteProjectRecordId: string
 ): Promise<{ ok: boolean; remoteNotified: boolean }> {
   return apiRequest(`/api/projects/remote/${encodeURIComponent(remoteProjectRecordId)}/leave`, {
+    method: 'POST',
+  });
+}
+
+export interface FederationPeerTrustSummary {
+  domain: string;
+  instanceFingerprint: string;
+  trustStatus: 'trusted' | 'fingerprint_conflict' | string;
+  conflictFingerprint: string | null;
+  keyRotationCount: number;
+  updatedAt: string;
+}
+
+export function listFederationPeersApi(): Promise<{
+  ok: boolean;
+  peers: FederationPeerTrustSummary[];
+}> {
+  return apiRequest('/api/federation/peers');
+}
+
+export function rotateFederationInstanceKeyApi(): Promise<{
+  ok: boolean;
+  identity: {
+    instanceFingerprint: string;
+    publicKeyPem: string;
+    keyRotationCount?: number;
+  };
+}> {
+  return apiRequest('/api/federation/rotate-key', { method: 'POST' });
+}
+
+export function retrustFederationPeerApi(domain: string): Promise<{ ok: boolean; peer: unknown }> {
+  return apiRequest(`/api/federation/peers/${encodeURIComponent(domain)}/retrust`, {
     method: 'POST',
   });
 }
