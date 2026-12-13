@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.0.0] - 2026-12-13
+
+- 全新「跨站项目空间（Cross-Site Project Spaces）」（`/projects`）：无需把外部客户、供应商或合作伙伴拉入公司组织，即可基于统一项目邀请链接与二维码快速共建独立项目空间，支持先核实预览再确认加入与一键免密直达项目。
+- 严格外部隔离与原子撤权：外部项目协作者仅能访问明确关联给本项目的群聊、文档、待办与会议，绝不继承主办组织内部全员群（`*`）或组织公开文档；成员移出、自主退项或项目归档时，自动原子收回项目群聊、项目文档授权与孤立外部会话，同时完整保留原有独立文档授权。
+- 项目专属 AI 助手与明确权限边界：支持按项目配置 AI 开关、是否允许外部伙伴调用及可读取的资源范围（群聊 / 资料 / 待办 / 会议），所有推理严格锁定在当前项目已授权上下文内，绝不越权读取主办方其他内部数据。
+- 全站互联与扫描协议升级：扫一扫新增项目空间二维码（`PRJ-XXXX-XXXX` / `nl-proj://` / `?projectInvite=`）识别，`/.well-known/nebulaloom-federation.json` 增量公布跨站项目协议端点，保持与 v1.x 站点及客户端平滑兼容。
+
 ## [v1.9.0] - 2026-12-13
 
 - 消息中心支持按站点选择关闭、仅角标或角标加应用内提醒。开启后，即使关闭面板，也会在客户端运行期间更新其他站点未读数。

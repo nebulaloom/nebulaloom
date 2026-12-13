@@ -8,6 +8,7 @@ import {
   Bell,
   BookOpen,
   Bot,
+  Briefcase,
   Building2,
   Calendar,
   CheckCircle2,
@@ -54,6 +55,7 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  projectInviteFromSearch,
   teamInviteFromSearch,
   connectRealtime,
   forceReconnectRealtime,
@@ -159,6 +161,7 @@ const MinutesView = lazyWithRetry(() => import('./views/MinutesView').then((m) =
 const OaView = lazyWithRetry(() => import('./views/OaView').then((m) => ({ default: m.OaView })));
 const OpenClawView = lazyWithRetry(() => import('./views/OpenClawView').then((m) => ({ default: m.OpenClawView })));
 const OrgView = lazyWithRetry(() => import('./views/OrgView').then((m) => ({ default: m.OrgView })));
+const ProjectsView = lazyWithRetry(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })));
 const PluginsAndSecurityView = lazyWithRetry(() => import('./views/PluginsAndSecurityView').then((m) => ({ default: m.PluginsAndSecurityView })));
 const PublicMeetingJoinView = lazyWithRetry(() => import('./views/PublicMeetingJoinView').then((m) => ({ default: m.PublicMeetingJoinView })));
 const PublicSharedDocView = lazyWithRetry(() => import('./views/PublicSharedDocView').then((m) => ({ default: m.PublicSharedDocView })));
@@ -181,6 +184,7 @@ function ViewLoadingFallback() {
 
 function NavIcon({ name, className = 'w-4 h-4 shrink-0' }: { name: string; className?: string }) {
   if (name === 'home') return <Home className={className} />;
+  if (name === 'briefcase') return <Briefcase className={className} />;
   if (name === 'shield') return <Shield className={className} />;
   if (name === 'settings') return <Settings className={className} />;
   if (name === 'message-square') return <MessageSquare className={className} />;
@@ -216,6 +220,7 @@ function detectInitialRoute(): string {
   const knownPrefixes = [
     '/minutes', '/tasks',
     '/home',
+    '/projects',
     '/im',
     '/docs',
     '/calendar',
@@ -481,6 +486,40 @@ function AuthenticatedWorkspaceApp() {
     if (dismiss) setPendingFedJoin(null);
     try { window.sessionStorage.removeItem(inviteKey); } catch { /* storage unavailable */ }
   };
+  const projectInviteKey = `nebulaloom_pending_project_invite:${getActiveServerUrl()}`;
+  const [pendingProjectInvite, setPendingProjectInvite] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const fromUrl = projectInviteFromSearch(window.location.search);
+    try { return fromUrl || window.sessionStorage.getItem(projectInviteKey); } catch { return fromUrl; }
+  });
+  const rememberProjectInvite = (value: string) => {
+    setPendingProjectInvite(value.trim() || null);
+    try {
+      if (value.trim()) window.sessionStorage.setItem(projectInviteKey, value.trim());
+      else window.sessionStorage.removeItem(projectInviteKey);
+    } catch { /* in-memory state still works without storage */ }
+  };
+  const clearProjectInvite = () => {
+    setPendingProjectInvite(null);
+    try { window.sessionStorage.removeItem(projectInviteKey); } catch { /* storage unavailable */ }
+  };
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const incomingProj = projectInviteFromSearch(url.search);
+    if (incomingProj) {
+      rememberProjectInvite(incomingProj);
+      for (const key of ['projectInvite', 'projectCode']) url.searchParams.delete(key);
+      window.history.replaceState(window.history.state, '', url);
+    }
+  }, []);
+  useEffect(() => {
+    if (pendingProjectInvite && bootstrap?.principal && !bootstrap.principal.mustChangePassword) {
+      const curBase = route.split('?')[0] ?? route;
+      if (curBase !== '/projects') {
+        navigateTo('/projects');
+      }
+    }
+  }, [pendingProjectInvite, bootstrap?.principal?.id]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [imUnreadTotal, setImUnreadTotal] = useState(0);
   const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
@@ -790,6 +829,7 @@ function AuthenticatedWorkspaceApp() {
         const base = cur.split('?')[0] ?? cur;
         if (
           base === '/home' ||
+          base === '/projects' ||
           base === '/studio' ||
           base === '/harness' ||
           base === '/plugins' ||
@@ -1248,7 +1288,9 @@ function AuthenticatedWorkspaceApp() {
     const section =
       baseRoute === '/home'
         ? l('工作台', 'Home')
-        : baseRoute === '/studio'
+        : baseRoute === '/projects'
+          ? l('项目空间', 'Projects')
+          : baseRoute === '/studio'
           ? l('插件工坊', 'Plugin Studio')
           : baseRoute === '/harness'
             ? 'AI Studio'
@@ -1348,6 +1390,7 @@ function AuthenticatedWorkspaceApp() {
    */
   const handleLogout = (options?: { notice?: string; openServerGate?: boolean }) => {
     clearInvitation();
+    clearProjectInvite();
     setNotifications([]);
     setNotifOpen(false);
     siteAlerts.reset();
@@ -1479,6 +1522,7 @@ function AuthenticatedWorkspaceApp() {
 
   const currentNavTitle = (() => {
     if (routePath === '/home') return l('工作台', 'Home');
+    if (routePath === '/projects') return l('项目空间', 'Project Spaces');
     if (routePath === '/studio') return l('零代码插件工坊', 'Plugin Studio');
     if (routePath === '/harness') return l('AI 助手', 'AI Studio');
     if (routePath === '/plugins') return l('插件与安全中心', 'Plugins & Security');
@@ -1493,6 +1537,7 @@ function AuthenticatedWorkspaceApp() {
 
   const shortRailLabel = (itemId: string, routeVal: string, fallback: string) => {
     if (routeVal === '/home') return l('工作台', 'Home');
+    if (routeVal === '/projects') return l('项目', 'Projects');
     if (routeVal === '/im') return l('消息', 'Chat');
     if (routeVal === '/docs') return l('文档', 'Docs');
     if (routeVal === '/tasks') return l('待办', 'Tasks');
@@ -3425,6 +3470,17 @@ function AuthenticatedWorkspaceApp() {
               />
             </div>
           )}
+          {routePath === '/projects' && (
+            <ProjectsView
+              key={`projects-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
+              bootstrap={bootstrap}
+              initialProjectId={routeParams.get('projectId') ?? undefined}
+              initialProjectInvite={pendingProjectInvite}
+              onClearProjectInvite={clearProjectInvite}
+              onNavigate={(r) => navigateTo(r)}
+              onToast={showToast}
+            />
+          )}
           {routePath === '/oa' && (
             <OaView
               key={`oa-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
@@ -3666,6 +3722,14 @@ function AuthenticatedWorkspaceApp() {
               )}
               <button
                 type="button"
+                onClick={() => { setQuickCreateOpen(false); navigateTo('/projects'); }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-indigo-500/15 text-left text-xs font-semibold text-indigo-300 cursor-pointer"
+              >
+                <Briefcase className="w-4 h-4 text-indigo-400 shrink-0" />
+                <span>{l('新建 / 进入跨站项目空间', 'Cross-Site Project Spaces')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => { setQuickCreateOpen(false); navigateTo('/im'); }}
                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left text-xs text-slate-200 cursor-pointer"
               >
@@ -3725,6 +3789,7 @@ function AuthenticatedWorkspaceApp() {
             principal={bootstrap.principal} home={bootstrap.localDomain}
             onClose={() => setScanOpen(false)}
             onTeam={invite => { setScanOpen(false); setPendingFedJoin(invite); }}
+            onProject={invite => { setScanOpen(false); rememberProjectInvite(invite); navigateTo('/projects'); }}
             onSuccess={message => { setScanOpen(false); showToast(message); }} />
         )}
         <WorkspaceSwitcherModal

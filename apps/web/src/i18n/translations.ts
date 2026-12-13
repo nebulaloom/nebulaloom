@@ -354,6 +354,7 @@ export function localizeBrandInCopy(text: string, locale: Locale): string {
 export const NAV_LABELS: Record<Locale, Record<string, string>> = {
   'zh-CN': {
     'core-home': '工作台',
+    'core-projects': '项目空间',
     'core-studio': '插件工坊',
     'core-harness': 'AI 助手',
     'core-plugins': '插件与安全',
@@ -378,6 +379,7 @@ export const NAV_LABELS: Record<Locale, Record<string, string>> = {
   },
   'zh-TW': {
     'core-home': '工作台',
+    'core-projects': '專案空間',
     'core-studio': '外掛工坊',
     'core-harness': 'AI 助手',
     'core-plugins': '外掛與安全',
@@ -402,6 +404,7 @@ export const NAV_LABELS: Record<Locale, Record<string, string>> = {
   },
   en: {
     'core-home': 'Home',
+    'core-projects': 'Projects',
     'core-studio': 'Plugin Studio',
     'core-harness': 'AI Studio',
     'core-plugins': 'Plugins & Security',
@@ -426,6 +429,7 @@ export const NAV_LABELS: Record<Locale, Record<string, string>> = {
   },
   ja: {
     'core-home': 'ホーム',
+    'core-projects': 'プロジェクト',
     'core-studio': 'プラグイン開発',
     'core-harness': 'AI スタジオ',
     'core-plugins': 'プラグインと安全',

@@ -13,7 +13,7 @@
 *One unified client for team chat, docs, meetings, tasks, approvals, and AI automation — extend with plugins anytime, never obsolete.*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v1.9.0-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="Release" src="https://img.shields.io/badge/release-v2.0.0-4F46E5?style=flat-square" /></a>
   <a href="https://app.nebulaloom.com"><img alt="Official Cloud" src="https://img.shields.io/badge/cloud-app.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="Platforms" src="https://img.shields.io/badge/clients-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -29,8 +29,9 @@
 
 Instead of gluing together separate apps for chat, video calls, docs, tasks, approvals, bots, and workflow automation, **NebulaLoom** brings them into **one self-hosted workspace powered by a microkernel plugin OS**.
 
-- **One Client, Every Platform** — Native Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web/PWA with multi-server switching, `en`/`zh-CN` i18n, and instant theme switching.
-- **12 Official Plugins Out of the Box** — Team chat, **$0 free WebRTC P2P calls**, Word/Excel/PDF knowledge base, Team Calendar, IMAP/SMTP Mail, Kanban tasks, OA approvals, conversational AI automation, and native **OpenClaw** bots.
+- **One Client, Every Platform** — Native Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web/PWA with multi-server switching, live multi-site unread inbox, 15 locales, and instant theme switching.
+- **v2.0.0 Cross-Site Project Spaces** — Collaborate across organizations and self-hosted servers via QR / invite preview-confirm without exposing your internal org directory or docs; includes project chat, explicitly authorized docs, tasks, meetings, bounded Project AI, and atomic revocation on leave or archive.
+- **14 Official Plugins Out of the Box** — Team chat, **$0 free WebRTC P2P calls**, TyTalk HD meetings, Word/Excel/PDF knowledge base, Multi-Base tables, Team Calendar, AI Meeting Minutes, IMAP/SMTP Mail, Kanban tasks, OA approvals, programmable automation, and native **OpenClaw** bots.
 - **Zero-Config Start → Enterprise HA** — Launch locally in 60 seconds with embedded PGlite (`$0` external deps), then scale via `.env` to PostgreSQL 16 + Redis 7 + S3/MinIO without touching code.
 - **AI & Security Built Into the Core** — Model-agnostic AI gateway (DeepSeek / OpenAI / Anthropic / Ollama), natural-language Plugin Studio, and 7-layer sandbox isolation.
 
@@ -125,7 +126,7 @@ Verify readiness anytime via `GET /api/health` (reports version, uptime, active 
 ```bash
 pnpm install        # Install workspace dependencies
 pnpm build          # Build all core packages, 14 official plugins & Web client
-pnpm test           # Run 30 security, interop & end-to-end test suites (78 tests)
+pnpm test           # Run 67 security, federation, project space & E2E test suites (210 tests)
 pnpm start          # Start Organization OS on http://127.0.0.1:3100 (embedded PGlite)
 pnpm run hub        # (Optional) Start Central Developer Hub on http://127.0.0.1:3200
 ```

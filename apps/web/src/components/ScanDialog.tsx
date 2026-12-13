@@ -14,12 +14,14 @@ export function ScanDialog({
   home,
   onClose,
   onTeam,
+  onProject,
   onSuccess,
 }: {
   principal: Principal;
   home?: string;
   onClose: () => void;
   onTeam: (invite: string) => void;
+  onProject?: (invite: string) => void;
   onSuccess: (message: string) => void;
 }) {
   const { l } = useI18n();
@@ -64,8 +66,8 @@ export function ScanDialog({
       parsed
         ? ''
         : l(
-            '不支持此内容。仅识别团队邀请和个人名片，未打开任何链接。',
-            'Unsupported code. Only team invites and contact cards are accepted. No link was opened.',
+            '不支持此内容。仅识别团队邀请、项目空间邀请和个人名片，未打开任何链接。',
+            'Unsupported code. Only team invites, project invites, and contact cards are accepted. No link was opened.',
           ),
     );
     setTarget(parsed);
@@ -257,13 +259,28 @@ export function ScanDialog({
       ) : target ? (
         <div className="space-y-3 break-all">
           <p className="text-slate-400">
-            {target.kind === 'team' ? l('团队邀请', 'Team invitation') : l('个人名片', 'Contact card')}
+            {target.kind === 'team'
+              ? l('团队邀请', 'Team invitation')
+              : target.kind === 'project'
+                ? l('项目空间邀请', 'Project invitation')
+                : l('个人名片', 'Contact card')}
           </p>
           {target.kind === 'team' ? (
             <>
               <p>{target.domain || home || l('当前站点', 'Current site')}</p>
               <button className={primary} onClick={() => onTeam(target.invite)}>
                 {l('核实并预览团队', 'Verify and preview team')}
+              </button>
+            </>
+          ) : target.kind === 'project' ? (
+            <>
+              <p>{target.domain || home || l('当前站点', 'Current site')}</p>
+              <p className="font-mono text-xs text-emerald-300">{target.invite}</p>
+              <button
+                className={primary}
+                onClick={() => (onProject ? onProject(target.invite) : onTeam(target.invite))}
+              >
+                {l('核实并预览项目空间', 'Verify and preview project')}
               </button>
             </>
           ) : (
@@ -314,8 +331,8 @@ export function ScanDialog({
         <div className="space-y-3">
           <p className="text-slate-400">
             {l(
-              '识别团队邀请或个人名片。图片仅在本机处理。',
-              'Scan a team invite or contact card. Images stay on this device.',
+              '识别团队邀请、项目空间邀请或个人名片。图片仅在本机处理。',
+              'Scan a team invite, project invite, or contact card. Images stay on this device.',
             )}
           </p>
           <video

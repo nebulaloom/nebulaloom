@@ -378,7 +378,7 @@ export const imPlugin = definePlugin({
 
     const assertChannelAccess = async (
       channelId: string,
-      principal: { id: string; workspaceId: string; permissions: string[] }
+      principal: { id: string; workspaceId: string; permissions: string[]; isExternal?: boolean }
     ): Promise<ChannelRow | null> => {
       const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
       const ch = rows[0] ?? null;
@@ -389,7 +389,11 @@ export const imPlugin = definePlugin({
         throw err;
       }
       const members = JSON.parse(ch.members_json) as string[];
-      if (members.includes('*') || members.includes(principal.id) || principal.permissions.includes('*')) {
+      if (
+        (!principal.isExternal && members.includes('*')) ||
+        members.includes(principal.id) ||
+        principal.permissions.includes('*')
+      ) {
         return ch;
       }
       const err = new Error('你不是该私聊/群聊的成员，无权访问');
@@ -944,7 +948,12 @@ export const imPlugin = definePlugin({
       const m = rows[0];
       if (!m) return null;
       const members = JSON.parse(m.members_json || '[]') as string[];
-      if (m.channel_type === 'direct' && !members.includes(principal.id)) return null;
+      if (
+        !members.includes(principal.id) &&
+        (m.channel_type === 'direct' || principal.isExternal || !members.includes('*'))
+      ) {
+        return null;
+      }
       return {
         title: `${m.sender_name} 在 ${m.channel_name}`,
         subtitle: (m.text_content ?? '').slice(0, 120) || '[媒体/卡片消息]',
@@ -1012,11 +1021,11 @@ export const imPlugin = definePlugin({
         `SELECT c.id, c.name, c.type, COUNT(*)::int AS cnt, MAX(m.created_at) AS latest
          FROM channels c JOIN messages m ON m.channel_id = c.id
          WHERE c.workspace_id = $1
-           AND (c.members_json::jsonb @> jsonb_build_array($2::text) OR c.members_json::jsonb @> '["*"]'::jsonb)
+           AND (c.members_json::jsonb @> jsonb_build_array($2::text) OR ($3::boolean = FALSE AND c.members_json::jsonb @> '["*"]'::jsonb))
            AND m.sender_id <> $2 AND m.sender_id <> 'system' AND NOT COALESCE(m.recalled, FALSE)
            AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2)
          GROUP BY c.id, c.name, c.type ORDER BY latest DESC, c.id`,
-        [principal.workspaceId, principal.id]
+        [principal.workspaceId, principal.id, Boolean(principal.isExternal)]
       );
       return rows.map(row => ({channelId: row.id, name: row.name, type: row.type,
         unreadCount: Number(row.cnt), latest: new Date(row.latest).toISOString()}));
@@ -1025,10 +1034,13 @@ export const imPlugin = definePlugin({
     ctx.actions.register('list_channels', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'im.chat.read');
       const wsGeneralId = await ensureWorkspaceGeneralChannel(principal.workspaceId);
-      const baseChannels = await messagingCapability.listChannelsForUser(
+      const rawBaseChannels = await messagingCapability.listChannelsForUser(
         principal.id,
         principal.workspaceId
       );
+      const baseChannels = principal.isExternal
+        ? rawBaseChannels.filter((ch) => !ch.memberIds.includes('*') || ch.memberIds.includes(principal.id))
+        : rawBaseChannels;
       const directory = ctx.identity.getDirectoryProvider();
       const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
       const [allUsers, allBots, acceptedContacts, channelMetaRows, recentMsgs, unreadRows, imSettings] = await Promise.all([

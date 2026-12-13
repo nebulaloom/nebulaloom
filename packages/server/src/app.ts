@@ -67,6 +67,7 @@ import {
 } from './auth-oauth-mail.js';
 import { registerFederationConnectRoutes } from './federation-connect.js';
 import { registerPlatformOpsRoutes } from './ops-routes.js';
+import { registerProjectSpaceRoutes } from './project-spaces.js';
 import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
 export interface ServerBundle {
@@ -176,7 +177,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.9.0';
+    return '2.0.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -503,7 +504,9 @@ export async function createNebulaLoomServer(
     const status =
       e.name === 'UnauthorizedError'
         ? 401
-        : e.name === 'QuotaExceededError'
+        : e.name === 'NotFoundError'
+          ? 404
+          : e.name === 'QuotaExceededError'
           ? 413
           : e.name === 'RateLimitError'
             ? 429
@@ -730,7 +733,7 @@ export async function createNebulaLoomServer(
   });
   await authProvidersRuntime.loadConfig(true);
 
-  registerFederationConnectRoutes(app, {
+  const federationS2s = registerFederationConnectRoutes(app, {
     extractToken,
     kernel,
     requirePrincipal,
@@ -738,6 +741,14 @@ export async function createNebulaLoomServer(
     applySessionCookie,
     handleError,
     federationFetchFn: options.federationFetchFn,
+  });
+
+  await registerProjectSpaceRoutes(app, {
+    kernel,
+    modelGateway,
+    federationS2s,
+    requirePrincipal,
+    handleError,
   });
 
   // ==================== Health & Bootstrap ====================
@@ -806,7 +817,7 @@ export async function createNebulaLoomServer(
         .listPlugins()
         .filter((p) => p.status === 'enabled')
         .map((p) => p.manifest.id),
-      capabilities: kernel.listCapabilities(),
+      capabilities: [...kernel.listCapabilities(), 'cap:projects/v1'],
     })
   );
 
@@ -2187,7 +2198,7 @@ export async function createNebulaLoomServer(
         federatedJoinedOrgs,
         siteFederationEnabled: Boolean(instIdentity?.federationEnabled),
         localDomain: instIdentity?.publicDomain || '',
-        capabilities: kernel.listCapabilities(),
+        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1'],
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
         pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
@@ -2871,7 +2882,7 @@ export async function createNebulaLoomServer(
       const capability = c.req.query('capability')?.trim() || undefined;
       return c.json({
         ok: true,
-        capabilities: kernel.listCapabilities(),
+        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1'],
         providers: kernel.listCapabilityProviders(capability),
       });
     } catch (err) {

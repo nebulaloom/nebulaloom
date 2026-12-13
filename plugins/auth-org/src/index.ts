@@ -2582,6 +2582,103 @@ export const authOrgPlugin = definePlugin({
         }
         return issueSession(member, input.workspaceId);
       },
+      provisionFederatedProjectMember: async (input) => {
+        const originDomain = String(input.originDomain ?? '').trim().toLowerCase();
+        const remoteUsername = String(input.remoteUsername ?? '').trim().toLowerCase();
+        const remoteDisplayName = String(input.remoteDisplayName ?? remoteUsername).trim().slice(0, 60);
+        if (!input.workspaceId || !originDomain || !remoteUsername) {
+          throw new Error('缺少跨站项目成员身份信息');
+        }
+        const wsRows = await ctx.db.query<WorkspaceRow>(
+          `SELECT * FROM workspaces WHERE id = $1 AND status = 'active' LIMIT 1`,
+          [input.workspaceId]
+        );
+        const ws = wsRows[0];
+        if (!ws) throw new Error('主办团队空间不存在或已冻结');
+
+        await seedWorkspaceBaseline(ws.id, ws.name);
+        await ensureExternalCollaboratorRole(ws.id);
+
+        const fedHandle = formatUserHandle(remoteUsername, originDomain);
+        const shadowRows = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM users WHERE LOWER(federated_handle) = $1 AND account_scope = 'federated' LIMIT 1`,
+          [fedHandle.toLowerCase()]
+        );
+        let shadowUserId = shadowRows[0]?.id;
+        if (!shadowUserId) {
+          shadowUserId = `usr_fed_${randomUUID().slice(0, 10)}`;
+          const shadowLogin = `fed_${remoteUsername.replace(/[^a-z0-9._-]+/g, '_').slice(0, 16)}_${randomUUID().slice(0, 6)}`;
+          await ctx.db.query(
+            `INSERT INTO users
+             (id, workspace_id, username, display_name, email, password_hash, department_id, roles_json, direct_grants_json, direct_denies_json, status, is_server_admin, is_guest, email_verified, account_scope, home_server, federated_handle)
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, '[]', '[]', 'active', FALSE, FALSE, TRUE, 'federated', $8, $9)`,
+            [
+              shadowUserId,
+              ws.id,
+              shadowLogin,
+              remoteDisplayName,
+              `${shadowLogin}@federated.local`,
+              hashPassword(`fed_nologin_${generateSecureToken(24)}`),
+              JSON.stringify(['external_collaborator']),
+              originDomain,
+              fedHandle,
+            ]
+          );
+        } else {
+          await ctx.db.query(
+            `UPDATE users SET display_name = $1, status = 'active' WHERE id = $2`,
+            [remoteDisplayName, shadowUserId]
+          );
+        }
+
+        const existingMember = await loadMemberRow(ws.id, shadowUserId);
+        let orgUsername = existingMember?.org_username ?? '';
+        if (existingMember) {
+          if (existingMember.status !== 'active') {
+            await ctx.db.query(
+              `UPDATE workspace_memberships SET status = 'active', org_display_name = $1 WHERE workspace_id = $2 AND user_id = $3`,
+              [remoteDisplayName, ws.id, shadowUserId]
+            );
+          }
+          orgUsername = existingMember.org_username || remoteUsername;
+        } else {
+          orgUsername = await allocateOrgUsername(ws.id, remoteUsername);
+          await ctx.db.query(
+            `INSERT INTO workspace_memberships
+             (workspace_id, user_id, department_id, roles_json, direct_grants_json, direct_denies_json, org_username, org_display_name, membership_type, home_server, federated_handle, status)
+             VALUES ($1, $2, NULL, $3, '[]', '[]', $4, $5, 'federated_external', $6, $7, 'active')`,
+            [
+              ws.id,
+              shadowUserId,
+              JSON.stringify(['external_collaborator']),
+              orgUsername,
+              remoteDisplayName,
+              originDomain,
+              fedHandle,
+            ]
+          );
+        }
+        return {
+          userId: shadowUserId,
+          orgUsername,
+          displayName: remoteDisplayName,
+          federatedHandle: fedHandle,
+          homeServer: originDomain,
+        };
+      },
+      revokeFederatedExternalMembership: async (input) => {
+        const res = await ctx.db.query<{ token_hash: string }>(
+          `DELETE FROM sessions WHERE user_id = $1 AND active_workspace_id = $2 RETURNING token_hash`,
+          [input.userId, input.workspaceId]
+        );
+        await ctx.db.query(
+          `UPDATE workspace_memberships
+           SET status = 'disabled'
+           WHERE workspace_id = $1 AND user_id = $2 AND membership_type = 'federated_external'`,
+          [input.workspaceId, input.userId]
+        );
+        return { revokedSessions: res.length };
+      },
       recordFederatedJoinedOrg: async (userId, input): Promise<FederatedJoinedOrgRecord> => {
         const id = `fjo_${randomUUID().slice(0, 10)}`;
         const rows = await ctx.db.query<{

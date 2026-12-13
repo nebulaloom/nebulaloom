@@ -405,6 +405,24 @@ export interface IdentityProviderContract {
     remoteUsername: string;
     workspaceId: string;
   }): Promise<AuthSession>;
+  /** v2.0.0: Provision/reuse an Ed25519-anchored external shadow collaborator strictly for a Cross-Site Project Space */
+  provisionFederatedProjectMember?(input: {
+    workspaceId: string;
+    originDomain: string;
+    remoteUsername: string;
+    remoteDisplayName: string;
+  }): Promise<{
+    userId: string;
+    orgUsername: string;
+    displayName: string;
+    federatedHandle: string;
+    homeServer: string;
+  }>;
+  /** v2.0.0: Revoke an external shadow collaborator's workspace sessions & membership upon project exit/removal */
+  revokeFederatedExternalMembership?(input: {
+    workspaceId: string;
+    userId: string;
+  }): Promise<{ revokedSessions: number }>;
   recordFederatedJoinedOrg?(
     userId: string,
     input: {

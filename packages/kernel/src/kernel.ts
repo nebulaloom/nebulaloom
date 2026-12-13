@@ -1616,7 +1616,15 @@ export class NebulaLoomKernel {
     domain: string;
     instanceFingerprint: string;
     publicKeyPem: string;
-    endpoints: { inbox: string; directory: string; handshake: string; orgJoin: string };
+    endpoints: {
+      inbox: string;
+      directory: string;
+      handshake: string;
+      orgJoin: string;
+      projectPreview: string;
+      projectJoin: string;
+      projectLeave: string;
+    };
   } | null> {
     const id = await this.getInstanceIdentity();
     if (!id.federationEnabled) return null;
@@ -1630,6 +1638,9 @@ export class NebulaLoomKernel {
         directory: '/api/federation/v1/users/:username',
         handshake: '/api/federation/v1/handshake',
         orgJoin: '/api/federation/v1/org-join',
+        projectPreview: '/api/federation/v1/project-invite-preview',
+        projectJoin: '/api/federation/v1/project-join',
+        projectLeave: '/api/federation/v1/project-leave',
       },
     };
   }

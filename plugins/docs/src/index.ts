@@ -596,6 +596,10 @@ export const docsPlugin = definePlugin({
         explicitGrant === 'manage' || explicitGrant === 'edit' || explicitGrant === 'view'
           ? explicitGrant
           : 'none';
+      // v2.0.0 Hard Privacy Boundary: external federated collaborators NEVER inherit internal org_view / org_edit access!
+      if (principal.isExternal) {
+        return explicit;
+      }
       const scope = normalizeShareScope(doc.share_scope);
       if (scope === 'restricted') {
         return explicit;

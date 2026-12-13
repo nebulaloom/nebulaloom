@@ -108,16 +108,16 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
   };
 
   function buildBadge(uiLocale, tag) {
-    const v = tag || 'v0.1.12';
+    const v = tag || 'v2.0.0';
     const map = {
-      'zh-CN': `星织 NebulaLoom ${v} · 官方多组织云站 + 1 分钟私有自部署 · 15 地区语言 · 跨站星云互联`,
-      'zh-TW': `星織 NebulaLoom ${v} · 官方多組織雲端 + 1 分鐘私有自部署 · 15 地區語言 · 跨站星雲互聯`,
-      ja: `NebulaLoom ${v} · マルチ組織クラウド & 1 分セルフホスト · 15 言語対応 · フェデレーション`,
-      ko: `NebulaLoom ${v} · 공식 멀티테넌트 클라우드 & 1분 자체 호스팅 · 15개 언어 · 크로스사이트 연합`,
-      id: `NebulaLoom ${v} · Cloud Multi-Tim & Self-Host 1 Menit · 15 Bahasa · Federasi Lintas Server`,
-      hi: `NebulaLoom ${v} · मल्टी-ऑर्ग क्लाउड व 1-मिनट सेल्फ़-होस्टिंग · 15 भाषाएँ · क्रॉस-साइट फ़ेडरेशन`,
-      ru: `NebulaLoom ${v} · Облако и Self-Host за 1 минуту · 15 языков · Межсерверная федерация`,
-      en: `NebulaLoom ${v} · Multi-Org Cloud & 1-Min Self-Hosting · 15 Locales · Cross-Site Federation`,
+      'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 多组织云站 + 1 分钟自部署 · 15 地区语言`,
+      'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 多組織雲端 + 1 分鐘自部署 · 15 地區語言`,
+      ja: `NebulaLoom ${v} · クロスサイト・プロジェクト空間 · 1 分セルフホスト · 15 言語対応`,
+      ko: `NebulaLoom ${v} · 크로스사이트 프로젝트 공간 · 1분 자체 호스팅 · 15개 언어`,
+      id: `NebulaLoom ${v} · Ruang Proyek Lintas-Situs · Self-Host 1 Menit · 15 Bahasa`,
+      hi: `NebulaLoom ${v} · क्रॉस-साइट प्रोजेक्ट स्पेस · 1-मिनट सेल्फ़-होस्टिंग · 15 भाषाएँ`,
+      ru: `NebulaLoom ${v} · Межсерверные проекты · Self-Host за 1 мин · 15 языков`,
+      en: `NebulaLoom ${v} · Cross-Site Project Spaces · Cloud & 1-Min Self-Hosting · 15 Locales`,
     };
     return map[uiLocale] || map.en;
   }
@@ -129,7 +129,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
       nav: { demo: '实机演示', showcase: '六大场景', plugins: '14+ 模块', federation: '星云互联', calculator: '成本对比', download: '客户端下载', liveDemo: '免费开始使用 →' },
       hero: {
         h1: '官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台',
-        sub: '一个统一客户端融合消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织免费开用，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全互联。',
+        sub: '一个统一客户端融合跨站项目空间、消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全协作。',
         ctaCloud: '10 秒免费建组织（官方云）',
         ctaSandbox: '1 分钟私有自部署',
         ctaDownload: '下载七端客户端',
@@ -165,8 +165,8 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
       sections: {
         pluginsH2: '14 大官方模块，全部基于标准插件协议',
         pluginsSub: '所有官方应用均通过 cap:*/v1 能力总线与插件微内核解耦协作，支持按需启停、热升级与二次插件扩展。',
-        fedH2: '私有站不再是孤岛：跨组织与跨站点星云互联',
-        fedSub: '如同电子邮件协议，官方多组织云站与每台个人/企业私有服务器运行同一套开源代码；打开联邦即可用 @user@domain 加密互联，关闭即回归 100% 物理孤岛。',
+        fedH2: '跨站项目空间与星云互联：不进对方组织，也能安全共创',
+        fedSub: '如同电子邮件协议，官方云站与每台私有服务器运行同一套开源代码；扫码即可加入跨站项目空间（群聊 + 授权文档 + 待办 + 项目 AI 助手），离场或归档时外部权限自动原子收回，关闭联邦即回归 100% 物理孤岛。',
         calcH2: '团队协同软件年度成本直观对比',
         calcSub: '拖动滑块选择团队人数，对比按人头叠加购买多套 SaaS 工具（IM + 文档 + 会议 + 多维表 + AI 插件）与自部署统一工作台的年度支出差异。',
         calcTeam: '团队成员规模',
@@ -563,7 +563,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
       nav: { demo: 'Demo', showcase: '6 Workflows', plugins: '14+ Modules', federation: 'Federation', calculator: 'TCO', download: 'Download', liveDemo: 'Start Free →' },
       hero: {
         h1: 'AI-Native Modular Collaboration — Cloud Ready or 1-Min Self-Hosted',
-        sub: 'One unified client for team messaging, collaborative docs & formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or self-host in 1 minute — and connect across organizations via encrypted federation.',
+        sub: 'One unified client for Cross-Site Project Spaces, team messaging, collaborative docs & formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or self-host in 1 minute with encrypted federation.',
         ctaCloud: 'Create Free Cloud Workspace',
         ctaSandbox: '1-Min Self-Hosting',
         ctaDownload: 'Download Clients',
@@ -599,8 +599,8 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
       sections: {
         pluginsH2: '14 Official Modules Built on Open Plugin Contracts',
         pluginsSub: 'Every official module runs on the versioned cap:*/v1 capability bus — enable what you need, extend cleanly, or install community plugins from Hub.',
-        fedH2: 'Self-Hosted Without Silos: Cross-Org & Cross-Site Federation',
-        fedSub: 'Like email for modern collaboration: official cloud and self-hosted nodes run the exact same open codebase. Enable Ed25519 federation to connect via @user@domain, or toggle it off for strict air-gapped sovereignty.',
+        fedH2: 'Cross-Site Project Spaces & Nebula Federation Without Silos',
+        fedSub: 'Official cloud and self-hosted nodes run the exact same open codebase. Scan a QR code to co-create in isolated Cross-Site Project Spaces (chat, explicitly authorized docs, tasks & bounded Project AI) with atomic revocation on leave or archive.',
         calcH2: 'Estimate Your Annual Collaboration Savings',
         calcSub: 'Slide to your team size to compare fragmented per-seat SaaS stacks (chat + docs + meetings + tables + AI add-ons) against a unified self-hosted NebulaLoom deployment.',
         calcTeam: 'Team Size',

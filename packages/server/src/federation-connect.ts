@@ -105,10 +105,24 @@ export function parseUniversalOrgInvite(raw: string): {
  * - Per-workspace external access policies (`open` / `allowlist` / `closed`)
  * - 1-click Zero-Password Ed25519 Federated SSO Handoff for joined external orgs
  */
+export interface FederationS2sHandle {
+  normalizeDomain: (raw: string) => string;
+  buildRemoteBaseUrl: (domain: string) => string;
+  verifyInboundSignedRequest: (
+    c: Context,
+    path: string
+  ) => Promise<{ originDomain: string; rawBody: string; parsedBody: Record<string, unknown> }>;
+  sendSignedS2sPost: <T>(
+    targetDomain: string,
+    path: string,
+    bodyObj: Record<string, unknown>
+  ) => Promise<T>;
+}
+
 export function registerFederationConnectRoutes(
   app: Hono,
   deps: FederationConnectDeps
-): void {
+): FederationS2sHandle {
   const {
     kernel,
     requirePrincipal,
@@ -624,6 +638,8 @@ export function registerFederationConnectRoutes(
       );
       const workspaceId = String(parsedBody.workspaceId ?? '').trim();
       const remoteUsername = String(parsedBody.username ?? '').trim().toLowerCase();
+      const rawRedirect = typeof parsedBody.redirectPath === 'string' ? parsedBody.redirectPath.trim() : '';
+      const redirectPath = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/';
       if (!workspaceId || !remoteUsername) {
         return c.json({ error: 'Missing workspaceId or username' }, 400);
       }
@@ -640,7 +656,7 @@ export function registerFederationConnectRoutes(
       await kernel.ephemeral.hset(
         `fed_sso_ticket:${ticket}`,
         'payload',
-        { token: session.token, workspaceId },
+        { token: session.token, workspaceId, redirectPath },
         60_000
       );
       const localId = await kernel.getInstanceIdentity();
@@ -648,7 +664,7 @@ export function registerFederationConnectRoutes(
       const launchUrl = hostDomain
         ? `${buildRemoteBaseUrl(hostDomain)}/api/auth/federated-sso?ticket=${encodeURIComponent(ticket)}`
         : `/api/auth/federated-sso?ticket=${encodeURIComponent(ticket)}`;
-      return c.json({ ok: true, ticket, launchUrl, expiresInSec: 60 });
+      return c.json({ ok: true, ticket, launchUrl, redirectPath, expiresInSec: 60 });
     } catch (err) {
       return handleError(c, err);
     }
@@ -659,7 +675,11 @@ export function registerFederationConnectRoutes(
       const ticket = c.req.query('ticket')?.trim() || '';
       if (!ticket) return c.redirect('/?authError=invalid_federated_ticket');
       const key = `fed_sso_ticket:${ticket}`;
-      const bucket = await kernel.ephemeral.hgetall<{ token: string; workspaceId: string }>(key);
+      const bucket = await kernel.ephemeral.hgetall<{
+        token: string;
+        workspaceId: string;
+        redirectPath?: string;
+      }>(key);
       const entry = bucket?.payload;
       if (!entry?.token) {
         return c.redirect(
@@ -668,7 +688,11 @@ export function registerFederationConnectRoutes(
       }
       await kernel.ephemeral.del(key);
       applySessionCookie(c, entry.token);
-      return c.redirect('/');
+      const nextPath =
+        entry.redirectPath && entry.redirectPath.startsWith('/') && !entry.redirectPath.startsWith('//')
+          ? entry.redirectPath
+          : '/';
+      return c.redirect(nextPath);
     } catch {
       return c.redirect('/?authError=federated_sso_failed');
     }
@@ -682,14 +706,23 @@ export function registerFederationConnectRoutes(
         return c.json({ error: '缺少跨站单点登录票据' }, 400);
       }
       const key = `fed_sso_ticket:${ticket}`;
-      const bucket = await kernel.ephemeral.hgetall<{ token: string; workspaceId: string }>(key);
+      const bucket = await kernel.ephemeral.hgetall<{
+        token: string;
+        workspaceId: string;
+        redirectPath?: string;
+      }>(key);
       const entry = bucket?.payload;
       if (!entry?.token) {
         return c.json({ error: '跨站单点登录票据无效或已过期，请重新点击免密进入' }, 401);
       }
       await kernel.ephemeral.del(key);
       applySessionCookie(c, entry.token);
-      return c.json({ ok: true, token: entry.token, workspaceId: entry.workspaceId });
+      return c.json({
+        ok: true,
+        token: entry.token,
+        workspaceId: entry.workspaceId,
+        redirectPath: entry.redirectPath || '/',
+      });
     } catch (err) {
       return handleError(c, err);
     }
@@ -728,4 +761,11 @@ export function registerFederationConnectRoutes(
       return handleError(c, err);
     }
   });
+
+  return {
+    normalizeDomain,
+    buildRemoteBaseUrl,
+    verifyInboundSignedRequest,
+    sendSignedS2sPost,
+  };
 }

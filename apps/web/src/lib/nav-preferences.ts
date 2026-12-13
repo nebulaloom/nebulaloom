@@ -18,6 +18,16 @@ export const CORE_HOME_NAV_ITEM: NavItem = {
   order: -100,
 };
 
+/** Built-in Cross-Site Project Spaces destination (v2.0.0) — pinnable & reorderable. */
+export const CORE_PROJECTS_NAV_ITEM: NavItem = {
+  id: 'core-projects',
+  pluginId: 'core',
+  label: '项目空间',
+  route: '/projects',
+  icon: 'briefcase',
+  order: -85,
+};
+
 /** Built-in platform/admin destinations — also fully pinnable & reorderable. */
 export const BUILTIN_ADMIN_NAV_ITEMS: NavItem[] = [
   {
@@ -74,6 +84,7 @@ export function classifyNavTier(route: string): NavTier {
   if (ADMIN_DEV_ROUTES.has(route)) return 'admin';
   if (
     route === '/home' ||
+    route === '/projects' ||
     route === '/im' ||
     route === '/docs' ||
     route === '/tasks' ||
@@ -98,6 +109,7 @@ export function buildUnifiedNavCatalog(pluginNavItems: NavItem[]): NavItem[] {
   };
 
   push(CORE_HOME_NAV_ITEM);
+  push(CORE_PROJECTS_NAV_ITEM);
   for (const item of pluginNavItems) {
     push(item);
   }

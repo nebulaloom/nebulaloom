@@ -486,6 +486,11 @@ export function teamInviteFromSearch(search: string): string {
   return (params.get('autoFedJoin') || params.get('inviteCode') || params.get('fedInvite') || '').trim();
 }
 
+export function projectInviteFromSearch(search: string): string {
+  const params = new URLSearchParams(search);
+  return (params.get('projectInvite') || params.get('projectCode') || '').trim();
+}
+
 export interface TeamPreview {
   ok: true;
   kind: 'local' | 'federated';
@@ -660,6 +665,412 @@ export function updateWorkspaceCreationPolicyApi(allowMemberCreateWorkspace: boo
   return apiRequest('/api/workspaces/policy', {
     method: 'PUT',
     body: { allowMemberCreateWorkspace },
+  });
+}
+
+// ==================== v2.0.0 Cross-Site Project Spaces API ====================
+
+export type ProjectRole = 'owner' | 'manager' | 'collaborator' | 'viewer';
+export type ProjectExternalPolicy = 'open' | 'allowlist' | 'closed';
+export type ProjectResourceType = 'doc' | 'task' | 'meeting';
+export type ProjectAiResourceScope = 'chat' | 'docs' | 'tasks' | 'meetings';
+
+export interface ProjectAiPolicy {
+  enabled: boolean;
+  allowExternalMembers: boolean;
+  allowedResourceTypes: ProjectAiResourceScope[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  workspaceId: string;
+  hostDomain: string;
+  hostProjectUri: string;
+  name: string;
+  description: string;
+  status: 'active' | 'archived';
+  myRole: ProjectRole;
+  canManage: boolean;
+  canEditResources: boolean;
+  channelId: string | null;
+  externalJoinPolicy: ProjectExternalPolicy;
+  allowlistDomains: string[];
+  aiPolicy: ProjectAiPolicy;
+  inviteCode: string | null;
+  inviteLink: string | null;
+  portableInvite: string | null;
+  counts: {
+    memberCount: number;
+    externalCount: number;
+    docCount: number;
+    taskCount: number;
+    meetingCount: number;
+  };
+  createdBy: string;
+  createdByName: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectMember {
+  userId: string;
+  role: ProjectRole;
+  memberKind: 'local' | 'external_federated';
+  displayName: string;
+  handle: string;
+  homeServer: string;
+  status: string;
+  joinedAt: string;
+}
+
+export interface ProjectResource {
+  id: string;
+  projectId: string;
+  resourceType: ProjectResourceType;
+  resourceId: string;
+  title: string;
+  accessLevel: 'read' | 'edit';
+  meta: Record<string, unknown>;
+  linkedBy: string;
+  linkedByName: string;
+  linkedAt: string;
+}
+
+export interface ProjectDetailData {
+  ok: boolean;
+  project: ProjectSummary;
+  members: ProjectMember[];
+  resources: ProjectResource[];
+  recentMessages: Array<{
+    id: string;
+    senderId: string;
+    senderName: string;
+    text: string;
+    createdAt: string;
+  }>;
+}
+
+export interface JoinedRemoteProject {
+  id: string;
+  remoteDomain: string;
+  remoteProjectId: string;
+  remoteWorkspaceId: string;
+  remoteProjectName: string;
+  hostProjectUri: string;
+  role: ProjectRole;
+  status?: string;
+  joinedAt: string;
+}
+
+export interface ProjectInvitePreview {
+  ok: true;
+  kind: 'local' | 'federated';
+  projectId?: string;
+  name: string;
+  description: string;
+  domain: string;
+  role: ProjectRole;
+  resourceSummary: { docs: number; tasks: number; meetings: number };
+}
+
+export function listProjectsApi(status: 'all' | 'active' | 'archived' = 'all'): Promise<{
+  ok: boolean;
+  localDomain: string;
+  projects: ProjectSummary[];
+  remoteProjects: JoinedRemoteProject[];
+}> {
+  return apiRequest(`/api/projects?status=${encodeURIComponent(status)}`);
+}
+
+export function createProjectApi(input: {
+  name: string;
+  description?: string;
+  externalJoinPolicy?: ProjectExternalPolicy;
+  allowlistDomains?: string[];
+  aiPolicy?: Partial<ProjectAiPolicy>;
+}): Promise<{ ok: boolean; project: ProjectSummary }> {
+  return apiRequest('/api/projects', { method: 'POST', body: input });
+}
+
+export function getProjectDetailApi(projectId: string): Promise<ProjectDetailData> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}`);
+}
+
+export function updateProjectApi(
+  projectId: string,
+  patch: {
+    name?: string;
+    description?: string;
+    externalJoinPolicy?: ProjectExternalPolicy;
+    allowlistDomains?: string[];
+    aiPolicy?: Partial<ProjectAiPolicy>;
+    rotateInviteCode?: boolean;
+  }
+): Promise<{ ok: boolean; project: ProjectSummary }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    body: patch,
+  });
+}
+
+export function archiveProjectApi(
+  projectId: string,
+  revokeExternal = true
+): Promise<{ ok: boolean; revokedExternalMembers: number; project: ProjectSummary }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/archive`, {
+    method: 'POST',
+    body: { revokeExternal },
+  });
+}
+
+export function restoreProjectApi(
+  projectId: string
+): Promise<{ ok: boolean; project: ProjectSummary }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/restore`, {
+    method: 'POST',
+  });
+}
+
+export function addProjectMemberApi(
+  projectId: string,
+  userId: string,
+  role: ProjectRole = 'collaborator'
+): Promise<{ ok: boolean; member: ProjectMember }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/members`, {
+    method: 'POST',
+    body: { userId, role },
+  });
+}
+
+export function updateProjectMemberRoleApi(
+  projectId: string,
+  userId: string,
+  role: ProjectRole
+): Promise<{ ok: boolean; member: ProjectMember }> {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'PATCH', body: { role } }
+  );
+}
+
+export function removeProjectMemberApi(
+  projectId: string,
+  userId: string
+): Promise<{ ok: boolean; revokedDocs: number; revokedSessions: number }> {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export function leaveProjectApi(
+  projectId: string
+): Promise<{ ok: boolean; revokedDocs: number; revokedSessions: number }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/leave`, {
+    method: 'POST',
+  });
+}
+
+export function linkProjectResourceApi(
+  projectId: string,
+  input: {
+    resourceType: ProjectResourceType;
+    resourceId: string;
+    title?: string;
+    accessLevel?: 'read' | 'edit';
+  }
+): Promise<{ ok: boolean; resource: ProjectResource }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function revokeProjectResourceApi(
+  projectId: string,
+  resourceRecordId: string
+): Promise<{ ok: boolean }> {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/resources/${encodeURIComponent(resourceRecordId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export function createProjectTaskApi(
+  projectId: string,
+  input: {
+    title: string;
+    description?: string;
+    priority?: 'low' | 'medium' | 'high' | 'urgent';
+    assigneeId?: string;
+    dueDate?: string;
+  }
+): Promise<{ ok: boolean; resource: ProjectResource }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/tasks`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function updateProjectTaskStatusApi(
+  projectId: string,
+  taskId: string,
+  status: 'todo' | 'in_progress' | 'done'
+): Promise<{ ok: boolean; taskId: string; status: string }> {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+    { method: 'PATCH', body: { status } }
+  );
+}
+
+export function startProjectMeetingApi(
+  projectId: string,
+  input?: { provider?: 'tytalk' | 'p2p'; title?: string }
+): Promise<{ ok: boolean; resource: ProjectResource; meeting: unknown }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/meetings`, {
+    method: 'POST',
+    body: input ?? {},
+  });
+}
+
+export function sendProjectChatApi(
+  projectId: string,
+  text: string
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/chat`, {
+    method: 'POST',
+    body: { text },
+  });
+}
+
+export function askProjectAiApi(
+  projectId: string,
+  prompt: string,
+  modelId?: string
+): Promise<{
+  ok: boolean;
+  reply: string;
+  modelUsed: string;
+  boundary: {
+    projectId: string;
+    projectName: string;
+    allowedResourceTypes: ProjectAiResourceScope[];
+    allowExternalMembers: boolean;
+    citedSources: Array<{ type: ProjectAiResourceScope; count: number }>;
+  };
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/ai-chat`, {
+    method: 'POST',
+    body: { prompt, modelId },
+  });
+}
+
+export async function previewProjectInviteApi(invite: string): Promise<ProjectInvitePreview> {
+  const res = await apiRequest<ProjectInvitePreview>('/api/projects/invites/preview', {
+    method: 'POST',
+    body: { invite: invite.trim() },
+  });
+  if (res?.ok !== true || !res.name?.trim()) {
+    throw new Error(tl('无法核实该项目邀请，请联系邀请人。', 'Cannot verify project invite.'));
+  }
+  return res;
+}
+
+export function acceptProjectInviteApi(invite: string): Promise<{
+  ok: boolean;
+  kind: 'local' | 'federated';
+  projectId?: string;
+  name?: string;
+  alreadyMember?: boolean;
+  remoteProject?: JoinedRemoteProject;
+}> {
+  return apiRequest('/api/projects/invites/accept', {
+    method: 'POST',
+    body: { invite: invite.trim() },
+  });
+}
+
+export function launchRemoteProjectSsoApi(remoteProjectRecordId: string): Promise<{
+  ok: boolean;
+  ticket?: string;
+  launchUrl: string;
+  redirectPath?: string;
+  remoteDomain?: string;
+  remoteBaseUrl?: string;
+  remoteProjectName?: string;
+  expiresInSec: number;
+}> {
+  return apiRequest(`/api/projects/remote/${encodeURIComponent(remoteProjectRecordId)}/sso-launch`, {
+    method: 'POST',
+  });
+}
+
+export async function openRemoteProjectSeamless(remoteProjectRecordId: string): Promise<{
+  mode: 'in_app' | 'browser_tab';
+  remoteDomain?: string;
+  remoteProjectName?: string;
+  redirectPath?: string;
+}> {
+  const res = await launchRemoteProjectSsoApi(remoteProjectRecordId);
+  if (isNativeClientRuntime() && res.ticket && res.remoteBaseUrl) {
+    const exRes = await fetch(`${res.remoteBaseUrl.replace(/\/+$/, '')}/api/auth/federated-sso/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: res.ticket }),
+    });
+    const exData = (await exRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      redirectPath?: string;
+      error?: string;
+    };
+    if (!exRes.ok || !exData.token) {
+      throw new Error(exData.error || `跨站项目免密进入失败 (HTTP ${exRes.status})`);
+    }
+    const profile = saveServerProfile({
+      url: res.remoteBaseUrl,
+      name: res.remoteProjectName || res.remoteDomain || res.remoteBaseUrl,
+      token: exData.token,
+    });
+    setActiveServerId(profile.id);
+    const targetPath = exData.redirectPath || res.redirectPath || '/projects';
+    if (typeof window !== 'undefined' && targetPath.startsWith('/')) {
+      window.history.replaceState(null, '', targetPath);
+    }
+    return {
+      mode: 'in_app',
+      remoteDomain: res.remoteDomain,
+      remoteProjectName: res.remoteProjectName,
+      redirectPath: targetPath,
+    };
+  }
+  const destination = new URL(res.launchUrl, res.remoteBaseUrl);
+  if (
+    destination.host !== res.remoteDomain ||
+    destination.pathname !== '/api/auth/federated-sso' ||
+    destination.username ||
+    destination.password ||
+    !destination.searchParams.get('ticket') ||
+    (destination.protocol !== 'https:' &&
+      !(destination.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(destination.hostname)))
+  ) {
+    throw new Error(tl('无法确认项目站点地址', 'Could not verify the remote project address'));
+  }
+  window.location.assign(destination.href);
+  return {
+    mode: 'browser_tab',
+    remoteDomain: res.remoteDomain,
+    remoteProjectName: res.remoteProjectName,
+    redirectPath: res.redirectPath,
+  };
+}
+
+export function leaveRemoteProjectApi(
+  remoteProjectRecordId: string
+): Promise<{ ok: boolean; remoteNotified: boolean }> {
+  return apiRequest(`/api/projects/remote/${encodeURIComponent(remoteProjectRecordId)}/leave`, {
+    method: 'POST',
   });
 }
 
