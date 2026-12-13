@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ExternalLink,
@@ -12,7 +12,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { resolveApiUrl } from '../lib/server-connection';
-import { markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
+import { markdownToHtml, needsMarkdownReRender, sanitizeDocHtml } from '../lib/doc-markdown';
+import { enhanceDocRichElements } from '../lib/doc-rich-enhancer';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import {
@@ -50,6 +51,28 @@ export function PublicSharedDocView({ token }: { token: string }) {
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const articleRef = useRef<HTMLDivElement | null>(null);
+
+  const renderedPublicHtml =
+    doc && doc.docType === 'richtext'
+      ? sanitizeDocHtml(
+          !doc.contentHtml?.trim() || needsMarkdownReRender(doc.contentMd, doc.contentHtml)
+            ? markdownToHtml(doc.contentMd || '')
+            : doc.contentHtml
+        )
+      : '';
+
+  useEffect(() => {
+    if (!articleRef.current || !renderedPublicHtml) return;
+    const signal = { cancelled: false };
+    void enhanceDocRichElements(articleRef.current, {
+      theme: effectiveTheme === 'light' || effectiveTheme === 'warm' ? 'light' : 'dark',
+      signal,
+    });
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [renderedPublicHtml, effectiveTheme]);
 
   useEffect(() => {
     let alive = true;
@@ -250,9 +273,10 @@ export function PublicSharedDocView({ token }: { token: string }) {
                 </div>
               </div>
               <div
+                ref={articleRef}
                 className="nebulaloom-doc-editor text-slate-200 text-[15px] leading-7"
                 dangerouslySetInnerHTML={{
-                  __html: sanitizeDocHtml(doc.contentHtml || markdownToHtml(doc.contentMd || '')),
+                  __html: renderedPublicHtml,
                 }}
               />
               <div className="pt-5 border-t border-slate-800 space-y-2 text-xs text-slate-400">

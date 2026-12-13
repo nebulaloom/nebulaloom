@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useTheme } from '../theme';
 import {
   escapeHtml,
   extractDocHeadingsFromHtml,
@@ -42,6 +43,7 @@ import {
   sanitizeUrl,
   toggleMarkdownTaskCheckbox,
 } from '../lib/doc-markdown';
+import { enhanceDocRichElements, stripTransientRichWidgets } from '../lib/doc-rich-enhancer';
 import { resolveMediaUrl } from '../lib/server-connection';
 
 export type DocEditMode = 'rich' | 'split' | 'markdown';
@@ -59,6 +61,7 @@ interface RichDocEditorProps {
 }
 
 const CODE_LANGUAGES = [
+  'mermaid',
   'ts',
   'js',
   'python',
@@ -113,6 +116,8 @@ export function RichDocEditor({
   onUploadImage,
 }: RichDocEditorProps) {
   const { l } = useI18n();
+  const { effectiveTheme } = useTheme();
+  const docTheme: 'dark' | 'light' = effectiveTheme === 'light' || effectiveTheme === 'warm' ? 'light' : 'dark';
   const [mode, setMode] = useState<DocEditMode>('rich');
   const [showOutline, setShowOutline] = useState(false);
   const [activePopover, setActivePopover] = useState<'none' | 'link' | 'image' | 'callout' | 'code'>('none');
@@ -167,6 +172,21 @@ export function RichDocEditor({
     }
   }, [docId, remoteVersionTick, mode, effectiveHtml]);
 
+  // Progressively render LaTeX Math (KaTeX) & Mermaid SVG diagrams in Rich & Split Preview modes
+  useEffect(() => {
+    if (mode === 'markdown') return;
+    const container = mode === 'rich' ? editorRef.current : previewRef.current;
+    if (!container) return;
+    const signal = { cancelled: false };
+    const timer = window.setTimeout(() => {
+      void enhanceDocRichElements(container, { theme: docTheme, signal });
+    }, mode === 'split' ? 120 : 16);
+    return () => {
+      signal.cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, effectiveHtml, docId, remoteVersionTick, docTheme]);
+
   // Force re-sync when switching FROM markdown/split BACK to rich mode
   const switchMode = (nextMode: DocEditMode) => {
     if (nextMode === mode) return;
@@ -179,7 +199,8 @@ export function RichDocEditor({
 
   const emitFromRichDom = () => {
     if (!editorRef.current || readOnly) return;
-    const cleanHtml = sanitizeDocHtml(dehydrateMediaUrlsInHtml(editorRef.current.innerHTML));
+    const stripped = stripTransientRichWidgets(editorRef.current);
+    const cleanHtml = sanitizeDocHtml(dehydrateMediaUrlsInHtml(stripped));
     const convertedMd = htmlToMarkdown(cleanHtml);
     onChange({ html: cleanHtml, markdown: convertedMd, source: 'html' });
   };
@@ -356,6 +377,25 @@ export function RichDocEditor({
   const handleInsertCodeBlock = (lang: string) => {
     setActivePopover('none');
     const safeLang = lang === 'text' ? '' : lang;
+    if (safeLang === 'mermaid') {
+      const sample = `flowchart TD\n  A["开始 Start"] --> B["核心处理"]\n  B --> C["完成 Done"]`;
+      if (mode === 'rich') {
+        insertRichHtml(
+          `<div class="doc-mermaid-block" data-mermaid="${escapeHtml(sample)}" data-lang="mermaid" contenteditable="false"><pre data-lang="mermaid"><code class="language-mermaid">${escapeHtml(sample)}</code></pre></div><p><br></p>`
+        );
+        if (editorRef.current) {
+          void enhanceDocRichElements(editorRef.current, { theme: docTheme });
+        }
+      } else {
+        applyMarkdownAction((sel) => {
+          const body = sel || sample;
+          const fence = `\n\`\`\`mermaid\n${body}\n\`\`\`\n`;
+          const bodyStart = `\n\`\`\`mermaid\n`.length;
+          return { text: fence, selectStartOffset: bodyStart, selectEndOffset: bodyStart + body.length };
+        });
+      }
+      return;
+    }
     if (mode === 'rich') {
       const preAttr = safeLang ? ` data-lang="${safeLang}"` : '';
       const codeAttr = safeLang ? ` class="language-${safeLang}"` : '';
@@ -368,6 +408,25 @@ export function RichDocEditor({
         const fence = `\n\`\`\`${safeLang}\n${body}\n\`\`\`\n`;
         const bodyStart = `\n\`\`\`${safeLang}\n`.length;
         return { text: fence, selectStartOffset: bodyStart, selectEndOffset: bodyStart + body.length };
+      });
+    }
+  };
+
+  const handleInsertMath = () => {
+    const sample = String.raw`E = mc^2,\quad \sum_{i=1}^{n} x_i`;
+    if (mode === 'rich') {
+      insertRichHtml(
+        `<div class="doc-math-block" data-math="${escapeHtml(sample)}" data-display="true" contenteditable="false">${escapeHtml(sample)}</div><p><br></p>`
+      );
+      if (editorRef.current) {
+        void enhanceDocRichElements(editorRef.current, { theme: docTheme });
+      }
+    } else {
+      applyMarkdownAction((sel) => {
+        const body = sel || sample;
+        const block = `\n$$\n${body}\n$$\n`;
+        const bodyStart = '\n$$\n'.length;
+        return { text: block, selectStartOffset: bodyStart, selectEndOffset: bodyStart + body.length };
       });
     }
   };
@@ -767,6 +826,30 @@ export function RichDocEditor({
             </button>
             <button
               type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveRichSelection();
+              }}
+              onClick={handleInsertMath}
+              title={l('插入 LaTeX 数学公式 ($$...$$)', 'Insert LaTeX Math Formula')}
+              className="px-1.5 py-1 rounded-md text-[11px] font-serif font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer shrink-0"
+            >
+              Σ
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveRichSelection();
+              }}
+              onClick={() => handleInsertCodeBlock('mermaid')}
+              title={l('插入 Mermaid 流程图 / 架构图', 'Insert Mermaid Diagram')}
+              className="px-1.5 py-1 rounded-md text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer shrink-0"
+            >
+              {l('流程图', 'Mermaid')}
+            </button>
+            <button
+              type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={handleInsertDetails}
               title={l('插入折叠面板 <details>', 'Insert Collapsible Block')}
@@ -1022,7 +1105,7 @@ export function RichDocEditor({
               <div className="px-3 py-1.5 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 shrink-0">
                 <span className="font-mono">MARKDOWN (GFM)</span>
                 <span className="text-[10px] text-slate-500">
-                  {l('支持表格 / 任务清单 / 提示块 / 代码语言 / 脚注 / [TOC] · ⌘S 保存', 'Tables · Tasks · Callouts · Code · Footnotes · [TOC] · ⌘S Save')}
+                  {l('支持表格 / 公式 LaTeX / Mermaid 流程图 / 任务清单 / 提示块 / [TOC] · ⌘S 保存', 'Tables · LaTeX Math · Mermaid · Tasks · Callouts · [TOC] · ⌘S Save')}
                 </span>
               </div>
               <textarea

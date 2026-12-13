@@ -71,6 +71,17 @@ export default defineConfig({
           ) {
             return 'univer-sheets';
           }
+          if (id.includes('/node_modules/katex/')) {
+            return 'katex-math';
+          }
+          if (
+            id.includes('/node_modules/mermaid/') ||
+            id.includes('/node_modules/cytoscape') ||
+            id.includes('/node_modules/dagre') ||
+            id.includes('/node_modules/elkjs')
+          ) {
+            return 'mermaid-diagrams';
+          }
         },
       },
     },

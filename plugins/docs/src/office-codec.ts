@@ -36,6 +36,7 @@ export {
   extractDocHeadingsFromMarkdown,
   htmlToMarkdown,
   markdownToHtml,
+  needsMarkdownReRender,
   parseHtmlNodes,
   sanitizeDocHtml,
   slugifyHeading,
@@ -240,6 +241,11 @@ function buildDocxInlineRuns(nodes: HtmlNode[], style: DocxInlineStyle = {}): Pa
         );
       } else {
         out.push(...labelRuns);
+      }
+    } else if (tag === 'span' && attrs['data-math'] !== undefined) {
+      const tex = attrs['data-math'].trim() || extractNodeText(node).trim();
+      if (tex) {
+        out.push(new TextRun({ text: tex, italics: true, font: 'Cambria Math', color: '1E293B' }));
       }
     } else if (tag === 'img') {
       const alt = attrs.alt?.trim() || attrs.src?.trim() || 'image';
@@ -537,6 +543,42 @@ function appendDocxBlocks(nodes: HtmlNode[], out: Array<Paragraph | Table>): voi
         );
       }
       appendDocxBlocks(rest, out);
+      continue;
+    }
+
+    if (tag === 'div' && attrs['data-math'] !== undefined) {
+      const tex = attrs['data-math'].trim() || extractNodeText(node).trim();
+      if (tex) {
+        out.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F8FAFC' },
+            spacing: { before: 120, after: 120 },
+            children: [new TextRun({ text: tex, italics: true, font: 'Cambria Math', size: 22, color: '0F172A' })],
+          })
+        );
+      }
+      continue;
+    }
+
+    if (tag === 'div' && (attrs['data-mermaid'] !== undefined || attrs.class?.includes('doc-mermaid-block'))) {
+      const src = (attrs['data-mermaid'] ?? extractNodeText(node)).replace(/\n$/, '');
+      const mRuns: TextRun[] = [
+        new TextRun({ text: '[Mermaid 图表源码]', bold: true, font: 'Courier New', size: 18, color: '6366F1' }),
+      ];
+      for (const ln of src.split('\n')) {
+        mRuns.push(new TextRun({ break: 1 }));
+        mRuns.push(new TextRun({ text: ln || ' ', font: 'Courier New', size: 18, color: '1E293B' }));
+      }
+      out.push(
+        new Paragraph({
+          shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F1F5F9' },
+          border: { left: { style: BorderStyle.SINGLE, size: 6, color: '6366F1' } },
+          indent: { left: 180, right: 180 },
+          spacing: { before: 120, after: 120 },
+          children: mRuns,
+        })
+      );
       continue;
     }
 

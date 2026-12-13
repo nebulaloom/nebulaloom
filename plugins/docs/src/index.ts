@@ -23,6 +23,7 @@ import {
   importDocxBuffer,
   importExcelBuffer,
   markdownToHtml,
+  needsMarkdownReRender,
   sanitizeDocHtml,
   workbookToPlainText,
   type SpreadsheetWorkbook,
@@ -656,7 +657,11 @@ export const docsPlugin = definePlugin({
       const docType: DocType =
         d.doc_type === 'sheet' || d.doc_type === 'pdf' ? d.doc_type : 'richtext';
       const contentHtml =
-        d.content_html ?? (docType === 'richtext' ? markdownToHtml(d.content_md) : null);
+        docType === 'richtext'
+          ? !d.content_html || needsMarkdownReRender(d.content_md, d.content_html)
+            ? markdownToHtml(d.content_md)
+            : d.content_html
+          : d.content_html;
       const shareScope = normalizeShareScope(d.share_scope);
       return {
         id: d.id,

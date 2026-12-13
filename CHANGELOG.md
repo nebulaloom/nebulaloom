@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.4.1] - 2026-12-13
+
+- 知识库 Markdown 与富文本引擎全面重构：原生支持 Mermaid 流程图/架构图交互式 SVG 渲染（含图表/源码切换与明暗主题适配）、LaTeX 数学公式 KaTeX 渲染（块级 `$$...$$` / `\[...\]` 与行内 `$...$` / `\(...\)`，自动保护下标与货币符号），以及完整 GFM 语法（H1–H6、对齐表格、可交互任务清单、嵌套有序/无序列表、Callout 提示块、`[TOC]` 自动目录、折叠块 `<details>` 与脚注）。
+- 全新「富文本 / 分栏预览 / Markdown」三模式与文档目录大纲：实时双向无损同步，根治 Markdown 模式保存被旧 HTML 覆盖的问题；已有历史文档打开时自动无感升级渲染，无需重新导入。
+- 多格式办公文档全面修复：Word (`.docx`) 支持 H1–H6、有序/任务列表、代码块换行、Callout、公式与表格导出；Excel/CSV/TSV 修复 `.tsv` 制表符与分号 CSV 解析、补齐冻结窗格/删除线/换行及只读模式拦截；PDF 支持 `/FlateDecode` 压缩流与中文 `TJ` 检索提取及原生端预览地址解析；新增 `.html` 独立网页与 `.tsv` 导出。
+- 更新镜像版本一致性加固：`/api/health` 的 `recommendedClientVersion` 自动与本地 `/updates` 镜像清单对齐，彻底消除「提示可升级却报已是最新」的错位体验。
+
 ## [v2.4.0] - 2026-12-13
 
 - 企业治理基线与合规中心（`/plugins` →「企业治理与生态」）：支持组织级外部协作策略、AI 写操作强制人工授权（HITL）、出站 DLP 脱敏与审计保留策略，提供 SHA-256 哈希链实时完整性校验及零明文合规审计 CSV/JSON 导出。

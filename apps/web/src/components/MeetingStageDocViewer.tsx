@@ -15,7 +15,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { invokePluginAction, resolveMediaUrl } from '../api';
-import { markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
+import { markdownToHtml, needsMarkdownReRender, sanitizeDocHtml } from '../lib/doc-markdown';
+import { enhanceDocRichElements } from '../lib/doc-rich-enhancer';
 import { useI18n } from '../i18n';
 import { evaluateSheetCell, type SpreadsheetWorkbook } from './SpreadsheetEditor';
 import { MeetingFileKindIcon, type MeetingStagePresentation } from './MeetingFilesDrawer';
@@ -78,6 +79,16 @@ export function MeetingStageDocViewer({
   // Loaded Knowledge Base Doc or Text File preview
   const [docData, setDocData] = useState<StageDocPayload | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
+  const docBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!docBodyRef.current) return;
+    const signal = { cancelled: false };
+    void enhanceDocRichElements(docBodyRef.current, { theme: 'dark', signal });
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [docData, textPreview]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
 
@@ -521,9 +532,14 @@ export function MeetingStageDocViewer({
               </div>
               {docData.contentHtml || docData.contentMd ? (
                 <div
+                  ref={docBodyRef}
                   className="nebulaloom-doc-editor text-slate-200 leading-7"
                   dangerouslySetInnerHTML={{
-                    __html: sanitizeDocHtml(docData.contentHtml || markdownToHtml(docData.contentMd || '')),
+                    __html: sanitizeDocHtml(
+                      !docData.contentHtml?.trim() || needsMarkdownReRender(docData.contentMd, docData.contentHtml)
+                        ? markdownToHtml(docData.contentMd || '')
+                        : docData.contentHtml
+                    ),
                   }}
                 />
               ) : (
@@ -570,6 +586,7 @@ export function MeetingStageDocViewer({
             {/\.(md|markdown)$/i.test(stage.title) ? (
               <article className="max-w-4xl mx-auto rounded-2xl border border-slate-800 bg-slate-900/90 px-5 sm:px-9 py-6 shadow-xl">
                 <div
+                  ref={docBodyRef}
                   className="nebulaloom-doc-editor text-slate-200 leading-7"
                   dangerouslySetInnerHTML={{ __html: markdownToHtml(textPreview) }}
                 />

@@ -461,8 +461,36 @@ function parseInlineMarkdown(raw: string, ctx: MarkdownParseContext): string {
     return stash(`<code>${escapeHtml(cleaned)}</code>`);
   });
 
-  // 2. Protect backslash escapes
-  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|~^=<>])/g, (_, ch: string) => stash(escapeHtml(ch)));
+  // 1b. Protect Display LaTeX Math inside paragraphs/list-items: $$...$$ and \[...\]
+  s = s.replace(/(^|[^\\])\$\$([\s\S]+?)\$\$/g, (_, lead: string, tex: string) => {
+    const cleanTex = tex.trim();
+    if (!cleanTex) return `${lead}$$$$`;
+    return `${lead}${stash(`<span class="doc-math-block" data-math="${escapeHtml(cleanTex)}" data-display="true" contenteditable="false">${escapeHtml(cleanTex)}</span>`)}`;
+  });
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex: string) => {
+    const cleanTex = tex.trim();
+    if (!cleanTex) return '\\[\\]';
+    return stash(`<span class="doc-math-block" data-math="${escapeHtml(cleanTex)}" data-display="true" contenteditable="false">${escapeHtml(cleanTex)}</span>`);
+  });
+
+  // 1c. Protect Inline LaTeX Math: $...$ (currency-safe: no leading/trailing space) and \(...\)
+  s = s.replace(
+    /(^|[^\\$])\$(?!\s)((?:\\.|[^$\\])+?)(?<!\s)\$(?!\d)/g,
+    (full, lead: string, tex: string) => {
+      if (tex.includes('\n\n')) return full;
+      const cleanTex = tex.trim();
+      if (!cleanTex) return full;
+      return `${lead}${stash(`<span class="doc-math-inline" data-math="${escapeHtml(cleanTex)}" contenteditable="false">${escapeHtml(cleanTex)}</span>`)}`;
+    }
+  );
+  s = s.replace(/\\\(([^\n]+?)\\\)/g, (_, tex: string) => {
+    const cleanTex = tex.trim();
+    if (!cleanTex) return '\\(\\)';
+    return stash(`<span class="doc-math-inline" data-math="${escapeHtml(cleanTex)}" contenteditable="false">${escapeHtml(cleanTex)}</span>`);
+  });
+
+  // 2. Protect backslash escapes (including \$ for literal currency)
+  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|~^=<>$])/g, (_, ch: string) => stash(escapeHtml(ch)));
 
   // 3. Protect safe inline HTML tags (<br>, <u>, <sub>, <sup>, <kbd>, <mark>, <del>, <s>, <a>, <img>, <span>, <strong>, <em>)
   s = s.replace(
@@ -689,7 +717,9 @@ function renderListItems(items: ParsedListItem[], ctx: MarkdownParseContext): st
     const closeTag = groupOrdered ? '</ol>' : '</ul>';
 
     const liHtml = groupItems.map(({ item, children }) => {
-      const bodyHtml = item.lines.map((ln) => parseInlineMarkdown(ln, ctx)).join('<br />');
+      // Join list item lines with newline first so multi-line $$...$$ display math inside list items stays intact
+      const bodyJoined = item.lines.join('\n');
+      const bodyHtml = parseInlineMarkdown(bodyJoined, ctx).replace(/\n/g, '<br />');
       const nestedHtml = children.length > 0 ? `\n${renderListItems(children, ctx)}` : '';
       if (item.checked !== undefined) {
         const taskIdx = ctx.taskCounter.count++;
@@ -718,7 +748,7 @@ function renderBlocks(lines: string[], ctx: MarkdownParseContext): string {
       continue;
     }
 
-    // 1. Fenced code block (``` or ~~~)
+    // 1. Fenced code block (``` or ~~~), with dedicated Mermaid diagram container
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
     if (fenceMatch) {
       const fenceChar = fenceMatch[1]![0]!;
@@ -732,10 +762,75 @@ function renderBlocks(lines: string[], ctx: MarkdownParseContext): string {
         i++;
       }
       if (i < lines.length) i++; // consume closing fence
+      const rawCode = codeLines.join('\n');
       const safeLang = lang.replace(/[^a-zA-Z0-9_+#.-]/g, '');
-      const preAttr = safeLang ? ` data-lang="${escapeHtml(safeLang)}"` : '';
-      const codeAttr = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : '';
-      htmlParts.push(`<pre${preAttr}><code${codeAttr}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+      const isAutoMermaid = !safeLang && MERMAID_HEADER_RE.test(rawCode.trimStart());
+      if (safeLang.toLowerCase() === 'mermaid' || isAutoMermaid) {
+        htmlParts.push(
+          `<div class="doc-mermaid-block" data-mermaid="${escapeHtml(rawCode)}" data-lang="mermaid" contenteditable="false"><pre data-lang="mermaid"><code class="language-mermaid">${escapeHtml(rawCode)}</code></pre></div>`
+        );
+      } else {
+        const preAttr = safeLang ? ` data-lang="${escapeHtml(safeLang)}"` : '';
+        const codeAttr = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : '';
+        htmlParts.push(`<pre${preAttr}><code${codeAttr}>${escapeHtml(rawCode)}</code></pre>`);
+      }
+      continue;
+    }
+
+    // 1b. Block LaTeX Math: $$...$$ (single-line or multi-line) and \[...\]
+    if (/^ {0,3}\$\$/.test(line)) {
+      const afterOpen = line.replace(/^ {0,3}\$\$/, '');
+      const singleEndIdx = afterOpen.indexOf('$$');
+      if (singleEndIdx >= 0 && afterOpen.slice(singleEndIdx + 2).trim() === '') {
+        const tex = afterOpen.slice(0, singleEndIdx).trim();
+        htmlParts.push(
+          `<div class="doc-math-block" data-math="${escapeHtml(tex)}" data-display="true" contenteditable="false">${escapeHtml(tex)}</div>`
+        );
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      if (afterOpen.trim()) mathLines.push(afterOpen);
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i]!;
+        const closeIdx = cur.indexOf('$$');
+        if (closeIdx >= 0) {
+          const beforeClose = cur.slice(0, closeIdx);
+          if (beforeClose.trim()) mathLines.push(beforeClose);
+          i++;
+          break;
+        }
+        mathLines.push(cur);
+        i++;
+      }
+      const tex = mathLines.join('\n').trim();
+      htmlParts.push(
+        `<div class="doc-math-block" data-math="${escapeHtml(tex)}" data-display="true" contenteditable="false">${escapeHtml(tex)}</div>`
+      );
+      continue;
+    }
+    if (/^ {0,3}\\\[\s*$/.test(line) || /^ {0,3}\\\[.+\\\]\s*$/.test(line)) {
+      const singleM = /^ {0,3}\\\[([\s\S]+?)\\\]\s*$/.exec(line);
+      if (singleM) {
+        const tex = singleM[1]!.trim();
+        htmlParts.push(
+          `<div class="doc-math-block" data-math="${escapeHtml(tex)}" data-display="true" contenteditable="false">${escapeHtml(tex)}</div>`
+        );
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^ {0,3}\\\]\s*$/.test(lines[i]!)) {
+        mathLines.push(lines[i]!);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const tex = mathLines.join('\n').trim();
+      htmlParts.push(
+        `<div class="doc-math-block" data-math="${escapeHtml(tex)}" data-display="true" contenteditable="false">${escapeHtml(tex)}</div>`
+      );
       continue;
     }
 
@@ -881,10 +976,18 @@ function renderBlocks(lines: string[], ctx: MarkdownParseContext): string {
           i++;
           continue;
         }
-        // Blank line might separate loose list items if followed by another list item
+        // Blank line may separate loose list items OR indented continuation paragraphs/math inside the current item
         if (cur.trim() === '') {
-          if (i + 1 < lines.length && matchListLine(lines[i + 1]!)) {
-            i++;
+          let lookahead = i + 1;
+          while (lookahead < lines.length && lines[lookahead]!.trim() === '') lookahead++;
+          const nextLine = lines[lookahead];
+          if (nextLine && matchListLine(nextLine)) {
+            i = lookahead;
+            continue;
+          }
+          if (nextLine && /^[ \t]{2,}\S/.test(nextLine) && items.length > 0 && !isHorizontalRule(nextLine)) {
+            items[items.length - 1]!.lines.push('');
+            i = lookahead;
             continue;
           }
           break;
@@ -960,6 +1063,8 @@ function renderBlocks(lines: string[], ctx: MarkdownParseContext): string {
       if (
         nextTrim === '' ||
         /^ {0,3}(`{3,}|~{3,})/.test(next) ||
+        /^ {0,3}\$\$/.test(next) ||
+        /^ {0,3}\\\[\s*$/.test(next) ||
         /^ {0,3}#{1,6}[ \t]+/.test(next) ||
         /^ {0,3}>/.test(next) ||
         isHorizontalRule(next) ||
@@ -974,12 +1079,10 @@ function renderBlocks(lines: string[], ctx: MarkdownParseContext): string {
       i++;
     }
 
-    const renderedLines = paraLines.map((ln) => {
-      // Strip trailing explicit hard-break markers (`  ` or `\`) since we join lines with <br />
-      const cleaned = ln.replace(/(?:\\| {2,})$/, '');
-      return parseInlineMarkdown(cleaned, ctx);
-    });
-    htmlParts.push(`<p>${renderedLines.join('<br />')}</p>`);
+    // Join paragraph lines before inline parsing so multi-line $...$ / $$...$$ spans inside a paragraph stay intact
+    const joinedPara = paraLines.map((ln) => ln.replace(/(?:\\| {2,})$/, '')).join('\n');
+    const renderedPara = parseInlineMarkdown(joinedPara, ctx).replace(/\n/g, '<br />');
+    htmlParts.push(`<p>${renderedPara}</p>`);
   }
 
   return htmlParts.join('\n');
@@ -1131,6 +1234,18 @@ function serializeInlineNodes(nodes: HtmlNode[]): string {
     const tag = node.tag ?? '';
     const attrs = node.attrs ?? {};
     const children = node.children ?? [];
+
+    if (tag === 'span' && attrs['data-math'] !== undefined) {
+      const tex = attrs['data-math'].trim();
+      if (tex) {
+        if (attrs['data-display'] === 'true' || attrs.class?.includes('doc-math-block')) {
+          parts.push(`\n$$${tex}$$\n`);
+        } else {
+          parts.push(`$${tex}$`);
+        }
+      }
+      continue;
+    }
 
     if (tag === 'br') {
       parts.push('\n');
@@ -1407,6 +1522,18 @@ function serializeBlockNodes(nodes: HtmlNode[]): string {
       continue;
     }
 
+    if (tag === 'div' && attrs['data-math'] !== undefined) {
+      const tex = attrs['data-math'].trim();
+      if (tex) blocks.push(tex.includes('\n') ? `$$\n${tex}\n$$` : `$$${tex}$$`);
+      continue;
+    }
+
+    if (tag === 'div' && (attrs['data-mermaid'] !== undefined || attrs.class?.includes('doc-mermaid-block'))) {
+      const src = (attrs['data-mermaid'] ?? extractNodeText(node)).replace(/\n$/, '');
+      if (src.trim()) blocks.push(`\`\`\`mermaid\n${src}\n\`\`\``);
+      continue;
+    }
+
     if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'figure') {
       // Unwrap wrapper divs (like doc-table-wrap or contentEditable divs)
       const hasBlockChildren = children.some(
@@ -1444,6 +1571,52 @@ export function htmlToMarkdown(html: string): string {
   return serializeBlockNodes(nodes)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+const MERMAID_HEADER_RE =
+  /^\s*(?:flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram|gantt|pie|mindmap|timeline|journey|gitGraph|quadrantChart|xychart-beta)\b/m;
+
+/**
+ * Detects whether a document's stored `contentHtml` was generated by the legacy
+ * minimal parser and is missing modern GFM / LaTeX Math / Mermaid rendering.
+ * Used on read so existing imported Markdown docs upgrade automatically without re-importing.
+ */
+export function needsMarkdownReRender(
+  contentMd: string | null | undefined,
+  contentHtml: string | null | undefined
+): boolean {
+  const md = (contentMd ?? '').trim();
+  if (!md) return false;
+  const html = (contentHtml ?? '').trim();
+  if (!html) return true;
+
+  // Unrendered H4-H6 headings left literally inside <p>#### ...
+  if (/<p>\s*#{4,6}\s+/.test(html)) return true;
+  // Unrendered ordered list items left as <p>1. ...
+  if (/^\s*\d+\.\s+/m.test(md) && /<p>\s*1\.\s+/.test(html) && !/<ol[\s>]/.test(html)) return true;
+  // Unrendered GFM tables
+  if (/\n\|?[^|\n]+\|[^|\n]+\n\|?[\s:|-]+\|/m.test(md) && !/<table[\s>]/.test(html)) return true;
+  // Unrendered GFM task lists
+  if (/^\s*[-*+]\s+\[[ xX]\]\s+/m.test(md) && !/doc-task-checkbox/.test(html)) return true;
+  // Unrendered GitHub/Lark callouts
+  if (/^\s*>\s*\[!(?:NOTE|INFO|TIP|IMPORTANT|WARNING|CAUTION)\]/im.test(md) && !/data-callout=/.test(html)) {
+    return true;
+  }
+  // Unrendered Mermaid diagrams (fenced ```mermaid or raw mermaid code block)
+  if (
+    (/```mermaid\b/i.test(md) || MERMAID_HEADER_RE.test(md)) &&
+    !/data-mermaid=|data-lang="mermaid"/i.test(html)
+  ) {
+    return true;
+  }
+  // Unrendered LaTeX math ($$...$$ or inline $...$ with TeX commands like \text, \mathbb, \mathcal, \frac, \sum, _, ^)
+  if (
+    (/\$\$[\s\S]+?\$\$/.test(md) || /\$[^$\n]*\\(?:text|mathbb|mathcal|frac|sum|sqrt|alpha|beta|gamma|delta|theta|kappa|eta|lambda|sigma|omega|Delta|Theta|left|right|top|perp|to|in|cdot|times|dots|varepsilon|big)[^$\n]*\$/.test(md)) &&
+    !/data-math=/i.test(html)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

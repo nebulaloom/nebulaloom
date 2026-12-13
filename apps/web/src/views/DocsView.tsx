@@ -36,7 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, invokePluginAction, resolveMediaUrl } from '../api';
-import { escapeHtml, markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
+import { escapeHtml, markdownToHtml, needsMarkdownReRender, sanitizeDocHtml } from '../lib/doc-markdown';
 import {
   DocMetadataFooter,
   formatDocTimestamp,
@@ -292,15 +292,14 @@ export function DocsView({
     setDocStats(payload.stats ?? null);
     if (!opts?.preserveEdits) {
       setEditTitle(d.title);
-      const initialHtml =
-        d.contentHtml && d.contentHtml.trim()
-          ? d.contentHtml
-          : d.docType === 'richtext' && d.contentMd
-            ? markdownToHtml(d.contentMd)
-            : '';
+      const shouldReRender =
+        d.docType === 'richtext' &&
+        Boolean(d.contentMd?.trim()) &&
+        (!d.contentHtml?.trim() || needsMarkdownReRender(d.contentMd, d.contentHtml));
+      const initialHtml = shouldReRender ? markdownToHtml(d.contentMd) : d.contentHtml ?? '';
       setEditHtml(initialHtml);
       setEditMd(d.contentMd ?? '');
-      editSourceRef.current = d.contentHtml?.trim() ? 'html' : 'markdown';
+      editSourceRef.current = shouldReRender || !d.contentHtml?.trim() ? 'markdown' : 'html';
       if (d.docType === 'sheet' && d.contentJson && typeof d.contentJson === 'object') {
         setEditWorkbook(d.contentJson as SpreadsheetWorkbook);
       }

@@ -11,6 +11,7 @@ import {
   importDocxBuffer,
   importExcelBuffer,
   markdownToHtml,
+  needsMarkdownReRender,
   sanitizeDocHtml,
   toggleMarkdownTaskCheckbox,
 } from '../plugins/docs/src/office-codec.js';
@@ -427,5 +428,103 @@ const ok = true;
     );
     expect(tsvExport.filename).toContain('.tsv');
     expect(Buffer.from(tsvExport.dataBase64, 'base64').toString('utf8')).toContain('\t');
+  });
+
+  it('Renders Mermaid diagrams, multi-line & inline LaTeX math (preserving subscripts & currency), and auto-upgrades stale legacy HTML', async () => {
+    const paperMd = `## 一、现代深度学习的四大底层死穴
+
+\`\`\`mermaid
+flowchart TD
+  Root["现代深度学习四大底层原罪"] --> Sin1["全局 BP 与激活磁带墙"]
+  Root --> Sin2["算子与百科混装 + O(N^2) KV Cache"]
+\`\`\`
+
+\`\`\`
+flowchart LR
+  A["Auto-detected Mermaid"] --> B["SVG"]
+\`\`\`
+
+$$\\Theta(t) = \\big\\{\\, W_{\\text{core}} \\in \\mathbb{R}^{P_c},\\; W_{\\text{fast}}(t) \\in \\mathbb{R}^{H \\times D_f},\\;
+\\mathcal{M}_{\\text{ssd}} = \\{(k_i, v_i, s_i)\\}_{i=1}^{M(t)} \\,\\big\\}$$
+
+#### 2. 连续潜空间自适应递归与 Householder 快权重更新
+
+1. 不坍缩为词表 Token 的潜空间思考：共享微内核 $W_{\\text{core}}$（仅 \`0.1B~1B\`）在黎曼超球面 $\\sqrt{d}\\,\\mathbb{S}^{d-1}$ 上沿内部深度 $k=0,\\dots,K_t-1$ 递归演化，按变分自由能下降率 $-\\Delta\\mathcal{F}_t^{(k)} < \\varepsilon_{\\text{halt}}$ 动态停机。
+
+2. \`O(1)\` 显存非线性快权重与状态精确改写：推演出带 **Householder 擦除门控** 的 Delta-梯度律：
+
+   $$W_{\\text{fast}}(t+1) = W_{\\text{fast}}(t)\\!\\left(I - \\beta_t \\kappa_t \\kappa_t^\\top\\right) + \\eta_t P_t^{-1}\\mathcal{J}_f^\\top(\\kappa_t)\\, e_t$$
+
+   当 $\\beta_t=1$ 时精确擦除旧键 $\\kappa_t$ 并写入新状态。
+
+3. 机器睡眠巩固与零遗忘投影：令历史损失二阶增量 $\\Delta\\mathcal{L}_{\\text{past}} \\to 0$。
+
+价格参考：Costs $5 and $10 today (not math).`;
+
+    const html = markdownToHtml(paperMd);
+    expect(html).toBe(webMarkdownToHtml(paperMd));
+
+    // Both fenced ```mermaid and bare ``` flowchart blocks produce .doc-mermaid-block
+    expect((html.match(/class="doc-mermaid-block"/g) ?? []).length).toBe(2);
+    expect(html).toContain('data-mermaid="flowchart TD');
+    expect(html).toContain('data-mermaid="flowchart LR');
+
+    // H4 rendered cleanly
+    expect(html).toContain('<h4 id=');
+    expect(html).not.toContain('<p>#### 2.');
+
+    // Multi-line block math & list-nested display math & inline math rendered with data-math (no underscore mangling!)
+    expect(html).toContain('class="doc-math-block" data-math="\\Theta(t)');
+    expect(html).toContain('data-math="W_{\\text{fast}}(t+1)');
+    expect(html).toContain('class="doc-math-inline" data-math="W_{\\text{core}}"');
+    expect(html).toContain('data-math="-\\Delta\\mathcal{F}_t^{(k)} &lt; \\varepsilon_{\\text{halt}}"');
+    expect(html).not.toContain('<em>text{core}</em>');
+    expect(html).not.toContain('<em>fast</em>');
+
+    // Ordered list items 1, 2 (with nested display math + continuation paragraph), and 3 stay in a single <ol>!
+    expect((html.match(/<ol>/g) ?? []).length).toBe(1);
+    expect((html.match(/<li>/g) ?? []).length).toBe(3);
+
+    // Currency $5 and $10 is NOT treated as LaTeX math
+    expect(html).toContain('Costs $5 and $10 today');
+
+    // Round-trip back to Markdown keeps mermaid, block math & inline math intact
+    const roundTripMd = htmlToMarkdown(html);
+    expect(roundTripMd).toContain('```mermaid\nflowchart TD');
+    expect(roundTripMd).toContain('$$\n\\Theta(t)');
+    expect(roundTripMd).toContain('$W_{\\text{core}}$');
+
+    // Stale legacy HTML auto-upgrade check (existing pre-v2.4.1 docs in DB!)
+    const legacyStaleHtml =
+      '<pre><code>flowchart TD\n  A --> B</code></pre>\n<p>$$\\Theta(t) = 1$$</p>\n<p>#### 2. 标题</p>\n<p>1. 第一条</p>';
+    expect(needsMarkdownReRender(paperMd, legacyStaleHtml)).toBe(true);
+    expect(needsMarkdownReRender(paperMd, html)).toBe(false);
+
+    // End-to-end official.docs get_doc automatically re-renders legacy stored content_html
+    const bundle = await createNebulaLoomServer();
+    servers.push(bundle);
+    const owner = (await bundle.kernel.resolvePrincipal())!;
+    const created = await bundle.kernel.invokeAction<{ doc: { id: string } }>(
+      'official.docs',
+      'create_doc',
+      {
+        spaceId: 'spc_eng',
+        docType: 'richtext',
+        title: 'legacy-paper',
+        contentHtml: legacyStaleHtml,
+        contentMd: paperMd,
+      },
+      owner
+    );
+    const loaded = await bundle.kernel.invokeAction<{ doc: { contentHtml: string; contentMd: string } }>(
+      'official.docs',
+      'get_doc',
+      { docId: created.doc.id },
+      owner
+    );
+    expect(loaded.doc.contentHtml).toContain('class="doc-mermaid-block"');
+    expect(loaded.doc.contentHtml).toContain('data-math="\\Theta(t)');
+    expect(loaded.doc.contentHtml).toContain('<h4 id=');
+    expect(loaded.doc.contentHtml).toContain('<ol>');
   });
 });
