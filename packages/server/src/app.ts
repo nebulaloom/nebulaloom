@@ -535,7 +535,9 @@ export async function createNebulaLoomServer(
             e.name === 'DatabaseIsolationError' ||
             e.name === 'AiDlpBlockedError'
           ? 403
-          : e.name === 'MissingCapabilitiesError' || e.name === 'PluginCompatibilityError'
+          : e.name === 'MissingCapabilitiesError' ||
+            e.name === 'PluginCompatibilityError' ||
+            e.name === 'ConflictError'
           ? 409
           : 400;
     const extra: Record<string, unknown> = {};
@@ -547,6 +549,8 @@ export async function createNebulaLoomServer(
     if (requireTurnstile) extra.requireTurnstile = true;
     const retryAfterSec = (e as unknown as { retryAfterSec?: number }).retryAfterSec;
     if (typeof retryAfterSec === 'number') extra.retryAfterSec = retryAfterSec;
+    const conflict = (e as unknown as { conflict?: unknown }).conflict;
+    if (conflict !== undefined) extra.conflict = conflict;
     return c.json({ error: e.message, code: e.name, ...extra }, status);
   };
 
@@ -2359,7 +2363,7 @@ export async function createNebulaLoomServer(
         capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1', 'cap:project-ai-pm/v1', 'cap:site-lifecycle/v1', 'cap:enterprise-governance/v1'],
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
-        pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
+        pendingApprovals: principal ? await agentHarness.listPendingApprovalsAsync(principal) : [],
         tools: principal
           ? agentHarness.discoverAllowedTools(principal).map((t) => ({
               fullName: t.fullName,
@@ -3973,7 +3977,7 @@ export async function createNebulaLoomServer(
   app.get('/api/harness/approvals', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      return c.json({ approvals: agentHarness.listPendingApprovals(principal) });
+      return c.json({ approvals: await agentHarness.listPendingApprovalsAsync(principal) });
     } catch (err) {
       return handleError(c, err);
     }
@@ -3982,11 +3986,12 @@ export async function createNebulaLoomServer(
   app.post('/api/harness/approvals/:ticketId/resolve', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const body = (await c.req.json()) as { decision: 'approve' | 'reject' };
+      const body = (await c.req.json()) as { decision: 'approve' | 'reject'; expectedArgsHash?: string };
       const outcome = await agentHarness.resolveApprovalTicket(
         c.req.param('ticketId'),
         body.decision,
-        principal
+        principal,
+        { expectedArgsHash: body.expectedArgsHash }
       );
       return c.json(outcome);
     } catch (err) {

@@ -3,6 +3,12 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.8.0] - 2026-12-14
+
+- 统一可信 AI 执行生命周期与动态权限重验（[ai-lifecycle.ts](packages/harness/src/ai-lifecycle.ts)）：AI Harness 全面联动企业治理 `require_hitl_for_ai_actions` 策略拦截 `write`/`critical` 变更操作；审批票据持久化落库并绑定 `correlationId`、`argsHash`（防「批 A 执行 B」参数篡改）、影响范围预览与权限交集快照；人工确认执行前强制重验账号活跃状态、当前角色权限、插件状态及关联项目有效期与策略版本，彻底阻断离职/降权/策略漂移后旧票据继续执行，并配备单轮/单会话防自激写操作配额上限。
+- AI 项目经理结果回查与白名单幂等补偿：提案生成与审批全链路绑定 `correlationId`、`policyRevisionSnapshot` 与 `argsHash`，项目归档或负责人移交时自动批量作废全部待审批提案；执行后自动回查真实业务数据并落库三态结果（`verified` / `failed` / `unknown`），为已核验的任务创建提案提供幂等「撤销补偿」按钮，对 `unknown` 状态与不可撤回消息严格禁止自动补偿。
+- 知识库并发编辑防覆盖（HTTP 409 乐观锁）与撤权即刻失效（Fail-Closed）：`update_doc` 引入基于数据库原子条件更新的 `expectedVersion` 乐观并发锁，多人并发保存零静默覆盖并返回结构化 409 冲突提示（支持「复制我的修改 / 加载最新版本 / 强制覆盖保存」）；文档撤权与全局/AI 检索遵循 Fail-Closed 实时权限校验，修复下划线标识符检索摘要截断与 `private` 权限范围安全映射，通过复杂 GFM/表格/任务清单/Callout/Mermaid/KaTeX 三轮双向往返 100% 不动点保真与百页大文档渲染性能验收。
+
 ## [v2.7.0] - 2026-12-13
 
 - 跨站项目资源统一归属与生命周期模型：项目空间及关联资源全面补齐 `originSiteId`（主办站点指纹）、`ownerWorkspaceId`、`projectId`、`policyRevision`（成员/文档/策略变更自动递增并事件广播）、`expiresAt`（协作到期自动阻断新成员加入与非管理访问）与 `retentionPolicy`（`standard` / `retain_audit` / `purge_external_cache`），并在项目页头清晰展示策略版本与来源站点指纹。

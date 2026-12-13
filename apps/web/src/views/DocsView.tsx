@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Calendar,
   Check,
@@ -7,6 +8,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerDownRight,
   Download,
   ExternalLink,
@@ -211,6 +213,13 @@ export function DocsView({
   const [remoteVersionTick, setRemoteVersionTick] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [changeSummary, setChangeSummary] = useState('');
+  const [versionConflict, setVersionConflict] = useState<{
+    docId: string;
+    expectedVersion: number;
+    currentVersion: number;
+    updatedByName: string;
+    updatedAt: string;
+  } | null>(null);
 
   // Side drawers & modals
   const [rightDrawer, setRightDrawer] = useState<'none' | 'comments' | 'history' | 'links'>('none');
@@ -305,6 +314,7 @@ export function DocsView({
       }
       setRemoteVersionTick((t) => t + 1);
       setDirty(false);
+      setVersionConflict(null);
       setChangeSummary('');
       setShowPdfExtractedText(false);
     }
@@ -506,7 +516,7 @@ export function DocsView({
     }, 350);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (opts?: { forceOverwrite?: boolean }) => {
     if (!activeDoc) return;
     setSaving(true);
     try {
@@ -514,6 +524,8 @@ export function DocsView({
         docId: activeDoc.id,
         title: editTitle.trim(),
         changeSummary: changeSummary.trim() || l('在线协同编辑保存', 'Saved online edit'),
+        expectedVersion: activeDoc.version,
+        forceOverwrite: Boolean(opts?.forceOverwrite),
       };
       if (activeDoc.docType === 'sheet') {
         payload.contentJson = editWorkbook;
@@ -549,6 +561,7 @@ export function DocsView({
       setEditMd(res.result.doc.contentMd);
       setEditHtml(res.result.doc.contentHtml ?? editHtml);
       setDirty(false);
+      setVersionConflict(null);
       setChangeSummary('');
       await loadWorkspace();
       onToast(
@@ -558,6 +571,25 @@ export function DocsView({
         )
       );
     } catch (err) {
+      const e = err as Error & {
+        status?: number;
+        conflict?: {
+          docId?: string;
+          expectedVersion?: number;
+          currentVersion?: number;
+          updatedByName?: string;
+          updatedAt?: string;
+        };
+      };
+      if (e.status === 409 && e.conflict?.currentVersion) {
+        setVersionConflict({
+          docId: e.conflict.docId || activeDoc.id,
+          expectedVersion: Number(e.conflict.expectedVersion ?? activeDoc.version),
+          currentVersion: Number(e.conflict.currentVersion),
+          updatedByName: e.conflict.updatedByName || l('其他协作者', 'Another collaborator'),
+          updatedAt: e.conflict.updatedAt || '',
+        });
+      }
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setSaving(false);
@@ -1767,6 +1799,50 @@ export function DocsView({
                 </button>
               </div>
             </div>
+
+            {/* Optimistic Concurrency Conflict Banner (HTTP 409) */}
+            {versionConflict && versionConflict.docId === activeDoc.id && (
+              <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-950/35 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    {l(
+                      `版本冲突已拦截：你基于 v${versionConflict.expectedVersion} 编辑，但「${versionConflict.updatedByName}」已保存更新的 v${versionConflict.currentVersion}，未覆盖他人修改。`,
+                      `Save blocked (v${versionConflict.expectedVersion} vs v${versionConflict.currentVersion} by ${versionConflict.updatedByName}) to prevent silent overwrite.`
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(editMd || editHtml || '').catch(() => {});
+                      onToast(l('已复制当前草稿到剪贴板，可安全刷新后合并', 'Copied your draft to clipboard'));
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {l('复制我的修改', 'Copy My Draft')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadDocDetail(activeDoc.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white keep-white font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {l('加载最新版本', 'Reload Latest')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave({ forceOverwrite: true })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/50 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {l('强制覆盖保存', 'Overwrite Anyway')}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Document-as-Directory Sub-Documents Shelf */}
             {activeChildren.length > 0 && showSubDocsBar && (

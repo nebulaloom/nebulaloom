@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { Context, Hono } from 'hono';
 import type { Principal } from '@nebulaloom/protocol';
 import type { NebulaLoomKernel } from '@nebulaloom/kernel';
-import type { ModelGateway } from '@nebulaloom/harness';
+import {
+  computeCanonicalArgsHash,
+  createCorrelationId,
+  type ModelGateway,
+} from '@nebulaloom/harness';
 import type { ProjectAiPolicy, ProjectAiResourceScope } from './project-spaces.js';
 
 export type AiPmProposalKind = 'create_tasks' | 'post_digest' | 'followup_reminder';
@@ -27,6 +31,8 @@ interface ProjectRow extends Record<string, unknown> {
   status: string;
   channel_id: string | null;
   ai_policy_json: string;
+  policy_revision?: number | string | null;
+  expires_at?: string | Date | null;
 }
 
 interface ProjectMemberRow extends Record<string, unknown> {
@@ -59,6 +65,14 @@ interface ProposalRow extends Record<string, unknown> {
   payload_json: string;
   boundary_json: string;
   status: string;
+  correlation_id?: string | null;
+  policy_revision_snapshot?: number | string | null;
+  args_hash?: string | null;
+  impact_preview_json?: string | null;
+  verification_status?: string | null;
+  verification_detail?: string | null;
+  compensated_at?: string | Date | null;
+  compensation_result_json?: string | null;
   created_by: string;
   created_by_name: string;
   reviewed_by: string | null;
@@ -187,6 +201,14 @@ export async function registerProjectAiPmRoutes(
       payload_json TEXT NOT NULL DEFAULT '{}',
       boundary_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'pending',
+      correlation_id TEXT NOT NULL DEFAULT '',
+      policy_revision_snapshot INTEGER NOT NULL DEFAULT 1,
+      args_hash TEXT NOT NULL DEFAULT '',
+      impact_preview_json TEXT NOT NULL DEFAULT '{}',
+      verification_status TEXT,
+      verification_detail TEXT,
+      compensated_at TIMESTAMPTZ,
+      compensation_result_json TEXT,
       created_by TEXT NOT NULL,
       created_by_name TEXT NOT NULL DEFAULT '',
       reviewed_by TEXT,
@@ -196,6 +218,14 @@ export async function registerProjectAiPmRoutes(
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       reviewed_at TIMESTAMPTZ
     );
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS correlation_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS policy_revision_snapshot INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS args_hash TEXT NOT NULL DEFAULT '';
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS impact_preview_json TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS verification_status TEXT;
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS verification_detail TEXT;
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS compensated_at TIMESTAMPTZ;
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS compensation_result_json TEXT;
     CREATE INDEX IF NOT EXISTS idx_core_project_ai_prop_proj ON core_project_ai_proposals (project_id, status, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS core_project_ai_schedules (
@@ -249,6 +279,15 @@ export async function registerProjectAiPmRoutes(
     return { project, member, aiPolicy };
   };
 
+  const isProjectExpired = (project: ProjectRow): boolean => {
+    if (!project.expires_at) return false;
+    const ms =
+      project.expires_at instanceof Date
+        ? project.expires_at.getTime()
+        : Date.parse(String(project.expires_at));
+    return Number.isFinite(ms) && ms <= Date.now();
+  };
+
   const assertAiAllowed = (
     project: ProjectRow,
     member: ProjectMemberRow,
@@ -257,6 +296,11 @@ export async function registerProjectAiPmRoutes(
   ) => {
     if (project.status !== 'active') {
       const err = new Error('项目已归档，AI 项目经理已暂停');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if (isProjectExpired(project)) {
+      const err = new Error('项目已过协作有效期，AI 项目经理已自动暂停');
       err.name = 'PermissionDeniedError';
       throw err;
     }
@@ -272,6 +316,34 @@ export async function registerProjectAiPmRoutes(
     }
   };
 
+  const buildProposalImpactPreview = (
+    project: ProjectRow,
+    kind: AiPmProposalKind,
+    payload: ProposalPayload,
+    policyRevision: number,
+    actor: Principal
+  ) => {
+    const taskCount = Array.isArray(payload.tasks) ? payload.tasks.length : 0;
+    const compensable = kind === 'create_tasks';
+    return {
+      kind,
+      projectId: project.id,
+      policyRevision,
+      targetCount: kind === 'create_tasks' ? taskCount : payload.messageText ? 1 : 0,
+      compensable,
+      permissionIntersection: [
+        `user:${actor.id}`,
+        `ws:${project.workspace_id}`,
+        `project:${project.id}@rev${policyRevision}`,
+        'ai_pm:hitl_approved_execution',
+      ],
+      summary:
+        kind === 'create_tasks'
+          ? `批准后将创建 ${taskCount} 条项目待办并绑定至当前项目空间（支持幂等撤销补偿）`
+          : '批准后将向本项目专属群聊投递 1 条摘要/跟进消息（消息投递不支持自动撤回补偿）',
+    };
+  };
+
   const formatProposal = (r: ProposalRow) => ({
     id: r.id,
     projectId: r.project_id,
@@ -280,7 +352,15 @@ export async function registerProjectAiPmRoutes(
     summary: r.summary,
     payload: parseJsonSafe<ProposalPayload>(r.payload_json, {}),
     boundary: parseJsonSafe<Record<string, unknown>>(r.boundary_json, {}),
-    status: r.status as 'pending' | 'approved' | 'rejected',
+    status: r.status as 'pending' | 'approved' | 'rejected' | 'invalidated' | 'compensated',
+    correlationId: r.correlation_id || '',
+    policyRevisionSnapshot: Number(r.policy_revision_snapshot ?? 1) || 1,
+    argsHash: r.args_hash || '',
+    impactPreview: parseJsonSafe<Record<string, unknown> | null>(r.impact_preview_json, null),
+    verificationStatus: (r.verification_status as 'verified' | 'failed' | 'unknown' | null) ?? null,
+    verificationDetail: r.verification_detail ?? null,
+    compensatedAt: toIso(r.compensated_at),
+    compensationResult: parseJsonSafe<Record<string, unknown> | null>(r.compensation_result_json, null),
     createdBy: r.created_by,
     createdByName: r.created_by_name,
     reviewedBy: r.reviewed_by,
@@ -569,10 +649,20 @@ export async function registerProjectAiPmRoutes(
       });
 
       const id = `aipm_${randomUUID().slice(0, 10)}`;
+      const correlationId = createCorrelationId('aipm');
+      const policyRevision = Number(project.policy_revision ?? 1) || 1;
+      const argsHash = computeCanonicalArgsHash(built.kind, built.payload as Record<string, unknown>);
+      const impactPreview = buildProposalImpactPreview(
+        project,
+        built.kind,
+        built.payload,
+        policyRevision,
+        principal
+      );
       const [saved] = await db.coreQuery<ProposalRow>(
         `INSERT INTO core_project_ai_proposals
-         (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, created_by, created_by_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+         (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, correlation_id, policy_revision_snapshot, args_hash, impact_preview_json, created_by, created_by_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, $13, $14)
          RETURNING *`,
         [
           id,
@@ -586,7 +676,12 @@ export async function registerProjectAiPmRoutes(
             allowedResourceTypes: aiPolicy.allowedResourceTypes,
             allowExternalMembers: aiPolicy.allowExternalMembers,
             modelUsed: built.modelUsed,
+            policyRevision,
           }),
+          correlationId,
+          policyRevision,
+          argsHash,
+          JSON.stringify(impactPreview),
           principal.id,
           principal.displayName || principal.username,
         ]
@@ -600,7 +695,7 @@ export async function registerProjectAiPmRoutes(
           action: 'project.ai_pm.proposal_created',
           resource: id,
           decision: 'allow',
-          metadata: { projectId: project.id, kind: built.kind, mode },
+          metadata: { projectId: project.id, kind: built.kind, mode, correlationId, policyRevision, argsHash },
         })
         .catch(() => {});
 
@@ -628,19 +723,82 @@ export async function registerProjectAiPmRoutes(
         tasks?: DraftTaskItem[];
         messageText?: string;
         note?: string;
+        expectedArgsHash?: string;
       };
 
-      // Pre-check proposal & validate any custom assignees BEFORE transitioning status
+      // Pre-check proposal, policyRevision drift, argsHash integrity & assignees BEFORE transitioning status
       const [existing] = await db.coreQuery<ProposalRow>(
         `SELECT * FROM core_project_ai_proposals WHERE id = $1 AND project_id = $2 LIMIT 1`,
         [propId, project.id]
       );
       if (!existing) return c.json({ error: '提案不存在' }, 404);
       if (existing.status !== 'pending') {
-        return c.json({ error: '该提案已被处理，禁止重复执行' }, 409);
+        return c.json({ error: `该提案当前状态为 ${existing.status}，禁止重复执行` }, 409);
+      }
+
+      const correlationId = existing.correlation_id || createCorrelationId('aipm');
+      const livePolicyRev = Number(project.policy_revision ?? 1) || 1;
+      const snapPolicyRev = Number(existing.policy_revision_snapshot ?? livePolicyRev) || livePolicyRev;
+
+      // 1. Policy revision drift guard (blocks stale proposals after member offboarding/ACL/policy change)
+      if (livePolicyRev !== snapPolicyRev) {
+        await db.coreQuery(
+          `UPDATE core_project_ai_proposals
+           SET status = 'invalidated', review_note = $1, reviewed_at = NOW()
+           WHERE id = $2 AND status = 'pending'`,
+          [`项目策略版本已变更（v${snapPolicyRev} → v${livePolicyRev}），旧提案已自动作废`, propId]
+        );
+        await kernel.audit
+          .record({
+            workspaceId: project.workspace_id,
+            actorId: principal.id,
+            actorType: 'user',
+            action: 'project.ai_pm.proposal_invalidated_drift',
+            resource: propId,
+            decision: 'deny',
+            metadata: { projectId: project.id, correlationId, snapPolicyRev, livePolicyRev },
+          })
+          .catch(() => {});
+        return c.json(
+          {
+            error: `项目成员或安全策略已变更（v${snapPolicyRev} → v${livePolicyRev}），该历史提案已自动作废，请重新生成`,
+            code: 'policy_revision_drift',
+          },
+          409
+        );
       }
 
       const payload = parseJsonSafe<ProposalPayload>(existing.payload_json, {});
+      const storedArgsHash = existing.args_hash || computeCanonicalArgsHash(existing.kind, payload as Record<string, unknown>);
+      const recomputedStoredHash = computeCanonicalArgsHash(existing.kind, payload as Record<string, unknown>);
+
+      // 2. Tamper-proof argsHash check (prevents "approve A, execute B")
+      if (
+        (existing.args_hash && existing.args_hash !== recomputedStoredHash) ||
+        (body.expectedArgsHash && body.expectedArgsHash !== storedArgsHash)
+      ) {
+        await db.coreQuery(
+          `UPDATE core_project_ai_proposals
+           SET status = 'invalidated', review_note = '参数指纹校验失败，已拦截执行', reviewed_at = NOW()
+           WHERE id = $1 AND status = 'pending'`,
+          [propId]
+        );
+        await kernel.audit
+          .record({
+            workspaceId: project.workspace_id,
+            actorId: principal.id,
+            actorType: 'user',
+            action: 'project.ai_pm.proposal_args_hash_mismatch',
+            resource: propId,
+            decision: 'deny',
+            metadata: { projectId: project.id, correlationId, expectedArgsHash: body.expectedArgsHash, storedArgsHash },
+          })
+          .catch(() => {});
+        const err = new Error('提案参数指纹（argsHash）校验失败，疑似参数被篡改，已拦截执行');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
       const effectiveTasks = Array.isArray(body.tasks) ? body.tasks : payload.tasks ?? [];
       const effectiveMsg = typeof body.messageText === 'string' ? body.messageText.trim() : payload.messageText ?? '';
 
@@ -681,7 +839,9 @@ export async function registerProjectAiPmRoutes(
       }
 
       const sys = makeSysAdmin(project.workspace_id, principal);
-      const executionResult: Record<string, unknown> = {};
+      const executionResult: Record<string, unknown> = { correlationId };
+      let verificationStatus: 'verified' | 'failed' | 'unknown' = 'unknown';
+      let verificationDetail = '';
 
       if (existing.kind === 'create_tasks') {
         const createdTaskIds: string[] = [];
@@ -694,7 +854,7 @@ export async function registerProjectAiPmRoutes(
             'create_task',
             {
               title,
-              description: `[AI 项目经理提案 · ${project.name}]`,
+              description: `[AI 项目经理提案 · ${project.name} · ${correlationId}]`,
               priority: item.priority || 'medium',
               assigneeId: assignee?.user_id,
               dueDate: item.dueDate || undefined,
@@ -719,6 +879,7 @@ export async function registerProjectAiPmRoutes(
                   priority: res.task.priority,
                   assigneeName: assignee?.display_name ?? null,
                   fromAiProposalId: propId,
+                  correlationId,
                 }),
                 principal.id,
                 principal.displayName || principal.username,
@@ -728,9 +889,41 @@ export async function registerProjectAiPmRoutes(
         }
         executionResult.createdTaskIds = createdTaskIds;
         executionResult.createdCount = createdTaskIds.length;
+
+        // Post-execution real business result verification: confirm tasks genuinely exist in official.tasks
+        const expectedNonEmpty = effectiveTasks.filter((t) => String(t.title ?? '').trim()).length;
+        if (expectedNonEmpty === 0) {
+          verificationStatus = 'verified';
+          verificationDetail = '无待创建任务项';
+        } else if (createdTaskIds.length === 0) {
+          verificationStatus = 'failed';
+          verificationDetail = '未能创建任何任务';
+        } else {
+          try {
+            const listRes = await kernel.invokeAction<{ tasks?: Array<{ id: string }> }>(
+              'official.tasks',
+              'list_tasks',
+              {},
+              sys
+            );
+            const liveIds = new Set((listRes.tasks ?? []).map((t) => t.id));
+            const verifiedTaskIds = createdTaskIds.filter((tid) => liveIds.has(tid));
+            executionResult.verifiedTaskIds = verifiedTaskIds;
+            if (verifiedTaskIds.length === createdTaskIds.length) {
+              verificationStatus = 'verified';
+              verificationDetail = `已回查确认 ${verifiedTaskIds.length}/${expectedNonEmpty} 条任务真实写入并关联项目`;
+            } else {
+              verificationStatus = 'unknown';
+              verificationDetail = `仅回查到 ${verifiedTaskIds.length}/${createdTaskIds.length} 条任务，标记为 unknown（禁止自动补偿）`;
+            }
+          } catch {
+            verificationStatus = 'unknown';
+            verificationDetail = '任务回查异常，结果状态标记为 unknown（禁止自动补偿）';
+          }
+        }
       } else if ((existing.kind === 'post_digest' || existing.kind === 'followup_reminder') && project.channel_id) {
         if (effectiveMsg) {
-          await kernel.invokeAction(
+          const sent = await kernel.invokeAction<{ message?: { id?: string } }>(
             'official.im',
             'send_message',
             { channelId: project.channel_id, text: effectiveMsg },
@@ -738,12 +931,20 @@ export async function registerProjectAiPmRoutes(
           );
           executionResult.postedChannelId = project.channel_id;
           executionResult.posted = true;
+          executionResult.messageId = sent?.message?.id ?? null;
+          verificationStatus = sent?.message?.id ? 'verified' : 'unknown';
+          verificationDetail = sent?.message?.id
+            ? `已确认项目群聊消息落库（${sent.message.id}）`
+            : '消息接口未返回消息 ID，状态标记为 unknown';
         }
       }
 
       const [finalRow] = await db.coreQuery<ProposalRow>(
-        `UPDATE core_project_ai_proposals SET execution_result_json = $1 WHERE id = $2 RETURNING *`,
-        [JSON.stringify(executionResult), propId]
+        `UPDATE core_project_ai_proposals
+         SET execution_result_json = $1, verification_status = $2, verification_detail = $3
+         WHERE id = $4
+         RETURNING *`,
+        [JSON.stringify(executionResult), verificationStatus, verificationDetail, propId]
       );
 
       await kernel.audit
@@ -754,11 +955,162 @@ export async function registerProjectAiPmRoutes(
           action: 'project.ai_pm.proposal_approved',
           resource: propId,
           decision: 'allow',
-          metadata: { projectId: project.id, kind: existing.kind, ...executionResult },
+          metadata: {
+            projectId: project.id,
+            kind: existing.kind,
+            correlationId,
+            policyRevision: livePolicyRev,
+            verificationStatus,
+            verificationDetail,
+            ...executionResult,
+          },
         })
         .catch(() => {});
 
-      return c.json({ ok: true, proposal: formatProposal(finalRow!), executionResult });
+      return c.json({
+        ok: true,
+        proposal: formatProposal(finalRow!),
+        executionResult,
+        verificationStatus,
+        verificationDetail,
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== 3b. Whitelisted Idempotent Compensation (Undo AI Created Tasks) ====================
+
+  app.post('/api/projects/:id/ai-pm/proposals/:propId/compensate', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member } = await loadContext(c.req.param('id'), principal);
+      if (!canManage(member.role) && !principal.isServerAdmin) {
+        const err = new Error('仅项目负责人或项目管理员可执行 AI 提案补偿撤销');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const propId = c.req.param('propId');
+      const [existing] = await db.coreQuery<ProposalRow>(
+        `SELECT * FROM core_project_ai_proposals WHERE id = $1 AND project_id = $2 LIMIT 1`,
+        [propId, project.id]
+      );
+      if (!existing) return c.json({ error: '提案不存在' }, 404);
+
+      const correlationId = existing.correlation_id || createCorrelationId('aipm');
+
+      // Idempotent short-circuit if already compensated
+      if (existing.status === 'compensated') {
+        return c.json({
+          ok: true,
+          idempotent: true,
+          proposal: formatProposal(existing),
+          compensationResult: parseJsonSafe<Record<string, unknown>>(existing.compensation_result_json, {}),
+        });
+      }
+
+      // Whitelist check: ONLY create_tasks proposals are automatically compensable
+      if (existing.kind !== 'create_tasks') {
+        return c.json(
+          {
+            error: `提案类型 "${existing.kind}" 不在自动补偿白名单内（已发送消息不支持自动撤回补偿）`,
+            code: 'non_compensable_kind',
+          },
+          400
+        );
+      }
+
+      if (existing.status !== 'approved') {
+        return c.json({ error: `提案状态为 ${existing.status}，无法执行补偿` }, 409);
+      }
+
+      // OpenClaw safety rule: NEVER auto-compensate `unknown` verification state!
+      if (existing.verification_status === 'unknown') {
+        return c.json(
+          {
+            error: '该提案执行回查结果处于 unknown 状态，禁止自动补偿，请先人工核对实际任务列表后再处理',
+            code: 'unknown_state_compensation_blocked',
+          },
+          409
+        );
+      }
+
+      // Atomic transition: only ONE request can transition approved -> compensated
+      const [claimed] = await db.coreQuery<ProposalRow>(
+        `UPDATE core_project_ai_proposals
+         SET status = 'compensated', compensated_at = NOW()
+         WHERE id = $1 AND project_id = $2 AND status = 'approved'
+         RETURNING *`,
+        [propId, project.id]
+      );
+      if (!claimed) {
+        const [latest] = await db.coreQuery<ProposalRow>(
+          `SELECT * FROM core_project_ai_proposals WHERE id = $1 AND project_id = $2 LIMIT 1`,
+          [propId, project.id]
+        );
+        if (latest?.status === 'compensated') {
+          return c.json({
+            ok: true,
+            idempotent: true,
+            proposal: formatProposal(latest),
+            compensationResult: parseJsonSafe<Record<string, unknown>>(latest.compensation_result_json, {}),
+          });
+        }
+        return c.json({ error: '提案状态已被并发修改，请刷新后重试' }, 409);
+      }
+
+      const execRes = parseJsonSafe<{ createdTaskIds?: string[] }>(existing.execution_result_json, {});
+      const taskIds = Array.isArray(execRes.createdTaskIds) ? execRes.createdTaskIds : [];
+      const sys = makeSysAdmin(project.workspace_id, principal);
+      const deletedTaskIds: string[] = [];
+      const skippedTaskIds: string[] = [];
+
+      for (const taskId of taskIds) {
+        try {
+          await kernel.invokeAction('official.tasks', 'delete_task', { taskId }, sys);
+          deletedTaskIds.push(taskId);
+        } catch {
+          skippedTaskIds.push(taskId);
+        }
+        await db.coreQuery(
+          `UPDATE core_project_resources SET revoked = TRUE, revoked_at = NOW()
+           WHERE project_id = $1 AND resource_type = 'task' AND resource_id = $2 AND revoked = FALSE`,
+          [project.id, taskId]
+        );
+      }
+
+      const compensationResult = {
+        correlationId,
+        deletedTaskIds,
+        skippedTaskIds,
+        compensatedBy: principal.id,
+        compensatedAt: new Date().toISOString(),
+      };
+
+      const [finalRow] = await db.coreQuery<ProposalRow>(
+        `UPDATE core_project_ai_proposals SET compensation_result_json = $1 WHERE id = $2 RETURNING *`,
+        [JSON.stringify(compensationResult), propId]
+      );
+
+      await kernel.audit
+        .record({
+          workspaceId: project.workspace_id,
+          actorId: principal.id,
+          actorType: 'user',
+          action: 'project.ai_pm.proposal_compensated',
+          resource: propId,
+          decision: 'allow',
+          metadata: { projectId: project.id, ...compensationResult },
+        })
+        .catch(() => {});
+
+      return c.json({
+        ok: true,
+        idempotent: false,
+        proposal: formatProposal(finalRow!),
+        compensationResult,
+      });
     } catch (err) {
       return handleError(c, err);
     }
@@ -891,10 +1243,20 @@ export async function registerProjectAiPmRoutes(
 
     // Default HITL mode: create pending proposal for human review!
     const id = `aipm_${randomUUID().slice(0, 10)}`;
+    const correlationId = createCorrelationId('aipm');
+    const policyRevision = Number(project.policy_revision ?? 1) || 1;
+    const argsHash = computeCanonicalArgsHash(built.kind, built.payload as Record<string, unknown>);
+    const impactPreview = buildProposalImpactPreview(
+      project,
+      built.kind,
+      built.payload,
+      policyRevision,
+      actor
+    );
     const [saved] = await db.coreQuery<ProposalRow>(
       `INSERT INTO core_project_ai_proposals
-       (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, created_by, created_by_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+       (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, correlation_id, policy_revision_snapshot, args_hash, impact_preview_json, created_by, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         id,
@@ -908,7 +1270,12 @@ export async function registerProjectAiPmRoutes(
           allowedResourceTypes: aiPolicy.allowedResourceTypes,
           modelUsed: built.modelUsed,
           trigger: 'periodic_check',
+          policyRevision,
         }),
+        correlationId,
+        policyRevision,
+        argsHash,
+        JSON.stringify(impactPreview),
         actor.id,
         actor.displayName || 'AI 项目经理',
       ]

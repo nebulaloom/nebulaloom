@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createDocVersionConflictError } from './doc-concurrency.js';
 import {
   buildResourceUri,
   formatUserHandle,
@@ -126,7 +127,8 @@ const PRESENCE_TTL_MS = 35_000;
 function makeSnippet(md: string, maxLen = 140): string {
   const plain = md
     .replace(/^#+\s*/gm, '')
-    .replace(/[*_`>#-]/g, ' ')
+    .replace(/[*`>#]/g, ' ')
+    .replace(/(^|\s)_+|_+(\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return plain.length > maxLen ? `${plain.slice(0, maxLen)}…` : plain;
@@ -564,8 +566,9 @@ export const docsPlugin = definePlugin({
     });
 
     const normalizeShareScope = (raw: unknown): DocShareScope => {
-      const s = String(raw ?? 'org_edit').trim();
-      if (s === 'org_view' || s === 'restricted' || s === 'public_view') return s;
+      const s = String(raw ?? 'org_edit').trim().toLowerCase();
+      if (s === 'private' || s === 'restricted') return 'restricted';
+      if (s === 'org_view' || s === 'public_view') return s;
       return 'org_edit';
     };
 
@@ -1152,39 +1155,44 @@ export const docsPlugin = definePlugin({
       };
     });
 
-    // Cmd+K Global Search live provider across RichText, Excel Sheets, and PDFs (ACL-enforced by docs.read + per-doc ACL)
+    // Cmd+K Global Search live provider across RichText, Excel Sheets, and PDFs (fail-closed ACL-enforced by docs.read + per-doc ACL)
     ctx.search.registerProvider(async (q, principal) => {
-      if (!ctx.security.checkPermission(principal, 'docs.read').allowed) return [];
-      const [rows, grants] = await Promise.all([
-        ctx.db.query<DocRow>(
-          'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
-          [principal.workspaceId]
-        ),
-        getUserGrantsMap(principal.workspaceId, principal.id),
-      ]);
-      return rows
-        .filter((r) => resolveDocAccess(r, principal, grants.get(r.id)) !== 'none')
-        .filter(
-          (r) =>
-            !q ||
-            r.title.toLowerCase().includes(q) ||
-            r.content_md.toLowerCase().includes(q) ||
-            (r.source_filename ?? '').toLowerCase().includes(q)
-        )
-        .map((r) => {
-          const dt: DocType =
-            r.doc_type === 'sheet' || r.doc_type === 'pdf' ? r.doc_type : 'richtext';
-          const badge = docTypeBadge(dt);
-          return {
-            id: `doc:${r.id}`,
-            pluginId: 'official.docs',
-            entityType: dt === 'sheet' ? 'excel_sheet' : dt === 'pdf' ? 'pdf_doc' : 'doc',
-            title: `${badge.icon} ${r.title} (v${r.version})`,
-            snippet: makeSnippet(r.content_md) || `${badge.label} · ${r.source_filename ?? ''}`,
-            route: `/docs?doc=${encodeURIComponent(r.id)}`,
-            requiredPermission: 'docs.read',
-          };
-        });
+      try {
+        if (!ctx.security.checkPermission(principal, 'docs.read').allowed) return [];
+        const [rows, grants] = await Promise.all([
+          ctx.db.query<DocRow>(
+            'SELECT * FROM documents WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 120',
+            [principal.workspaceId]
+          ),
+          getUserGrantsMap(principal.workspaceId, principal.id),
+        ]);
+        return rows
+          .filter((r) => resolveDocAccess(r, principal, grants.get(r.id)) !== 'none')
+          .filter(
+            (r) =>
+              !q ||
+              r.title.toLowerCase().includes(q) ||
+              r.content_md.toLowerCase().includes(q) ||
+              (r.source_filename ?? '').toLowerCase().includes(q)
+          )
+          .map((r) => {
+            const dt: DocType =
+              r.doc_type === 'sheet' || r.doc_type === 'pdf' ? r.doc_type : 'richtext';
+            const badge = docTypeBadge(dt);
+            return {
+              id: `doc:${r.id}`,
+              pluginId: 'official.docs',
+              entityType: dt === 'sheet' ? 'excel_sheet' : dt === 'pdf' ? 'pdf_doc' : 'doc',
+              title: `${badge.icon} ${r.title} (v${r.version})`,
+              snippet: makeSnippet(r.content_md) || `${badge.label} · ${r.source_filename ?? ''}`,
+              route: `/docs?doc=${encodeURIComponent(r.id)}`,
+              requiredPermission: 'docs.read',
+            };
+          });
+      } catch {
+        // Fail-closed: if ACL/grant query fails, NEVER return unverified documents
+        return [];
+      }
     });
 
     // ==================== Space & Document Actions ====================
@@ -1642,26 +1650,79 @@ export const docsPlugin = definePlugin({
       }
 
       const changeSummary = String(payload.changeSummary ?? '协同编辑保存').trim() || '协同编辑保存';
-      const nextVersion = Number(existing.version) + 1;
+      const expectedVersionRaw = payload.expectedVersion;
+      const expectedVersion =
+        expectedVersionRaw !== undefined && expectedVersionRaw !== null && Number.isFinite(Number(expectedVersionRaw))
+          ? Number(expectedVersionRaw)
+          : undefined;
+      const forceOverwrite = Boolean(payload.forceOverwrite);
       const revId = `rev_${randomUUID().slice(0, 8)}`;
 
-      await ctx.db.query(
-        `UPDATE documents
-         SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
-             version = $6, updated_by = $7, updated_by_name = $8, updated_at = NOW()
-         WHERE id = $9`,
-        [
-          title,
-          parentId,
-          contentMd,
-          contentHtml,
-          contentJson ? JSON.stringify(contentJson) : null,
-          nextVersion,
-          principal.id,
-          principal.displayName,
-          docId,
-        ]
-      );
+      // Atomic optimistic concurrency guard: under N concurrent writers sharing expectedVersion,
+      // PostgreSQL/PGlite row-level `WHERE id = $8 AND version = $9` guarantees exactly 1 succeeds and N-1 receive HTTP 409.
+      let updated: DocRow | undefined;
+      if (expectedVersion !== undefined && !forceOverwrite) {
+        const updatedRows = await ctx.db.query<DocRow>(
+          `UPDATE documents
+           SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
+               version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
+           WHERE id = $8 AND version = $9
+           RETURNING *`,
+          [
+            title,
+            parentId,
+            contentMd,
+            contentHtml,
+            contentJson ? JSON.stringify(contentJson) : null,
+            principal.id,
+            principal.displayName,
+            docId,
+            expectedVersion,
+          ]
+        );
+        updated = updatedRows[0];
+        if (!updated) {
+          const [latest] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+          if (!latest) {
+            const err = new Error(`文档 "${docId}" 不存在或已被删除`);
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          await ctx.security.audit({
+            principal,
+            action: 'docs.update.version_conflict',
+            resource: docId,
+            decision: 'deny',
+            metadata: { expectedVersion, currentVersion: Number(latest.version) },
+          });
+          throw createDocVersionConflictError(latest, expectedVersion);
+        }
+      } else {
+        const updatedRows = await ctx.db.query<DocRow>(
+          `UPDATE documents
+           SET title = $1, parent_id = $2, content_md = $3, content_html = $4, content_json = $5::jsonb,
+               version = version + 1, updated_by = $6, updated_by_name = $7, updated_at = NOW()
+           WHERE id = $8
+           RETURNING *`,
+          [
+            title,
+            parentId,
+            contentMd,
+            contentHtml,
+            contentJson ? JSON.stringify(contentJson) : null,
+            principal.id,
+            principal.displayName,
+            docId,
+          ]
+        );
+        updated = updatedRows[0];
+      }
+      if (!updated) {
+        const err = new Error(`文档 "${docId}" 保存失败，文档可能已被删除`);
+        err.name = 'NotFoundError';
+        throw err;
+      }
+      const nextVersion = Number(updated.version);
       await ctx.db.query(
         `INSERT INTO doc_revisions
           (id, doc_id, version, title, content_md, content_html, content_json, change_summary, author_id, author_name)
@@ -1680,13 +1741,12 @@ export const docsPlugin = definePlugin({
         ]
       );
 
-      const [updated] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
       const [revisions, provenance] = await Promise.all([
         ctx.db.query<RevisionRow>(
           'SELECT * FROM doc_revisions WHERE doc_id = $1 ORDER BY version DESC LIMIT 30',
           [docId]
         ),
-        getDocProvenance(updated!),
+        getDocProvenance(updated),
       ]);
 
       await ctx.hooks.emit('docs.afterSave', { docId, version: nextVersion, title, docType }, principal);

@@ -500,16 +500,36 @@ export interface SecurityScanReport {
   findings: SecurityScanFinding[];
 }
 
+export interface AiImpactPreview {
+  action: string;
+  riskLevel: RiskLevel;
+  targetPlugin: string;
+  affectedKeys: string[];
+  permissionIntersection: string[];
+  compensable: boolean;
+  summary: string;
+}
+
+export type AiVerificationStatus = 'verified' | 'failed' | 'unknown';
+
 export interface AiApprovalTicket {
   ticketId: string;
   sessionId: string;
+  workspaceId?: string;
   actorId: string;
   pluginId: string;
   toolName: string;
   riskLevel: RiskLevel;
   args: Record<string, unknown>;
+  argsHash?: string;
+  correlationId?: string;
+  projectId?: string;
+  policyRevision?: number;
+  impactPreview?: AiImpactPreview;
   summary: string;
-  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed';
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | 'invalidated';
+  verificationStatus?: AiVerificationStatus;
+  verificationDetail?: string;
   createdAt: string;
   expiresAt: string;
 }

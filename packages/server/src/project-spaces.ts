@@ -1307,6 +1307,24 @@ export async function registerProjectSpaceRoutes(
         }
       }
 
+      // v2.8.0: Batch-invalidate all pending AI proposals & approval tickets when archiving project
+      await db
+        .coreQuery(
+          `UPDATE core_project_ai_proposals
+           SET status = 'invalidated', review_note = '项目已归档，待审批 AI 提案自动作废', reviewed_at = NOW()
+           WHERE project_id = $1 AND status = 'pending'`,
+          [project.id]
+        )
+        .catch(() => {});
+      await db
+        .coreQuery(
+          `UPDATE core_ai_approval_tickets
+           SET status = 'invalidated', resolved_at = NOW()
+           WHERE project_id = $1 AND status = 'pending'`,
+          [project.id]
+        )
+        .catch(() => {});
+
       await kernel.audit
         .record({
           workspaceId: project.workspace_id,
@@ -1483,6 +1501,17 @@ export async function registerProjectSpaceRoutes(
       );
       await syncAllProjectDocsToMember(project, updated!, principal);
       await bumpProjectPolicyRevision(project.id, 'project.member.role_updated');
+      if (nextRole === 'owner') {
+        // Ownership handover invalidates pending AI proposals so new owner explicitly re-reviews
+        await db
+          .coreQuery(
+            `UPDATE core_project_ai_proposals
+             SET status = 'invalidated', review_note = '项目负责人发生移交，历史待审批提案已自动作废', reviewed_at = NOW()
+             WHERE project_id = $1 AND status = 'pending'`,
+            [project.id]
+          )
+          .catch(() => {});
+      }
 
       await kernel.audit
         .record({

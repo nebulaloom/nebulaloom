@@ -5,6 +5,7 @@ import {
   ListChecks,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   X,
@@ -21,7 +22,17 @@ interface AiPmProposal {
     tasks?: Array<{ title: string; priority: string; assigneeId?: string; assigneeName?: string }>;
     messageText?: string;
   };
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'invalidated' | 'compensated';
+  correlationId?: string;
+  policyRevisionSnapshot?: number;
+  argsHash?: string;
+  impactPreview?: {
+    summary?: string;
+    compensable?: boolean;
+    targetCount?: number;
+  } | null;
+  verificationStatus?: 'verified' | 'failed' | 'unknown' | null;
+  verificationDetail?: string | null;
   createdByName: string;
   reviewedByName?: string | null;
   createdAt: string;
@@ -98,16 +109,36 @@ export function ProjectAiPmPanel({
     }
   };
 
-  const handleApprove = async (propId: string) => {
+  const handleApprove = async (propId: string, expectedArgsHash?: string) => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ verificationDetail?: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/approve`,
+        { method: 'POST', body: expectedArgsHash ? { expectedArgsHash } : {} }
+      );
+      await loadOverview();
+      onMutated();
+      onToast(
+        res.verificationDetail ||
+          l('已批准并执行该 AI 提案（已回查结果并写入审计链）', 'Proposal approved, verified & logged')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCompensate = async (propId: string) => {
     setBusy(true);
     try {
       await apiRequest(
-        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/approve`,
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/compensate`,
         { method: 'POST', body: {} }
       );
       await loadOverview();
       onMutated();
-      onToast(l('已批准并执行该 AI 提案（已写入审计链）', 'Proposal approved & executed'));
+      onToast(l('已执行幂等补偿撤销（已移除 AI 创建的任务与关联）', 'Compensation undo completed'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -170,13 +201,16 @@ export function ProjectAiPmPanel({
 
   if (!data) return null;
   const pending = data.proposals.filter((p) => p.status === 'pending');
+  const recentExecuted = data.proposals.filter(
+    (p) => p.status === 'approved' || p.status === 'compensated' || p.status === 'invalidated'
+  ).slice(0, 5);
 
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-white">
           <Sparkles className="w-4 h-4 text-amber-400" />
-          <span>{l('AI 项目经理 · 人工授权执行与周期跟进（v2.2）', 'AI Project Manager · HITL Approvals & Periodic Follow-up')}</span>
+          <span>{l('AI 项目经理 · 授权执行、结果回查与补偿', 'AI Project Manager · Verified HITL & Undo')}</span>
         </div>
         <button
           type="button"
@@ -255,6 +289,17 @@ export function ProjectAiPmPanel({
                 <span className="text-[10px] text-slate-500">{p.createdByName}</span>
               </div>
               <p className="text-[11px] text-slate-400">{p.summary}</p>
+              {p.impactPreview?.summary && (
+                <div className="rounded-lg border border-indigo-500/30 bg-indigo-950/30 px-2.5 py-1.5 text-[11px] text-indigo-200 flex flex-wrap items-center justify-between gap-1">
+                  <span>{p.impactPreview.summary}</span>
+                  {p.policyRevisionSnapshot && (
+                    <span className="font-mono text-[10px] opacity-75">
+                      v{p.policyRevisionSnapshot}
+                      {p.argsHash ? ` · #${p.argsHash.slice(0, 8)}` : ''}
+                    </span>
+                  )}
+                </div>
+              )}
               {p.payload.tasks && p.payload.tasks.length > 0 && (
                 <ul className="space-y-1 pl-3 list-disc text-[11px] text-slate-200">
                   {p.payload.tasks.map((t, idx) => (
@@ -274,7 +319,7 @@ export function ProjectAiPmPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleApprove(p.id)}
+                    onClick={() => void handleApprove(p.id, p.argsHash)}
                     className="keep-white inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <Check className="w-3.5 h-3.5" />
@@ -291,6 +336,61 @@ export function ProjectAiPmPanel({
                   </button>
                 </div>
               )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Recent Executed / Verified / Compensated Proposals */}
+      {recentExecuted.length > 0 && (
+        <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+          <div className="text-[11px] font-semibold text-slate-400">
+            {l('最近执行与结果核验记录', 'Recent Verified Executions')}
+          </div>
+          {recentExecuted.map((p) => (
+            <div
+              key={p.id}
+              className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-medium text-slate-200 truncate">{p.title}</span>
+                  {p.status === 'compensated' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                      {l('已补偿撤销', 'Undone')}
+                    </span>
+                  ) : p.status === 'invalidated' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
+                      {l('策略漂移已作废', 'Invalidated')}
+                    </span>
+                  ) : p.verificationStatus === 'verified' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                      {l('结果已回查确认', 'Verified')}
+                    </span>
+                  ) : p.verificationStatus === 'unknown' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">
+                      {l('状态未知(需人工核对)', 'Unknown')}
+                    </span>
+                  ) : null}
+                </div>
+                {p.verificationDetail && (
+                  <div className="text-[10px] text-slate-500 truncate">{p.verificationDetail}</div>
+                )}
+              </div>
+              {data.canManageSchedule &&
+                p.status === 'approved' &&
+                p.kind === 'create_tasks' &&
+                p.verificationStatus === 'verified' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCompensate(p.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-rose-950/50 hover:border-rose-500/40 hover:text-rose-200 text-slate-300 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {l('撤销补偿', 'Undo Tasks')}
+                  </button>
+                )}
             </div>
           ))}
         </div>

@@ -439,11 +439,11 @@ export function HarnessAndStudioView({
     }
   };
 
-  const resolveTicket = async (ticketId: string, decision: 'approve' | 'reject') => {
+  const resolveTicket = async (ticketId: string, decision: 'approve' | 'reject', expectedArgsHash?: string) => {
     try {
-      const res = await apiRequest<{ result?: unknown }>(
+      const res = await apiRequest<{ result?: unknown; ticket?: { verificationStatus?: string } }>(
         `/api/harness/approvals/${encodeURIComponent(ticketId)}/resolve`,
-        { method: 'POST', body: { decision } }
+        { method: 'POST', body: { decision, ...(expectedArgsHash ? { expectedArgsHash } : {}) } }
       );
       setApprovals((prev) => prev.filter((a) => a.ticketId !== ticketId));
       setChatLogs((prev) => [
@@ -1047,26 +1047,46 @@ export function HarnessAndStudioView({
                   key={tk.ticketId}
                   className="max-w-2xl rounded-xl border-2 border-amber-500/60 bg-amber-950/30 p-4 space-y-3 shadow-lg"
                 >
-                  <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs">
-                    <ShieldAlert className="w-4 h-4" />
-                    {l(
-                      'Layer 5 安全护栏：高危 AI 操作等待你的人工确认',
-                      'Layer 5 Safety Guardrail: Critical AI Action Awaits Your Approval'
+                  <div className="flex items-center justify-between gap-2 text-amber-300 font-semibold text-xs flex-wrap">
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4" />
+                      {l(
+                        '安全护栏：AI 变更操作等待你的人工确认（执行前自动重验权限）',
+                        'Safety Guardrail: AI Action Awaits Your Approval (Re-verifies Permissions Before Execution)'
+                      )}
+                    </span>
+                    {tk.correlationId && (
+                      <span className="font-mono text-[10px] text-amber-200/80">
+                        {tk.correlationId}
+                        {tk.argsHash ? ` · #${tk.argsHash.slice(0, 8)}` : ''}
+                      </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-200">{tk.summary}</div>
+                  <div className="text-xs text-slate-200">{tk.impactPreview?.summary || tk.summary}</div>
+                  {tk.impactPreview?.permissionIntersection && tk.impactPreview.permissionIntersection.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {tk.impactPreview.permissionIntersection.map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[10px] font-mono text-slate-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <pre className="text-[11px] bg-slate-950/80 rounded-lg p-2.5 text-slate-300 overflow-x-auto">
                     {JSON.stringify(tk.args, null, 2)}
                   </pre>
                   <div className="flex gap-2">
                     <button
-                      onClick={() => void resolveTicket(tk.ticketId, 'approve')}
+                      onClick={() => void resolveTicket(tk.ticketId, 'approve', tk.argsHash)}
                       className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
                     >
                       {l('确认放行执行（一次性票据）', 'Approve & Execute (One-Time Ticket)')}
                     </button>
                     <button
-                      onClick={() => void resolveTicket(tk.ticketId, 'reject')}
+                      onClick={() => void resolveTicket(tk.ticketId, 'reject', tk.argsHash)}
                       className="px-3.5 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
                     >
                       {l('拒绝拦截', 'Reject & Block')}

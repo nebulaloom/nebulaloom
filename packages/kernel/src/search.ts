@@ -47,22 +47,27 @@ export class GlobalSearchService {
   }
 
   private isAllowed(item: SearchResultItem, principal: Principal): boolean {
-    if (item.workspaceId && item.workspaceId !== principal.workspaceId) {
-      return false;
-    }
-    if (item.requiredPermission) {
-      const evalRes = this.policy.evaluate({
-        principal,
-        requiredPermission: item.requiredPermission,
-      });
-      if (!evalRes.allowed) return false;
-    }
-    if (item.allowedUserIds && item.allowedUserIds.length > 0) {
-      if (!item.allowedUserIds.includes('*') && !item.allowedUserIds.includes(principal.id)) {
+    try {
+      if (item.workspaceId && item.workspaceId !== principal.workspaceId) {
         return false;
       }
+      if (item.requiredPermission) {
+        const evalRes = this.policy.evaluate({
+          principal,
+          requiredPermission: item.requiredPermission,
+        });
+        if (!evalRes.allowed) return false;
+      }
+      if (item.allowedUserIds && item.allowedUserIds.length > 0) {
+        if (!item.allowedUserIds.includes('*') && !item.allowedUserIds.includes(principal.id)) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      // Fail-closed: never expose search items if policy evaluation fails
+      return false;
     }
-    return true;
   }
 
   async search(queryRaw: string, principal: Principal, limit = 20): Promise<SearchResultItem[]> {

@@ -200,11 +200,27 @@ export interface BootstrapData {
 export interface AiApprovalTicket {
   ticketId: string;
   sessionId: string;
+  workspaceId?: string;
   actorId: string;
   pluginId: string;
   toolName: string;
   riskLevel: string;
   args: Record<string, unknown>;
+  argsHash?: string;
+  correlationId?: string;
+  projectId?: string;
+  policyRevision?: number;
+  impactPreview?: {
+    action: string;
+    riskLevel: string;
+    targetPlugin: string;
+    affectedKeys: string[];
+    permissionIntersection: string[];
+    compensable: boolean;
+    summary: string;
+  };
+  verificationStatus?: 'verified' | 'failed' | 'unknown';
+  verificationDetail?: string;
   summary: string;
   status: string;
   createdAt: string;
@@ -343,6 +359,8 @@ export async function apiRequest<T = unknown>(
   });
   const data = (await res.json().catch(() => ({}))) as T & {
     error?: string;
+    code?: string;
+    conflict?: Record<string, unknown>;
     requireTurnstile?: boolean;
     retryAfterSec?: number;
   };
@@ -360,10 +378,14 @@ export async function apiRequest<T = unknown>(
     }
     const reqErr = new Error(errMsg) as Error & {
       status?: number;
+      code?: string;
+      conflict?: Record<string, unknown>;
       requireTurnstile?: boolean;
       retryAfterSec?: number;
     };
     reqErr.status = res.status;
+    if (data.code) reqErr.code = data.code;
+    if (data.conflict) reqErr.conflict = data.conflict;
     if (data.requireTurnstile) reqErr.requireTurnstile = true;
     if (typeof data.retryAfterSec === 'number') reqErr.retryAfterSec = data.retryAfterSec;
     throw reqErr;
