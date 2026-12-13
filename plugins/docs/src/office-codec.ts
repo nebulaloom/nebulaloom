@@ -1,17 +1,53 @@
+import { inflateRawSync, inflateSync } from 'node:zlib';
 import {
+  AlignmentType,
   BorderStyle,
   Document,
+  ExternalHyperlink,
   HeadingLevel,
   Packer,
   Paragraph,
+  ShadingType,
   Table,
   TableCell,
   TableRow,
   TextRun,
+  UnderlineType,
   WidthType,
+  type IParagraphOptions,
+  type ParagraphChild,
 } from 'docx';
 import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
+import {
+  escapeHtml,
+  extractNodeText,
+  htmlToMarkdown,
+  markdownToHtml,
+  parseHtmlNodes,
+  sanitizeDocHtml,
+  stripHtmlToText,
+  type HtmlNode,
+} from './markdown-codec.js';
+
+export {
+  escapeHtml,
+  extractDocHeadingsFromHtml,
+  extractDocHeadingsFromMarkdown,
+  htmlToMarkdown,
+  markdownToHtml,
+  parseHtmlNodes,
+  sanitizeDocHtml,
+  slugifyHeading,
+  stripHtmlToText,
+  toggleMarkdownTaskCheckbox,
+  type DocHeading,
+  type HtmlNode,
+} from './markdown-codec.js';
+
+// Backwards-compatible aliases kept for external callers & tests
+export const markdownToBasicHtml = markdownToHtml;
+export const htmlToMarkdownApprox = htmlToMarkdown;
 
 export interface SpreadsheetSheet {
   name: string;
@@ -25,118 +61,78 @@ export interface SpreadsheetWorkbook {
   univerSnapshot?: Record<string, unknown>;
 }
 
-export function sanitizeDocHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
-    .trim();
-}
+// ==================== Standalone HTML Export ====================
 
-export function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|h[1-6]|li|tr|blockquote|pre)>/gi, '\n')
-    .replace(/<\/(td|th)>/gi, '\t')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
+export function exportStandaloneHtml(input: {
+  title: string;
+  html?: string;
+  markdown?: string;
+}): string {
+  const safeTitle = escapeHtml(input.title || 'Document');
+  const bodyHtml = input.html?.trim()
+    ? sanitizeDocHtml(input.html)
+    : markdownToHtml(input.markdown ?? '');
 
-export function htmlToMarkdownApprox(html: string): string {
-  let out = sanitizeDocHtml(html);
-  out = out.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, (_, t: string) => `# ${stripHtmlToText(t)}\n\n`);
-  out = out.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, (_, t: string) => `## ${stripHtmlToText(t)}\n\n`);
-  out = out.replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, (_, t: string) => `### ${stripHtmlToText(t)}\n\n`);
-  out = out.replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**');
-  out = out.replace(/<b[^>]*>([\s\S]*?)<\/b>/gi, '**$1**');
-  out = out.replace(/<em[^>]*>([\s\S]*?)<\/em>/gi, '*$1*');
-  out = out.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
-  out = out.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, t: string) => `- ${stripHtmlToText(t)}\n`);
-  out = out.replace(
-    /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi,
-    (_, t: string) => `> ${stripHtmlToText(t)}\n\n`
-  );
-  return stripHtmlToText(out);
-}
-
-export function markdownToBasicHtml(md: string): string {
-  const esc = (s: string) =>
-    s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  const inline = (s: string) =>
-    esc(s)
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/`([^`]+)`/g, '<code>$1</code>');
-
-  const lines = md.split('\n');
-  const htmlParts: string[] = [];
-  let inList = false;
-  let inCode = false;
-  let codeBuf: string[] = [];
-
-  const flushList = () => {
-    if (inList) {
-      htmlParts.push('</ul>');
-      inList = false;
-    }
-  };
-
-  for (const line of lines) {
-    if (line.trim().startsWith('```')) {
-      flushList();
-      if (inCode) {
-        htmlParts.push(`<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`);
-        codeBuf = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      codeBuf.push(line);
-      continue;
-    }
-    if (line.startsWith('### ')) {
-      flushList();
-      htmlParts.push(`<h3>${inline(line.slice(4))}</h3>`);
-    } else if (line.startsWith('## ')) {
-      flushList();
-      htmlParts.push(`<h2>${inline(line.slice(3))}</h2>`);
-    } else if (line.startsWith('# ')) {
-      flushList();
-      htmlParts.push(`<h1>${inline(line.slice(2))}</h1>`);
-    } else if (line.startsWith('> ')) {
-      flushList();
-      htmlParts.push(`<blockquote>${inline(line.slice(2))}</blockquote>`);
-    } else if (/^\s*[-*]\s+/.test(line)) {
-      if (!inList) {
-        htmlParts.push('<ul>');
-        inList = true;
-      }
-      htmlParts.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ''))}</li>`);
-    } else if (line.trim() === '---') {
-      flushList();
-      htmlParts.push('<hr />');
-    } else if (line.trim() === '') {
-      flushList();
-    } else {
-      flushList();
-      htmlParts.push(`<p>${inline(line)}</p>`);
-    }
-  }
-  flushList();
-  return htmlParts.join('\n');
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${safeTitle}</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif; color: #0f172a; background: #ffffff; line-height: 1.75; max-width: 860px; margin: 0 auto; padding: 36px 28px 64px; font-size: 15px; }
+  h1, h2, h3, h4, h5, h6 { color: #0f172a; font-weight: 700; line-height: 1.35; margin: 1.4em 0 0.55em; }
+  h1 { font-size: 1.9em; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.35em; margin-top: 0.2em; }
+  h2 { font-size: 1.45em; border-bottom: 1px solid #f1f5f9; padding-bottom: 0.2em; }
+  h3 { font-size: 1.2em; }
+  h4 { font-size: 1.05em; }
+  h5, h6 { font-size: 0.95em; color: #475569; }
+  p { margin: 0.65em 0; }
+  a { color: #4f46e5; text-decoration: underline; text-underline-offset: 2px; }
+  img { max-width: 100%; height: auto; border-radius: 8px; margin: 10px 0; }
+  ul, ol { padding-left: 1.6em; margin: 0.6em 0; }
+  ul { list-style: disc; }
+  ol { list-style: decimal; }
+  ul.doc-task-list { list-style: none; padding-left: 0.4em; }
+  li.doc-task-item { display: flex; align-items: flex-start; gap: 8px; margin: 0.3em 0; }
+  li.doc-task-item[data-checked="true"] > span { color: #64748b; text-decoration: line-through; }
+  blockquote { border-left: 3px solid #6366f1; background: #f8fafc; color: #334155; padding: 10px 14px; margin: 12px 0; border-radius: 0 8px 8px 0; }
+  blockquote.doc-callout { border-left-width: 4px; }
+  blockquote.doc-callout-note, blockquote.doc-callout-info { border-left-color: #3b82f6; background: #eff6ff; }
+  blockquote.doc-callout-tip { border-left-color: #10b981; background: #ecfdf5; }
+  blockquote.doc-callout-important { border-left-color: #8b5cf6; background: #f5f3ff; }
+  blockquote.doc-callout-warning { border-left-color: #f59e0b; background: #fffbeb; }
+  blockquote.doc-callout-caution { border-left-color: #ef4444; background: #fef2f2; }
+  .doc-callout-title { font-weight: 700; font-size: 0.85em; letter-spacing: 0.04em; margin: 0 0 6px !important; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.6; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #f1f5f9; color: #4338ca; padding: 2px 5px; border-radius: 4px; }
+  pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+  mark { background: #fef08a; color: #0f172a; padding: 1px 4px; border-radius: 3px; }
+  del, s { color: #64748b; }
+  hr { border: none; border-top: 1px solid #cbd5e1; margin: 20px 0; }
+  .doc-table-wrap { overflow-x: auto; margin: 14px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
+  th, td { border: 1px solid #cbd5e1; padding: 7px 11px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .doc-toc { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin: 14px 0; }
+  .doc-toc-title { font-weight: 700; font-size: 0.9em; margin-bottom: 6px; }
+  .doc-toc ul { list-style: none; padding-left: 0; margin: 0; }
+  .doc-toc li[data-depth="1"] { padding-left: 16px; }
+  .doc-toc li[data-depth="2"] { padding-left: 32px; }
+  .doc-toc li[data-depth="3"] { padding-left: 48px; }
+  details.doc-details { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; margin: 12px 0; background: #f8fafc; }
+  details.doc-details > summary { cursor: pointer; font-weight: 600; }
+  .doc-footnotes { font-size: 0.86em; color: #475569; margin-top: 28px; }
+</style>
+</head>
+<body>
+<article>
+<h1>${safeTitle}</h1>
+${bodyHtml}
+</article>
+</body>
+</html>`;
 }
 
 // ==================== Word (.docx) Codec ====================
@@ -150,10 +146,434 @@ export async function importDocxBuffer(buf: Buffer): Promise<{
     mammoth.convertToHtml({ buffer: buf }),
     mammoth.extractRawText({ buffer: buf }),
   ]);
-  const html = sanitizeDocHtml(htmlRes.value || `<p>${textRes.value}</p>`);
+  const html = sanitizeDocHtml(htmlRes.value || `<p>${escapeHtml(textRes.value)}</p>`);
   const plainText = (textRes.value || stripHtmlToText(html)).trim();
-  const markdown = htmlToMarkdownApprox(html) || plainText;
+  const markdown = htmlToMarkdown(html) || plainText;
   return { html, markdown, plainText };
+}
+
+interface DocxInlineStyle {
+  bold?: boolean;
+  italics?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  code?: boolean;
+  highlight?: boolean;
+  superScript?: boolean;
+  subScript?: boolean;
+  color?: string;
+}
+
+function buildDocxInlineRuns(nodes: HtmlNode[], style: DocxInlineStyle = {}): ParagraphChild[] {
+  const out: ParagraphChild[] = [];
+
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      const txt = node.text ?? '';
+      if (!txt) continue;
+      const lines = txt.split('\n');
+      lines.forEach((segment, idx) => {
+        if (idx > 0) {
+          out.push(new TextRun({ break: 1 }));
+        }
+        if (segment) {
+          out.push(
+            new TextRun({
+              text: segment,
+              bold: style.bold,
+              italics: style.italics,
+              strike: style.strike,
+              superScript: style.superScript,
+              subScript: style.subScript,
+              underline: style.underline ? { type: UnderlineType.SINGLE } : undefined,
+              highlight: style.highlight ? 'yellow' : undefined,
+              font: style.code ? 'Courier New' : undefined,
+              color: style.color ?? (style.code ? '4338CA' : undefined),
+              shading: style.code
+                ? { type: ShadingType.CLEAR, color: 'auto', fill: 'F1F5F9' }
+                : undefined,
+            })
+          );
+        }
+      });
+      continue;
+    }
+
+    const tag = node.tag ?? '';
+    const attrs = node.attrs ?? {};
+    const children = node.children ?? [];
+
+    if (tag === 'br') {
+      out.push(new TextRun({ break: 1 }));
+    } else if (tag === 'input' && attrs.type === 'checkbox') {
+      continue;
+    } else if (tag === 'strong' || tag === 'b') {
+      out.push(...buildDocxInlineRuns(children, { ...style, bold: true }));
+    } else if (tag === 'em' || tag === 'i') {
+      out.push(...buildDocxInlineRuns(children, { ...style, italics: true }));
+    } else if (tag === 'u') {
+      out.push(...buildDocxInlineRuns(children, { ...style, underline: true }));
+    } else if (tag === 'del' || tag === 's' || tag === 'strike') {
+      out.push(...buildDocxInlineRuns(children, { ...style, strike: true }));
+    } else if (tag === 'mark') {
+      out.push(...buildDocxInlineRuns(children, { ...style, highlight: true }));
+    } else if (tag === 'code' || tag === 'kbd') {
+      out.push(...buildDocxInlineRuns(children, { ...style, code: true }));
+    } else if (tag === 'sup') {
+      out.push(...buildDocxInlineRuns(children, { ...style, superScript: true }));
+    } else if (tag === 'sub') {
+      out.push(...buildDocxInlineRuns(children, { ...style, subScript: true }));
+    } else if (tag === 'a') {
+      if (attrs.class?.includes('doc-footnote-backref')) continue;
+      const href = attrs.href?.trim() ?? '';
+      const labelRuns = buildDocxInlineRuns(children, {
+        ...style,
+        underline: true,
+        color: '4F46E5',
+      });
+      if (/^https?:\/\//i.test(href) && labelRuns.length > 0) {
+        out.push(
+          new ExternalHyperlink({
+            link: href,
+            children: labelRuns as TextRun[],
+          })
+        );
+      } else {
+        out.push(...labelRuns);
+      }
+    } else if (tag === 'img') {
+      const alt = attrs.alt?.trim() || attrs.src?.trim() || 'image';
+      out.push(new TextRun({ text: `[图片: ${alt}]`, italics: true, color: '64748B' }));
+    } else {
+      out.push(...buildDocxInlineRuns(children, style));
+    }
+  }
+
+  return out;
+}
+
+const DOCX_HEADING_MAP: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
+  h1: HeadingLevel.HEADING_1,
+  h2: HeadingLevel.HEADING_2,
+  h3: HeadingLevel.HEADING_3,
+  h4: HeadingLevel.HEADING_4,
+  h5: HeadingLevel.HEADING_5,
+  h6: HeadingLevel.HEADING_6,
+};
+
+const DOCX_CALLOUT_COLORS: Record<string, { border: string; fill: string }> = {
+  note: { border: '3B82F6', fill: 'EFF6FF' },
+  info: { border: '3B82F6', fill: 'EFF6FF' },
+  tip: { border: '10B981', fill: 'ECFDF5' },
+  important: { border: '8B5CF6', fill: 'F5F3FF' },
+  warning: { border: 'F59E0B', fill: 'FFFBEB' },
+  caution: { border: 'EF4444', fill: 'FEF2F2' },
+};
+
+function parseDocxAlignment(node: HtmlNode): (typeof AlignmentType)[keyof typeof AlignmentType] | undefined {
+  const st = node.attrs?.style ?? '';
+  const align = node.attrs?.align?.toLowerCase() ?? '';
+  if (/text-align\s*:\s*center/i.test(st) || align === 'center') return AlignmentType.CENTER;
+  if (/text-align\s*:\s*right/i.test(st) || align === 'right') return AlignmentType.RIGHT;
+  if (/text-align\s*:\s*left/i.test(st) || align === 'left') return AlignmentType.LEFT;
+  return undefined;
+}
+
+function appendDocxList(
+  listNode: HtmlNode,
+  out: Array<Paragraph | Table>,
+  depth: number
+): void {
+  const isOrdered = listNode.tag === 'ol';
+  let counter = Number(listNode.attrs?.start ?? '1') || 1;
+
+  for (const child of listNode.children ?? []) {
+    if (child.type !== 'element' || child.tag !== 'li') continue;
+    const liAttrs = child.attrs ?? {};
+    const liChildren = child.children ?? [];
+    const checkbox = liChildren.find(
+      (c) => c.type === 'element' && c.tag === 'input' && c.attrs?.type === 'checkbox'
+    );
+    const isTask = liAttrs['data-checked'] !== undefined || Boolean(checkbox);
+    const isChecked =
+      liAttrs['data-checked'] === 'true' || Boolean(checkbox && 'checked' in (checkbox.attrs ?? {}));
+
+    const inlineNodes: HtmlNode[] = [];
+    const nestedLists: HtmlNode[] = [];
+    for (const c of liChildren) {
+      if (c.type === 'element' && (c.tag === 'ul' || c.tag === 'ol')) {
+        nestedLists.push(c);
+      } else if (c.type === 'element' && c.tag === 'input' && c.attrs?.type === 'checkbox') {
+        continue;
+      } else {
+        inlineNodes.push(c);
+      }
+    }
+
+    const runs = buildDocxInlineRuns(
+      inlineNodes,
+      isTask && isChecked ? { strike: true, color: '64748B' } : {}
+    );
+
+    if (isTask) {
+      out.push(
+        new Paragraph({
+          indent: { left: 360 + depth * 360 },
+          spacing: { after: 80 },
+          children: [
+            new TextRun({ text: isChecked ? '☑ ' : '☐ ', bold: true, color: isChecked ? '10B981' : '64748B' }),
+            ...runs,
+          ],
+        })
+      );
+    } else if (isOrdered) {
+      out.push(
+        new Paragraph({
+          indent: { left: 360 + depth * 360, hanging: 260 },
+          spacing: { after: 80 },
+          children: [new TextRun({ text: `${counter++}. `, bold: true }), ...runs],
+        })
+      );
+    } else {
+      out.push(
+        new Paragraph({
+          bullet: { level: Math.min(depth, 4) },
+          spacing: { after: 80 },
+          children: runs.length > 0 ? runs : [new TextRun('')],
+        })
+      );
+    }
+
+    for (const sub of nestedLists) {
+      appendDocxList(sub, out, depth + 1);
+    }
+  }
+}
+
+function appendDocxTable(tableNode: HtmlNode, out: Array<Paragraph | Table>): void {
+  const trNodes: HtmlNode[] = [];
+  const collectTr = (n: HtmlNode) => {
+    for (const c of n.children ?? []) {
+      if (c.type !== 'element') continue;
+      if (c.tag === 'tr') trNodes.push(c);
+      else if (c.tag === 'thead' || c.tag === 'tbody' || c.tag === 'tfoot') collectTr(c);
+    }
+  };
+  collectTr(tableNode);
+  if (trNodes.length === 0) return;
+
+  const tableRows: TableRow[] = [];
+  for (const tr of trNodes) {
+    const cells = (tr.children ?? []).filter(
+      (c) => c.type === 'element' && (c.tag === 'th' || c.tag === 'td')
+    );
+    if (cells.length === 0) continue;
+    tableRows.push(
+      new TableRow({
+        tableHeader: cells.every((c) => c.tag === 'th'),
+        children: cells.map((cell) => {
+          const isHeader = cell.tag === 'th';
+          const runs = buildDocxInlineRuns(cell.children ?? [], isHeader ? { bold: true } : {});
+          const alignment = parseDocxAlignment(cell);
+          return new TableCell({
+            width: { size: Math.floor(9000 / cells.length), type: WidthType.DXA },
+            shading: isHeader
+              ? { type: ShadingType.CLEAR, color: 'auto', fill: 'F1F5F9' }
+              : undefined,
+            children: [
+              new Paragraph({
+                alignment,
+                children: runs.length > 0 ? runs : [new TextRun('')],
+              }),
+            ],
+          });
+        }),
+      })
+    );
+  }
+
+  if (tableRows.length > 0) {
+    out.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: {
+          top: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+          bottom: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+          left: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+          right: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+          insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+          insideVertical: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+        },
+        rows: tableRows,
+      })
+    );
+  }
+}
+
+function appendDocxBlocks(nodes: HtmlNode[], out: Array<Paragraph | Table>): void {
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      const txt = (node.text ?? '').trim();
+      if (txt) out.push(new Paragraph({ children: [new TextRun(txt)] }));
+      continue;
+    }
+
+    const tag = node.tag ?? '';
+    const attrs = node.attrs ?? {};
+    const children = node.children ?? [];
+
+    if (DOCX_HEADING_MAP[tag]) {
+      const runs = buildDocxInlineRuns(children);
+      if (runs.length > 0) {
+        out.push(
+          new Paragraph({
+            heading: DOCX_HEADING_MAP[tag],
+            spacing: { before: 220, after: 100 },
+            children: runs,
+          })
+        );
+      }
+      continue;
+    }
+
+    if (tag === 'hr') {
+      out.push(
+        new Paragraph({
+          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1' } },
+          spacing: { before: 140, after: 140 },
+          children: [],
+        })
+      );
+      continue;
+    }
+
+    if (tag === 'ul' || tag === 'ol') {
+      appendDocxList(node, out, 0);
+      continue;
+    }
+
+    if (tag === 'table') {
+      appendDocxTable(node, out);
+      continue;
+    }
+
+    if (tag === 'pre') {
+      const codeChild = children.find((c) => c.type === 'element' && c.tag === 'code');
+      const rawCode = (codeChild ? extractNodeText(codeChild) : extractNodeText(node)).replace(/\n$/, '');
+      const lang = attrs['data-lang'] || /language-([a-zA-Z0-9_+#.-]+)/.exec(codeChild?.attrs?.class ?? '')?.[1] || '';
+      const codeRuns: TextRun[] = [];
+      if (lang) {
+        codeRuns.push(new TextRun({ text: `[${lang}]`, bold: true, font: 'Courier New', size: 18, color: '6366F1' }));
+        codeRuns.push(new TextRun({ break: 1 }));
+      }
+      const codeLines = rawCode.split('\n');
+      codeLines.forEach((ln, idx) => {
+        if (idx > 0) codeRuns.push(new TextRun({ break: 1 }));
+        codeRuns.push(new TextRun({ text: ln || ' ', font: 'Courier New', size: 19, color: '1E293B' }));
+      });
+      out.push(
+        new Paragraph({
+          shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F1F5F9' },
+          border: {
+            top: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+            bottom: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+            left: { style: BorderStyle.SINGLE, size: 6, color: '94A3B8' },
+            right: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+          },
+          indent: { left: 180, right: 180 },
+          spacing: { before: 120, after: 120 },
+          children: codeRuns,
+        })
+      );
+      continue;
+    }
+
+    if (tag === 'blockquote') {
+      const callout = attrs['data-callout']?.toLowerCase();
+      const palette = callout ? DOCX_CALLOUT_COLORS[callout] ?? DOCX_CALLOUT_COLORS.note! : { border: '6366F1', fill: 'F8FAFC' };
+      const textRuns: ParagraphChild[] = [];
+      const text = extractNodeText(node).trim();
+      if (callout) {
+        const titleNode = children.find((c) => c.type === 'element' && c.attrs?.class?.includes('doc-callout-title'));
+        const bodyNodes = children.filter((c) => c !== titleNode);
+        if (titleNode) {
+          textRuns.push(new TextRun({ text: extractNodeText(titleNode).trim(), bold: true, color: palette.border }));
+          textRuns.push(new TextRun({ break: 1 }));
+        }
+        const bodyText = bodyNodes.map(extractNodeText).join('\n').trim();
+        bodyText.split('\n').forEach((ln, idx) => {
+          if (idx > 0) textRuns.push(new TextRun({ break: 1 }));
+          textRuns.push(new TextRun({ text: ln, color: '334155' }));
+        });
+      } else {
+        text.split('\n').forEach((ln, idx) => {
+          if (idx > 0) textRuns.push(new TextRun({ break: 1 }));
+          textRuns.push(new TextRun({ text: ln, italics: true, color: '475569' }));
+        });
+      }
+      if (textRuns.length > 0) {
+        out.push(
+          new Paragraph({
+            indent: { left: 360 },
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: palette.fill },
+            border: { left: { style: BorderStyle.SINGLE, size: 12, color: palette.border } },
+            spacing: { before: 100, after: 100 },
+            children: textRuns,
+          })
+        );
+      }
+      continue;
+    }
+
+    if (tag === 'details') {
+      const sum = children.find((c) => c.type === 'element' && c.tag === 'summary');
+      const rest = children.filter((c) => c !== sum);
+      if (sum) {
+        out.push(
+          new Paragraph({
+            spacing: { before: 120, after: 60 },
+            children: [new TextRun({ text: `▸ ${extractNodeText(sum).trim()}`, bold: true })],
+          })
+        );
+      }
+      appendDocxBlocks(rest, out);
+      continue;
+    }
+
+    if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'nav' || tag === 'figure') {
+      const hasBlock = children.some(
+        (c) =>
+          c.type === 'element' &&
+          ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'ul', 'ol', 'table', 'pre', 'blockquote', 'hr', 'details', 'section', 'nav'].includes(c.tag ?? '')
+      );
+      if (hasBlock) {
+        appendDocxBlocks(children, out);
+      } else {
+        const runs = buildDocxInlineRuns(children);
+        if (runs.length > 0) out.push(new Paragraph({ spacing: { after: 100 }, children: runs }));
+      }
+      continue;
+    }
+
+    if (tag === 'p') {
+      const runs = buildDocxInlineRuns(children);
+      if (runs.length > 0) {
+        const opts: IParagraphOptions = {
+          alignment: parseDocxAlignment(node),
+          spacing: { after: 110 },
+          children: runs,
+        };
+        out.push(new Paragraph(opts));
+      }
+      continue;
+    }
+
+    // Inline node directly at root
+    const runs = buildDocxInlineRuns([node]);
+    if (runs.length > 0) {
+      out.push(new Paragraph({ spacing: { after: 100 }, children: runs }));
+    }
+  }
 }
 
 export async function exportDocxBuffer(input: {
@@ -163,112 +583,13 @@ export async function exportDocxBuffer(input: {
 }): Promise<Buffer> {
   const sourceHtml = input.html?.trim()
     ? sanitizeDocHtml(input.html)
-    : markdownToBasicHtml(input.markdown ?? '');
+    : markdownToHtml(input.markdown ?? '');
 
   const children: Array<Paragraph | Table> = [];
+  const parsedNodes = parseHtmlNodes(sourceHtml);
+  appendDocxBlocks(parsedNodes, children);
 
-  // Parse top-level block tags (h1-h3, p, li, blockquote, pre, table) cleanly into genuine OOXML nodes
-  const blockRegex =
-    /<(h1|h2|h3|p|li|blockquote|pre|table)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  let match: RegExpExecArray | null;
-  let foundBlocks = false;
-
-  while ((match = blockRegex.exec(sourceHtml)) !== null) {
-    foundBlocks = true;
-    const tag = match[1]!.toLowerCase();
-    const inner = match[2]!;
-
-    if (tag === 'table') {
-      const rowMatches = [...inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)];
-      const tableRows: TableRow[] = [];
-      for (const rm of rowMatches) {
-        const cellMatches = [...rm[1]!.matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi)];
-        if (cellMatches.length === 0) continue;
-        tableRows.push(
-          new TableRow({
-            children: cellMatches.map((cm) => {
-              const isHeader = cm[1]!.toLowerCase() === 'th';
-              const cellText = stripHtmlToText(cm[2]!);
-              return new TableCell({
-                width: { size: Math.floor(9000 / cellMatches.length), type: WidthType.DXA },
-                children: [
-                  new Paragraph({
-                    children: [new TextRun({ text: cellText, bold: isHeader })],
-                  }),
-                ],
-              });
-            }),
-          })
-        );
-      }
-      if (tableRows.length > 0) {
-        children.push(
-          new Table({
-            width: { size: 100, type: WidthType.PERCENTAGE },
-            borders: {
-              top: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
-              bottom: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
-              left: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
-              right: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
-              insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
-              insideVertical: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
-            },
-            rows: tableRows,
-          })
-        );
-      }
-      continue;
-    }
-
-    const text = stripHtmlToText(inner);
-    if (!text) continue;
-
-    if (tag === 'h1') {
-      children.push(new Paragraph({ text, heading: HeadingLevel.HEADING_1 }));
-    } else if (tag === 'h2') {
-      children.push(new Paragraph({ text, heading: HeadingLevel.HEADING_2 }));
-    } else if (tag === 'h3') {
-      children.push(new Paragraph({ text, heading: HeadingLevel.HEADING_3 }));
-    } else if (tag === 'li') {
-      children.push(new Paragraph({ text, bullet: { level: 0 } }));
-    } else if (tag === 'blockquote') {
-      children.push(
-        new Paragraph({
-          indent: { left: 480 },
-          children: [new TextRun({ text, italics: true, color: '475569' })],
-        })
-      );
-    } else if (tag === 'pre') {
-      children.push(
-        new Paragraph({
-          children: [new TextRun({ text, font: 'Courier New', size: 20 })],
-        })
-      );
-    } else {
-      // Preserve inline bold/italic segments inside paragraphs
-      const runs: TextRun[] = [];
-      const segments = inner.split(/(<(?:strong|b|em|i|code)\b[^>]*>[\s\S]*?<\/(?:strong|b|em|i|code)>)/gi);
-      for (const seg of segments) {
-        if (!seg) continue;
-        const boldMatch = /^<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>$/i.exec(seg);
-        const italicMatch = /^<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>$/i.exec(seg);
-        const codeMatch = /^<code\b[^>]*>([\s\S]*?)<\/code>$/i.exec(seg);
-        if (boldMatch) {
-          runs.push(new TextRun({ text: stripHtmlToText(boldMatch[1]!), bold: true }));
-        } else if (italicMatch) {
-          runs.push(new TextRun({ text: stripHtmlToText(italicMatch[1]!), italics: true }));
-        } else if (codeMatch) {
-          runs.push(new TextRun({ text: stripHtmlToText(codeMatch[1]!), font: 'Courier New' }));
-        } else {
-          const clean = stripHtmlToText(seg);
-          if (clean) runs.push(new TextRun({ text: clean }));
-        }
-      }
-      children.push(new Paragraph({ children: runs.length > 0 ? runs : [new TextRun(text)] }));
-    }
-  }
-
-  if (!foundBlocks) {
+  if (children.length === 0) {
     children.push(new Paragraph({ text: input.title, heading: HeadingLevel.HEADING_1 }));
     for (const line of (input.markdown ?? stripHtmlToText(sourceHtml)).split('\n')) {
       if (line.trim()) children.push(new Paragraph(line));
@@ -284,10 +605,10 @@ export async function exportDocxBuffer(input: {
   return Buffer.from(await Packer.toBuffer(doc));
 }
 
-// ==================== Excel (.xlsx / .csv) Codec ====================
+// ==================== Excel (.xlsx / .csv / .tsv) Codec ====================
 
-function parseCsvRows(csvText: string): string[][] {
-  const clean = csvText.replace(/^\uFEFF/, '');
+function parseDelimitedRows(rawText: string, delimiter: ',' | '\t' | ';'): string[][] {
+  const clean = rawText.replace(/^\uFEFF/, '');
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -305,9 +626,9 @@ function parseCsvRows(csvText: string): string[][] {
         cell += ch;
       }
     } else {
-      if (ch === '"') {
+      if (ch === '"' && cell.length === 0) {
         inQuotes = true;
-      } else if (ch === ',') {
+      } else if (ch === delimiter) {
         row.push(cell);
         cell = '';
       } else if (ch === '\r') {
@@ -329,11 +650,28 @@ function parseCsvRows(csvText: string): string[][] {
   return rows;
 }
 
+function detectCsvDelimiter(text: string, isTsv: boolean): ',' | '\t' | ';' {
+  if (isTsv) return '\t';
+  const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] ?? '';
+  let commas = 0;
+  let semis = 0;
+  let tabs = 0;
+  let inQ = false;
+  for (const ch of firstLine) {
+    if (ch === '"') inQ = !inQ;
+    else if (!inQ) {
+      if (ch === ',') commas++;
+      else if (ch === ';') semis++;
+      else if (ch === '\t') tabs++;
+    }
+  }
+  if (commas === 0 && tabs > 0) return '\t';
+  if (commas === 0 && semis > 0) return ';';
+  return ',';
+}
+
 function normalizeGrid(rawRows: string[][], minRows = 12, minCols = 6): string[][] {
-  const maxCols = Math.max(
-    minCols,
-    ...rawRows.map((r) => r.length)
-  );
+  const maxCols = Math.max(minCols, ...rawRows.map((r) => r.length));
   const totalRows = Math.max(minRows, rawRows.length);
   const grid: string[][] = [];
   for (let r = 0; r < totalRows; r++) {
@@ -353,11 +691,19 @@ function excelCellToString(val: ExcelJS.CellValue): string {
     return String(val);
   }
   if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
+    const iso = val.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 19).replace('T', ' ');
   }
   if (typeof val === 'object') {
     if ('formula' in val && typeof val.formula === 'string') {
       return `=${val.formula}`;
+    }
+    if ('sharedFormula' in val) {
+      const res = 'result' in val ? val.result : undefined;
+      if (res instanceof Date) return res.toISOString().slice(0, 10);
+      if (typeof res === 'object' && res && 'error' in res) return String((res as { error: string }).error);
+      if (res !== undefined && res !== null) return String(res);
+      return '';
     }
     if ('richText' in val && Array.isArray(val.richText)) {
       return val.richText.map((rt) => rt.text).join('');
@@ -365,7 +711,14 @@ function excelCellToString(val: ExcelJS.CellValue): string {
     if ('text' in val && typeof val.text === 'string') {
       return val.text;
     }
+    if ('error' in val && typeof (val as { error?: unknown }).error === 'string') {
+      return String((val as { error: string }).error);
+    }
     if ('result' in val && val.result !== undefined && val.result !== null) {
+      if (val.result instanceof Date) return val.result.toISOString().slice(0, 10);
+      if (typeof val.result === 'object' && 'error' in val.result) {
+        return String((val.result as { error: string }).error);
+      }
       return String(val.result);
     }
   }
@@ -428,7 +781,9 @@ export async function importExcelBuffer(
 ): Promise<{ workbook: SpreadsheetWorkbook; plainText: string }> {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.csv') || lower.endsWith('.tsv')) {
-    const rawRows = parseCsvRows(buf.toString('utf8'));
+    const text = buf.toString('utf8');
+    const delimiter = detectCsvDelimiter(text, lower.endsWith('.tsv'));
+    const rawRows = parseDelimitedRows(text, delimiter);
     const workbook: SpreadsheetWorkbook = {
       sheets: [{ name: 'Sheet1', rows: normalizeGrid(rawRows) }],
       activeSheet: 0,
@@ -464,9 +819,13 @@ export async function importExcelBuffer(
     const rowCount = ws.actualRowCount || ws.rowCount;
     const colCount = Math.max(6, ws.actualColumnCount || ws.columnCount || 6);
     const cellData: Record<number, Record<number, Record<string, unknown>>> = {};
+    const rowData: Record<number, { h: number }> = {};
 
     for (let r = 1; r <= rowCount; r++) {
       const row = ws.getRow(r);
+      if (typeof row.height === 'number' && row.height > 0) {
+        rowData[r - 1] = { h: Math.min(240, Math.max(18, Math.round(row.height / 0.75))) };
+      }
       const arr: string[] = [];
       for (let c = 1; c <= colCount; c++) {
         const xlCell = row.getCell(c);
@@ -477,6 +836,7 @@ export async function importExcelBuffer(
         if (xlCell.font?.bold) st.bl = 1;
         if (xlCell.font?.italic) st.it = 1;
         if (xlCell.font?.underline) st.ul = { s: 1 };
+        if (xlCell.font?.strike) st.st = { s: 1 };
         if (xlCell.font?.size) st.fs = xlCell.font.size;
         const fontRgb = normalizeRgbHex(xlCell.font?.color?.argb);
         if (fontRgb) st.cl = { rgb: fontRgb };
@@ -486,6 +846,11 @@ export async function importExcelBuffer(
         }
         if (xlCell.alignment?.horizontal === 'center') st.ht = 2;
         else if (xlCell.alignment?.horizontal === 'right') st.ht = 3;
+        else if (xlCell.alignment?.horizontal === 'left') st.ht = 1;
+        if (xlCell.alignment?.vertical === 'top') st.vt = 1;
+        else if (xlCell.alignment?.vertical === 'middle') st.vt = 2;
+        else if (xlCell.alignment?.vertical === 'bottom') st.vt = 3;
+        if (xlCell.alignment?.wrapText) st.tb = 3;
         if (xlCell.numFmt && xlCell.numFmt !== 'General') {
           st.n = { pattern: xlCell.numFmt };
         }
@@ -497,6 +862,16 @@ export async function importExcelBuffer(
           const uCell: Record<string, unknown> = {};
           if (trimmed.startsWith('=') && trimmed.length > 1) {
             uCell.f = trimmed;
+            if (xlCell.value && typeof xlCell.value === 'object' && 'result' in xlCell.value) {
+              const cached = xlCell.value.result;
+              if (typeof cached === 'number') {
+                uCell.v = cached;
+                uCell.t = 2;
+              } else if (typeof cached === 'string') {
+                uCell.v = cached;
+                uCell.t = 1;
+              }
+            }
           } else if (trimmed !== '' && /^-?\d+(\.\d+)?$/.test(trimmed)) {
             uCell.v = Number(trimmed);
             uCell.t = 2;
@@ -529,6 +904,17 @@ export async function importExcelBuffer(
       if (parsed) mergeData.push(parsed);
     }
 
+    // Preserve frozen panes from Excel worksheet views
+    let freeze: { xSplit: number; ySplit: number; startRow: number; startColumn: number } | undefined;
+    const firstView = Array.isArray(ws.views) ? ws.views[0] : undefined;
+    if (firstView && firstView.state === 'frozen') {
+      const xSplit = Number((firstView as { xSplit?: number }).xSplit ?? 0);
+      const ySplit = Number((firstView as { ySplit?: number }).ySplit ?? 0);
+      if (xSplit > 0 || ySplit > 0) {
+        freeze = { xSplit, ySplit, startRow: ySplit, startColumn: xSplit };
+      }
+    }
+
     const name = ws.name || `Sheet${sheetIdx + 1}`;
     sheets.push({
       name,
@@ -543,8 +929,10 @@ export async function importExcelBuffer(
       defaultColumnWidth: 110,
       defaultRowHeight: 28,
       columnData,
+      rowData,
       cellData,
       mergeData,
+      ...(freeze ? { freeze } : {}),
     };
   });
 
@@ -558,7 +946,7 @@ export async function importExcelBuffer(
       ? {
           univerSnapshot: {
             id: `imported_${Date.now()}`,
-            name: filename.replace(/\.(xlsx|xls|csv)$/i, ''),
+            name: filename.replace(/\.(xlsx|xls|csv|tsv)$/i, ''),
             appVersion: '3.0.0-alpha',
             styles: univerStyles,
             sheetOrder: univerSheetOrder,
@@ -570,15 +958,28 @@ export async function importExcelBuffer(
   return { workbook, plainText: workbookToPlainText(workbook) };
 }
 
+interface UniverBorderSideLike {
+  s?: number;
+  cl?: { rgb?: string };
+}
+
 interface UniverStyleLike {
   bl?: number;
   it?: number;
   ul?: { s?: number };
+  st?: { s?: number };
   fs?: number;
   cl?: { rgb?: string };
   bg?: { rgb?: string };
   ht?: number;
   vt?: number;
+  tb?: number;
+  bd?: {
+    t?: UniverBorderSideLike;
+    b?: UniverBorderSideLike;
+    l?: UniverBorderSideLike;
+    r?: UniverBorderSideLike;
+  };
   n?: { pattern?: string };
 }
 
@@ -633,7 +1034,12 @@ export async function exportExcelBuffer(workbook: SpreadsheetWorkbook): Promise<
 
           if (typeof cell.f === 'string' && cell.f.trim()) {
             const formula = cell.f.trim();
-            xlCell.value = { formula: formula.startsWith('=') ? formula.slice(1) : formula };
+            xlCell.value = {
+              formula: formula.startsWith('=') ? formula.slice(1) : formula,
+              ...(cell.v !== undefined && cell.v !== null && (typeof cell.v === 'number' || typeof cell.v === 'string')
+                ? { result: cell.v }
+                : {}),
+            };
           } else if (cell.p?.body?.dataStream) {
             xlCell.value = cell.p.body.dataStream.replace(/[\r\n]+$/g, '');
           } else if (cell.v !== undefined && cell.v !== null) {
@@ -658,6 +1064,7 @@ export async function exportExcelBuffer(workbook: SpreadsheetWorkbook): Promise<
             if (styleObj.bl === 1) font.bold = true;
             if (styleObj.it === 1) font.italic = true;
             if (styleObj.ul?.s === 1) font.underline = true;
+            if (styleObj.st?.s === 1) font.strike = true;
             if (typeof styleObj.fs === 'number') font.size = styleObj.fs;
             const fontArgb = rgbToExcelArgb(styleObj.cl?.rgb);
             if (fontArgb) font.color = { argb: fontArgb };
@@ -672,16 +1079,44 @@ export async function exportExcelBuffer(workbook: SpreadsheetWorkbook): Promise<
               };
             }
 
-            if (styleObj.ht || styleObj.vt) {
+            if (styleObj.ht || styleObj.vt || styleObj.tb === 3) {
               xlCell.alignment = {
-                ...(styleObj.ht === 2
-                  ? { horizontal: 'center' }
-                  : styleObj.ht === 3
-                    ? { horizontal: 'right' }
-                    : {}),
-                ...(styleObj.vt === 2 ? { vertical: 'middle' } : {}),
+                ...(styleObj.ht === 1
+                  ? { horizontal: 'left' }
+                  : styleObj.ht === 2
+                    ? { horizontal: 'center' }
+                    : styleObj.ht === 3
+                      ? { horizontal: 'right' }
+                      : {}),
+                ...(styleObj.vt === 1
+                  ? { vertical: 'top' }
+                  : styleObj.vt === 2
+                    ? { vertical: 'middle' }
+                    : styleObj.vt === 3
+                      ? { vertical: 'bottom' }
+                      : {}),
+                ...(styleObj.tb === 3 ? { wrapText: true } : {}),
               };
             }
+
+            if (styleObj.bd) {
+              const border: Partial<ExcelJS.Borders> = {};
+              const toSide = (side?: UniverBorderSideLike): Partial<ExcelJS.Border> | undefined => {
+                if (!side || !side.s) return undefined;
+                const argb = rgbToExcelArgb(side.cl?.rgb);
+                return { style: 'thin', ...(argb ? { color: { argb } } : {}) };
+              };
+              const top = toSide(styleObj.bd.t);
+              const bottom = toSide(styleObj.bd.b);
+              const left = toSide(styleObj.bd.l);
+              const right = toSide(styleObj.bd.r);
+              if (top) border.top = top;
+              if (bottom) border.bottom = bottom;
+              if (left) border.left = left;
+              if (right) border.right = right;
+              if (Object.keys(border).length > 0) xlCell.border = border;
+            }
+
             if (styleObj.n?.pattern) {
               xlCell.numFmt = styleObj.n.pattern;
             }
@@ -758,7 +1193,6 @@ export async function exportExcelBuffer(workbook: SpreadsheetWorkbook): Promise<
       xlRow.commit();
     });
 
-    // Set comfortable column widths
     const maxCols = Math.max(1, ...rows.map((r) => r.length));
     for (let c = 1; c <= maxCols; c++) {
       let maxLen = 12;
@@ -781,7 +1215,6 @@ export function exportCsvString(workbook: SpreadsheetWorkbook): string {
     if (/[",\n\r]/.test(cell)) return `"${cell.replace(/"/g, '""')}"`;
     return cell;
   };
-  // Trim trailing all-empty rows for clean CSV
   const rows = [...sheet.rows];
   while (rows.length > 1 && rows[rows.length - 1]!.every((c) => !c.trim())) {
     rows.pop();
@@ -789,20 +1222,176 @@ export function exportCsvString(workbook: SpreadsheetWorkbook): string {
   return '\uFEFF' + rows.map((r) => r.map((c) => escapeCsv(c ?? '')).join(',')).join('\n');
 }
 
-// ==================== Lightweight PDF Text Indexer ====================
+export function exportTsvString(workbook: SpreadsheetWorkbook): string {
+  const sheet = workbook.sheets[workbook.activeSheet ?? 0] ?? workbook.sheets[0];
+  if (!sheet) return '';
+  const rows = [...sheet.rows];
+  while (rows.length > 1 && rows[rows.length - 1]!.every((c) => !c.trim())) {
+    rows.pop();
+  }
+  return rows
+    .map((r) => r.map((c) => (c ?? '').replace(/\t/g, ' ').replace(/\r?\n/g, ' ')).join('\t'))
+    .join('\n');
+}
+
+// ==================== PDF Text Indexer (Raw + FlateDecode + TJ + Hex Strings) ====================
+
+function unescapePdfLiteral(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[i + 1]!;
+      if (next === 'n') {
+        out += '\n';
+        i++;
+      } else if (next === 'r') {
+        out += ' ';
+        i++;
+      } else if (next === 't') {
+        out += ' ';
+        i++;
+      } else if (next === '(' || next === ')' || next === '\\') {
+        out += next;
+        i++;
+      } else if (/[0-7]/.test(next)) {
+        const oct = raw.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)?.[0] ?? next;
+        const code = parseInt(oct, 8);
+        if (code >= 32 && code <= 126) out += String.fromCharCode(code);
+        i += oct.length;
+      } else {
+        i++;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length < 2) return '';
+  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+  // UTF-16BE BOM (FEFF) used for CJK / Unicode strings in PDFs
+  if (padded.toUpperCase().startsWith('FEFF') && padded.length >= 8) {
+    let out = '';
+    for (let i = 4; i + 3 < padded.length; i += 4) {
+      const code = parseInt(padded.slice(i, i + 4), 16);
+      if (Number.isFinite(code) && code >= 32) out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  const bytes = Buffer.from(padded, 'hex');
+  return bytes.toString('latin1');
+}
+
+function extractTextFromPdfContentStream(content: string, outChunks: string[]): void {
+  // 1. Simple literal strings: (...) Tj / ' / "
+  const tjRe = /\(((?:\\.|[^()\\]){1,500})\)\s*(?:Tj|'|")/g;
+  let m: RegExpExecArray | null;
+  while ((m = tjRe.exec(content)) !== null) {
+    const cleaned = unescapePdfLiteral(m[1]!)
+      .replace(/[^\x20-\x7E\u4e00-\u9fa5\u3000-\u303F\uFF00-\uFFEF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 2) outChunks.push(cleaned);
+    if (outChunks.length >= 400) return;
+  }
+
+  // 2. Hex strings: <...> Tj
+  const hexTjRe = /<([0-9A-Fa-f\s]{4,1000})>\s*Tj/g;
+  while ((m = hexTjRe.exec(content)) !== null) {
+    const cleaned = decodePdfHexString(m[1]!)
+      .replace(/[^\x20-\x7E\u4e00-\u9fa5\u3000-\u303F\uFF00-\uFFEF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 2) outChunks.push(cleaned);
+    if (outChunks.length >= 400) return;
+  }
+
+  // 3. Text positioning arrays: [(Hello) -20 (World)] TJ
+  const arrayTjRe = /\[([\s\S]{1,2000}?)\]\s*TJ/g;
+  while ((m = arrayTjRe.exec(content)) !== null) {
+    const inner = m[1]!;
+    const segParts: string[] = [];
+    const itemRe = /\(((?:\\.|[^()\\])*)\)|<([0-9A-Fa-f\s]+)>/g;
+    let im: RegExpExecArray | null;
+    while ((im = itemRe.exec(inner)) !== null) {
+      if (im[1] !== undefined) segParts.push(unescapePdfLiteral(im[1]));
+      else if (im[2] !== undefined) segParts.push(decodePdfHexString(im[2]));
+    }
+    const joined = segParts
+      .join('')
+      .replace(/[^\x20-\x7E\u4e00-\u9fa5\u3000-\u303F\uFF00-\uFFEF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (joined.length >= 2) outChunks.push(joined);
+    if (outChunks.length >= 400) return;
+  }
+}
 
 export function extractPdfPlainText(buf: Buffer): string {
   try {
     const latin = buf.toString('latin1');
     const chunks: string[] = [];
-    // Extract literal strings inside PDF text operators `(...) Tj` / `[(...)] TJ`
-    const matches = latin.matchAll(/\(([^()\\]{2,200})\)\s*(?:Tj|'|")/g);
-    for (const m of matches) {
-      const cleaned = m[1]!.replace(/[^\x20-\x7E\u4e00-\u9fa5]/g, ' ').trim();
-      if (cleaned.length >= 2) chunks.push(cleaned);
-      if (chunks.length >= 200) break;
+
+    // Pass 1: Extract directly from any uncompressed text operators
+    extractTextFromPdfContentStream(latin, chunks);
+
+    // Pass 2: Inflate FlateDecode compressed streams (standard in virtually all real PDFs)
+    const streamToken = Buffer.from('stream');
+    const endStreamToken = Buffer.from('endstream');
+    let searchPos = 0;
+    let streamsChecked = 0;
+
+    while (searchPos < buf.length && streamsChecked < 64 && chunks.length < 400) {
+      const sIdx = buf.indexOf(streamToken, searchPos);
+      if (sIdx < 0) break;
+      const eIdx = buf.indexOf(endStreamToken, sIdx + 6);
+      if (eIdx < 0) break;
+
+      // Check preceding dictionary snippet for /FlateDecode
+      const dictStart = Math.max(0, sIdx - 320);
+      const dictSnippet = buf.subarray(dictStart, sIdx).toString('latin1');
+      let dataStart = sIdx + 6;
+      if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) dataStart += 2;
+      else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) dataStart += 1;
+
+      let dataEnd = eIdx;
+      while (dataEnd > dataStart && (buf[dataEnd - 1] === 0x0a || buf[dataEnd - 1] === 0x0d)) {
+        dataEnd--;
+      }
+
+      searchPos = eIdx + 9;
+      streamsChecked++;
+
+      const rawSlice = buf.subarray(dataStart, dataEnd);
+      if (rawSlice.length === 0 || rawSlice.length > 2 * 1024 * 1024) continue;
+
+      if (/\/FlateDecode\b/.test(dictSnippet)) {
+        let inflated: Buffer | null = null;
+        try {
+          inflated = inflateSync(rawSlice);
+        } catch {
+          try {
+            inflated = inflateRawSync(rawSlice);
+          } catch {
+            inflated = null;
+          }
+        }
+        if (inflated && inflated.length > 0 && inflated.length <= 4 * 1024 * 1024) {
+          extractTextFromPdfContentStream(inflated.toString('latin1'), chunks);
+        }
+      }
     }
-    return chunks.join(' ').slice(0, 6000);
+
+    // Deduplicate consecutive identical segments
+    const deduped: string[] = [];
+    for (const c of chunks) {
+      if (deduped[deduped.length - 1] !== c) deduped.push(c);
+    }
+    return deduped.join(' ').slice(0, 12000);
   } catch {
     return '';
   }

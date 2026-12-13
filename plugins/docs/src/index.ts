@@ -16,11 +16,13 @@ import {
   exportCsvString,
   exportDocxBuffer,
   exportExcelBuffer,
+  exportStandaloneHtml,
+  exportTsvString,
   extractPdfPlainText,
-  htmlToMarkdownApprox,
+  htmlToMarkdown,
   importDocxBuffer,
   importExcelBuffer,
-  markdownToBasicHtml,
+  markdownToHtml,
   sanitizeDocHtml,
   workbookToPlainText,
   type SpreadsheetWorkbook,
@@ -457,9 +459,9 @@ export const docsPlugin = definePlugin({
          ON CONFLICT DO NOTHING`,
         [
           welcomeDoc1,
-          markdownToBasicHtml(welcomeDoc1),
+          markdownToHtml(welcomeDoc1),
           welcomeDoc2,
-          markdownToBasicHtml(welcomeDoc2),
+          markdownToHtml(welcomeDoc2),
         ]
       );
 
@@ -471,9 +473,9 @@ export const docsPlugin = definePlugin({
          ON CONFLICT DO NOTHING`,
         [
           welcomeDoc1,
-          markdownToBasicHtml(welcomeDoc1),
+          markdownToHtml(welcomeDoc1),
           welcomeDoc2,
-          markdownToBasicHtml(welcomeDoc2),
+          markdownToHtml(welcomeDoc2),
         ]
       );
     }
@@ -654,7 +656,7 @@ export const docsPlugin = definePlugin({
       const docType: DocType =
         d.doc_type === 'sheet' || d.doc_type === 'pdf' ? d.doc_type : 'richtext';
       const contentHtml =
-        d.content_html ?? (docType === 'richtext' ? markdownToBasicHtml(d.content_md) : null);
+        d.content_html ?? (docType === 'richtext' ? markdownToHtml(d.content_md) : null);
       const shareScope = normalizeShareScope(d.share_scope);
       return {
         id: d.id,
@@ -748,12 +750,19 @@ export const docsPlugin = definePlugin({
         contentMd = String(payload.contentMd ?? `PDF 文档：${title}`);
         contentJson = payload.contentJson ?? null;
       } else {
-        if (payload.contentHtml) {
+        const preferredSource =
+          payload.preferredSource === 'markdown' || payload.preferredSource === 'html'
+            ? payload.preferredSource
+            : undefined;
+        if (preferredSource === 'markdown' && payload.contentMd !== undefined) {
+          contentMd = String(payload.contentMd);
+          contentHtml = markdownToHtml(contentMd);
+        } else if (payload.contentHtml) {
           contentHtml = sanitizeDocHtml(String(payload.contentHtml));
-          contentMd = payload.contentMd ? String(payload.contentMd) : htmlToMarkdownApprox(contentHtml);
+          contentMd = payload.contentMd ? String(payload.contentMd) : htmlToMarkdown(contentHtml);
         } else {
           contentMd = String(payload.contentMd ?? `# ${title}\n\n`);
-          contentHtml = markdownToBasicHtml(contentMd);
+          contentHtml = markdownToHtml(contentMd);
         }
       }
 
@@ -1603,15 +1612,25 @@ export const docsPlugin = definePlugin({
         contentJson = payload.contentJson;
         contentMd = workbookToPlainText(payload.contentJson as SpreadsheetWorkbook);
       } else if (docType === 'richtext') {
-        if (payload.contentHtml !== undefined) {
+        const preferredSource =
+          payload.preferredSource === 'markdown' || payload.preferredSource === 'html'
+            ? payload.preferredSource
+            : undefined;
+        if (preferredSource === 'markdown' && payload.contentMd !== undefined) {
+          contentMd = String(payload.contentMd);
+          contentHtml = markdownToHtml(contentMd);
+        } else if (preferredSource === 'html' && payload.contentHtml !== undefined) {
+          contentHtml = sanitizeDocHtml(String(payload.contentHtml));
+          contentMd = htmlToMarkdown(contentHtml);
+        } else if (payload.contentHtml !== undefined) {
           contentHtml = sanitizeDocHtml(String(payload.contentHtml));
           contentMd =
             payload.contentMd !== undefined
               ? String(payload.contentMd)
-              : htmlToMarkdownApprox(contentHtml);
+              : htmlToMarkdown(contentHtml);
         } else if (payload.contentMd !== undefined) {
           contentMd = String(payload.contentMd);
-          contentHtml = markdownToBasicHtml(contentMd);
+          contentHtml = markdownToHtml(contentMd);
         }
       } else if (payload.contentMd !== undefined) {
         contentMd = String(payload.contentMd);
@@ -1924,16 +1943,20 @@ export const docsPlugin = definePlugin({
       }
 
       // Markdown / Plain Text / HTML fallback
-      const text = buf.toString('utf8');
+      const text = buf.toString('utf8').replace(/^\uFEFF/, '');
       const isHtml = lower.endsWith('.html') || lower.endsWith('.htm');
+      const bodyHtml = isHtml
+        ? sanitizeDocHtml(/<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(text)?.[1] ?? text)
+        : undefined;
       return createDocCore(
         {
           spaceId,
           parentId,
           docType: 'richtext',
           title: baseTitle,
-          contentHtml: isHtml ? sanitizeDocHtml(text) : undefined,
-          contentMd: isHtml ? htmlToMarkdownApprox(text) : text,
+          preferredSource: isHtml ? 'html' : 'markdown',
+          contentHtml: bodyHtml,
+          contentMd: isHtml ? htmlToMarkdown(bodyHtml ?? '') : text,
           sourceFilename: filename,
           changeSummary: `从文本导入（${filename}）`,
         },
@@ -1945,10 +1968,26 @@ export const docsPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'docs.read');
       const docId = String(payload.docId ?? '').trim();
       const format = String(payload.format ?? 'docx').toLowerCase();
-      const [doc] = await ctx.db.query<DocRow>(
+      const wsRows = await ctx.db.query<DocRow>(
         'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
         [docId, principal.workspaceId]
       );
+      let doc = wsRows[0];
+      if (doc) {
+        const grant = await getSingleDocGrant(docId, principal.id);
+        const access = resolveDocAccess(doc, principal, grant);
+        if (access === 'none') {
+          const err = new Error('无权导出该受限文档');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+      } else {
+        const extGrant = await getExternalDocGrant(docId, principal);
+        if (extGrant) {
+          const extRows = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
+          doc = extRows[0];
+        }
+      }
       if (!doc) throw new Error(`文档 "${docId}" 不存在`);
 
       const safeBase = doc.title.replace(/[/\\:*?"<>|]/g, '_').slice(0, 60) || 'document';
@@ -1963,6 +2002,19 @@ export const docsPlugin = definePlugin({
           filename: `${safeBase}.docx`,
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           dataBase64: buf.toString('base64'),
+        };
+      }
+
+      if (format === 'html') {
+        const htmlDoc = exportStandaloneHtml({
+          title: doc.title,
+          html: doc.content_html ?? undefined,
+          markdown: doc.content_md,
+        });
+        return {
+          filename: `${safeBase}.html`,
+          mimeType: 'text/html; charset=utf-8',
+          dataBase64: Buffer.from(htmlDoc, 'utf8').toString('base64'),
         };
       }
 
@@ -1996,6 +2048,19 @@ export const docsPlugin = definePlugin({
           filename: `${safeBase}.csv`,
           mimeType: 'text/csv; charset=utf-8',
           dataBase64: Buffer.from(csv, 'utf8').toString('base64'),
+        };
+      }
+
+      if (format === 'tsv') {
+        const wb: SpreadsheetWorkbook =
+          doc.doc_type === 'sheet' && doc.content_json && typeof doc.content_json === 'object'
+            ? (doc.content_json as SpreadsheetWorkbook)
+            : { sheets: [{ name: 'Sheet1', rows: [[doc.title], [doc.content_md]] }] };
+        const tsv = exportTsvString(wb);
+        return {
+          filename: `${safeBase}.tsv`,
+          mimeType: 'text/tab-separated-values; charset=utf-8',
+          dataBase64: Buffer.from(tsv, 'utf8').toString('base64'),
         };
       }
 

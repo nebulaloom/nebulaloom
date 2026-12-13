@@ -15,6 +15,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { invokePluginAction, resolveMediaUrl } from '../api';
+import { markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
 import { useI18n } from '../i18n';
 import { evaluateSheetCell, type SpreadsheetWorkbook } from './SpreadsheetEditor';
 import { MeetingFileKindIcon, type MeetingStagePresentation } from './MeetingFilesDrawer';
@@ -518,15 +519,15 @@ export function MeetingStageDocViewer({
                   {docData.updatedByName} · {new Date(docData.updatedAt).toLocaleString()}
                 </div>
               </div>
-              {docData.contentHtml ? (
+              {docData.contentHtml || docData.contentMd ? (
                 <div
                   className="nebulaloom-doc-editor text-slate-200 leading-7"
-                  dangerouslySetInnerHTML={{ __html: docData.contentHtml }}
+                  dangerouslySetInnerHTML={{
+                    __html: sanitizeDocHtml(docData.contentHtml || markdownToHtml(docData.contentMd || '')),
+                  }}
                 />
               ) : (
-                <pre className="whitespace-pre-wrap font-sans text-slate-200 leading-7">
-                  {docData.contentMd || l('（空文档）', '(Empty document)')}
-                </pre>
+                <div className="text-slate-400 text-sm">{l('（空文档）', '(Empty document)')}</div>
               )}
             </article>
           </div>
@@ -566,9 +567,18 @@ export function MeetingStageDocViewer({
             onScroll={handleScroll}
             className="flex-1 overflow-auto p-4 sm:p-6"
           >
-            <pre className="max-w-5xl mx-auto rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-6 text-xs sm:text-sm font-mono text-slate-200 whitespace-pre-wrap leading-relaxed">
-              {textPreview}
-            </pre>
+            {/\.(md|markdown)$/i.test(stage.title) ? (
+              <article className="max-w-4xl mx-auto rounded-2xl border border-slate-800 bg-slate-900/90 px-5 sm:px-9 py-6 shadow-xl">
+                <div
+                  className="nebulaloom-doc-editor text-slate-200 leading-7"
+                  dangerouslySetInnerHTML={{ __html: markdownToHtml(textPreview) }}
+                />
+              </article>
+            ) : (
+              <pre className="max-w-5xl mx-auto rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-6 text-xs sm:text-sm font-mono text-slate-200 whitespace-pre-wrap leading-relaxed">
+                {textPreview}
+              </pre>
+            )}
           </div>
         ) : (
           /* Generic Binary File Download Card */

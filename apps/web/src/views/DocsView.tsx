@@ -35,7 +35,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { invokePluginAction } from '../api';
+import { apiRequest, invokePluginAction, resolveMediaUrl } from '../api';
+import { escapeHtml, markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
 import {
   DocMetadataFooter,
   formatDocTimestamp,
@@ -253,6 +254,8 @@ export function DocsView({
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const importParentIdRef = useRef<string | null>(null);
   const livePatchTimerRef = useRef<number | null>(null);
+  const editSourceRef = useRef<'html' | 'markdown'>('html');
+  const [showPdfExtractedText, setShowPdfExtractedText] = useState(false);
 
   const applyDocPayload = (
     payload: {
@@ -289,14 +292,22 @@ export function DocsView({
     setDocStats(payload.stats ?? null);
     if (!opts?.preserveEdits) {
       setEditTitle(d.title);
-      setEditHtml(d.contentHtml ?? '');
+      const initialHtml =
+        d.contentHtml && d.contentHtml.trim()
+          ? d.contentHtml
+          : d.docType === 'richtext' && d.contentMd
+            ? markdownToHtml(d.contentMd)
+            : '';
+      setEditHtml(initialHtml);
       setEditMd(d.contentMd ?? '');
+      editSourceRef.current = d.contentHtml?.trim() ? 'html' : 'markdown';
       if (d.docType === 'sheet' && d.contentJson && typeof d.contentJson === 'object') {
         setEditWorkbook(d.contentJson as SpreadsheetWorkbook);
       }
       setRemoteVersionTick((t) => t + 1);
       setDirty(false);
       setChangeSummary('');
+      setShowPdfExtractedText(false);
     }
     setCommentAnchor(d.docType === 'pdf' ? l('第 1 页', 'Page 1') : '');
     setMobileShowTree(false);
@@ -508,8 +519,14 @@ export function DocsView({
       if (activeDoc.docType === 'sheet') {
         payload.contentJson = editWorkbook;
       } else if (activeDoc.docType === 'richtext') {
-        payload.contentHtml = editHtml;
-        if (editMd && !editHtml) payload.contentMd = editMd;
+        payload.preferredSource = editSourceRef.current;
+        if (editSourceRef.current === 'markdown') {
+          payload.contentMd = editMd;
+          payload.contentHtml = markdownToHtml(editMd);
+        } else {
+          payload.contentHtml = editHtml;
+          if (editMd) payload.contentMd = editMd;
+        }
       }
 
       const res = await invokePluginAction<{
@@ -677,7 +694,29 @@ export function DocsView({
     });
   };
 
-  const handleExport = async (format: 'docx' | 'xlsx' | 'csv' | 'md' | 'pdf_source') => {
+  const handleUploadDocImage = async (file: File): Promise<string> => {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    const dataBase64 = btoa(binary);
+    const uploaded = await apiRequest<{
+      file: { id: string; filename: string; mimeType: string; sizeBytes: number };
+    }>('/api/storage/upload', {
+      method: 'POST',
+      body: {
+        filename: file.name,
+        mimeType: file.type || 'image/png',
+        dataBase64,
+      },
+    });
+    return `/api/storage/files/${uploaded.file.id}`;
+  };
+
+  const handleExport = async (format: 'docx' | 'xlsx' | 'csv' | 'tsv' | 'md' | 'html' | 'pdf_source') => {
     if (!activeDoc) return;
     setShowExportMenu(false);
     try {
@@ -703,18 +742,36 @@ export function DocsView({
       onToast(l('请允许浏览器弹出打印窗口以导出 PDF', 'Please allow pop-ups to print/export PDF'), 'error');
       return;
     }
-    const printTitle = dirty ? editTitle : localizeText(activeDoc.title);
+    const printTitle = escapeHtml(dirty ? editTitle : localizeText(activeDoc.title));
+    const printBody =
+      editSourceRef.current === 'markdown'
+        ? markdownToHtml(editMd)
+        : sanitizeDocHtml(editHtml || markdownToHtml(editMd));
     win.document.write(`<!doctype html><html><head><meta charset="utf-8" /><title>${printTitle}</title>
       <style>
-        body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; padding: 36px 48px; line-height: 1.7; max-width: 820px; margin: 0 auto; }
+        body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; padding: 36px 48px; line-height: 1.75; max-width: 840px; margin: 0 auto; font-size: 14px; }
         h1 { font-size: 24px; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; }
-        h2 { font-size: 18px; margin-top: 24px; }
-        table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+        h2 { font-size: 19px; margin-top: 24px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+        h3 { font-size: 16px; margin-top: 18px; }
+        h4, h5, h6 { font-size: 14px; margin-top: 14px; }
+        a { color: #4f46e5; text-decoration: underline; }
+        img { max-width: 100%; height: auto; border-radius: 6px; }
+        ul.doc-task-list { list-style: none; padding-left: 6px; }
+        li.doc-task-item { display: flex; align-items: flex-start; gap: 6px; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
         th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
         th { background: #f1f5f9; }
         blockquote { border-left: 3px solid #6366f1; background: #f8fafc; padding: 8px 14px; margin: 12px 0; }
-        pre { background: #f1f5f9; padding: 12px; border-radius: 6px; overflow: auto; }
-      </style></head><body><h1>${printTitle}</h1>${editHtml}</body></html>`);
+        blockquote.doc-callout-warning { border-left-color: #f59e0b; background: #fffbeb; }
+        blockquote.doc-callout-caution { border-left-color: #ef4444; background: #fef2f2; }
+        blockquote.doc-callout-tip { border-left-color: #10b981; background: #ecfdf5; }
+        .doc-callout-title { font-weight: 700; margin: 0 0 4px; }
+        pre { background: #f1f5f9; padding: 12px; border-radius: 6px; overflow: auto; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+        code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
+        pre code { background: transparent; padding: 0; }
+        mark { background: #fef08a; padding: 0 3px; }
+        hr { border: none; border-top: 1px solid #cbd5e1; margin: 18px 0; }
+      </style></head><body><h1>${printTitle}</h1>${printBody}</body></html>`);
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 250);
@@ -960,7 +1017,7 @@ export function DocsView({
       <input
         ref={importInputRef}
         type="file"
-        accept=".docx,.xlsx,.csv,.tsv,.pdf,.md,.txt,.html"
+        accept=".docx,.xlsx,.csv,.tsv,.pdf,.md,.markdown,.txt,.html,.htm"
         className="hidden"
         onChange={(e) => void handleImportFile(e)}
       />
@@ -1594,6 +1651,13 @@ export function DocsView({
                             <Download className="w-3.5 h-3.5 text-slate-400" />{' '}
                             {l('导出 Markdown (.md)', 'Export Markdown (.md)')}
                           </button>
+                          <button
+                            onClick={() => void handleExport('html')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Globe className="w-3.5 h-3.5 text-sky-400" />{' '}
+                            {l('导出独立网页 (.html)', 'Export Standalone HTML (.html)')}
+                          </button>
                         </>
                       )}
                       {activeDoc.docType === 'sheet' && (
@@ -1611,6 +1675,13 @@ export function DocsView({
                           >
                             <Download className="w-3.5 h-3.5 text-slate-400" />{' '}
                             {l('导出 CSV (.csv)', 'Export CSV (.csv)')}
+                          </button>
+                          <button
+                            onClick={() => void handleExport('tsv')}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-cyan-400" />{' '}
+                            {l('导出 TSV (.tsv)', 'Export TSV (.tsv)')}
                           </button>
                         </>
                       )}
@@ -1824,11 +1895,14 @@ export function DocsView({
                   }
                   onChange={(next) => {
                     if (activeDoc.canEdit === false) return;
+                    if (next.source) editSourceRef.current = next.source;
                     if (next.html !== undefined) setEditHtml(next.html);
                     if (next.markdown !== undefined) setEditMd(next.markdown);
                     setDirty(true);
                     scheduleRichTextBroadcast(next);
                   }}
+                  onSave={() => void handleSave()}
+                  onUploadImage={activeDoc.canEdit === false ? undefined : handleUploadDocImage}
                 />
               )}
 
@@ -1838,11 +1912,14 @@ export function DocsView({
                   docTitle={dirty ? editTitle : localizeText(activeDoc.title)}
                   workbook={editWorkbook}
                   remoteVersionTick={remoteVersionTick}
+                  readOnly={activeDoc.canEdit === false}
                   onChange={(nextWb) => {
+                    if (activeDoc.canEdit === false) return;
                     setEditWorkbook(nextWb);
                     setDirty(true);
                   }}
                   onSnapshotPatch={(nextWb) => {
+                    if (activeDoc.canEdit === false) return;
                     void invokePluginAction('official.docs', 'broadcast_live_patch', {
                       docId: activeDoc.id,
                       patchType: 'sheet_snapshot',
@@ -1853,7 +1930,13 @@ export function DocsView({
                 />
               )}
 
-              {activeDoc.docType === 'pdf' && (
+              {activeDoc.docType === 'pdf' && (() => {
+                const resolvedPdfUrl = activeDoc.previewUrl
+                  ? resolveMediaUrl(activeDoc.previewUrl)
+                  : activeDoc.sourceBlobId
+                    ? resolveMediaUrl(`/api/storage/files/${encodeURIComponent(activeDoc.sourceBlobId)}`)
+                    : null;
+                return (
                 <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-slate-950">
                   <div className="px-3 md:px-4 py-2 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-slate-300 truncate min-w-0 flex-1">
@@ -1862,14 +1945,25 @@ export function DocsView({
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
+                        type="button"
+                        onClick={() => setShowPdfExtractedText((v) => !v)}
+                        className={`px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
+                          showPdfExtractedText
+                            ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {showPdfExtractedText ? l('切回 PDF 视图', 'PDF View') : l('提取文本索引', 'Extracted Text')}
+                      </button>
+                      <button
                         onClick={() => setRightDrawer('comments')}
                         className="px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 cursor-pointer"
                       >
                         {l('添加页码批注', 'Add Page Note')}
                       </button>
-                      {activeDoc.previewUrl && (
+                      {resolvedPdfUrl && (
                         <a
-                          href={activeDoc.previewUrl}
+                          href={resolvedPdfUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200"
@@ -1879,10 +1973,21 @@ export function DocsView({
                       )}
                     </div>
                   </div>
-                  {activeDoc.previewUrl ? (
+                  {showPdfExtractedText ? (
+                    <div className="flex-1 overflow-y-auto p-5 bg-slate-950">
+                      <div className="max-w-3xl mx-auto rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-2">
+                        <div className="text-xs font-semibold text-slate-300">
+                          {l('PDF 自动提取文本（用于 Cmd+K 全文检索）', 'Extracted PDF Text (indexed for Cmd+K full-text search)')}
+                        </div>
+                        <pre className="whitespace-pre-wrap text-xs text-slate-300 leading-6 font-sans">
+                          {activeDoc.contentMd || l('（此 PDF 可能是纯扫描图像，未检测到可提取文字层）', '(No extractable text layer detected — this PDF may be scanned images)')}
+                        </pre>
+                      </div>
+                    </div>
+                  ) : resolvedPdfUrl ? (
                     <iframe
                       title={localizeText(activeDoc.title)}
-                      src={activeDoc.previewUrl}
+                      src={resolvedPdfUrl}
                       className="flex-1 w-full bg-slate-900 border-0"
                     />
                   ) : (
@@ -1894,7 +1999,8 @@ export function DocsView({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* Right Drawer: Comments & Page/Cell Annotations (Overlays below xl so editor stays wide) */}
               {rightDrawer === 'comments' && (

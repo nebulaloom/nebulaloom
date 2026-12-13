@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { resolveApiUrl } from '../lib/server-connection';
+import { markdownToHtml, sanitizeDocHtml } from '../lib/doc-markdown';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import {
@@ -250,7 +251,9 @@ export function PublicSharedDocView({ token }: { token: string }) {
               </div>
               <div
                 className="nebulaloom-doc-editor text-slate-200 text-[15px] leading-7"
-                dangerouslySetInnerHTML={{ __html: doc.contentHtml || '' }}
+                dangerouslySetInnerHTML={{
+                  __html: sanitizeDocHtml(doc.contentHtml || markdownToHtml(doc.contentMd || '')),
+                }}
               />
               <div className="pt-5 border-t border-slate-800 space-y-2 text-xs text-slate-400">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
