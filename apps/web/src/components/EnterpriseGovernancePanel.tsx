@@ -1,0 +1,421 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Award,
+  BarChart3,
+  CheckCircle2,
+  Code2,
+  Download,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { apiRequest, resolveApiUrl } from '../api';
+import { useI18n } from '../i18n';
+
+interface EnterpriseOverview {
+  ok: boolean;
+  isServerAdmin: boolean;
+  serverVersion: string;
+  instanceFingerprint: string;
+  policy: {
+    workspaceId: string;
+    externalCollaborationMode: 'open' | 'allowlist' | 'disabled';
+    requireHitlForAiActions: boolean;
+    dlpRedactSecrets: boolean;
+    auditRetentionDays: number;
+    allowCustomPlugins: boolean;
+    updatedBy: string;
+    updatedAt: string | null;
+  };
+  license: {
+    tier: string;
+    verified: boolean;
+    licensee: string;
+    maxSeats: number;
+    expiresAt: string | null;
+    openSourceBaseline: {
+      coreLicense: string;
+      sdkLicense: string;
+      commercialContact: string;
+    };
+  };
+  auditChain: {
+    valid: boolean;
+    reason: string | null;
+    checkedEntries: number;
+  };
+  adoptionMetrics: {
+    activeProjects: number;
+    externalProjectMembers: number;
+    aiProposalsTotal: number;
+    verifiedIdentityLinks: number;
+    enabledPluginsCount: number;
+    customPluginsCount: number;
+  };
+  pluginEcosystemMatrix: Array<{
+    id: string;
+    name: string;
+    version: string;
+    status: string;
+    isOfficial: boolean;
+    runtime: string;
+    minCoreVersion: string;
+    compatibleWithCore: boolean;
+    pricingModel: string;
+    licenseStatus: string;
+    declaredPermissionsCount: number;
+  }>;
+}
+
+export function EnterpriseGovernancePanel({
+  onToast,
+}: {
+  onToast: (msg: string, tone?: 'info' | 'error') => void;
+}) {
+  const { l } = useI18n();
+  const [data, setData] = useState<EnterpriseOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  // Policy draft
+  const [extMode, setExtMode] = useState<'open' | 'allowlist' | 'disabled'>('open');
+  const [requireHitl, setRequireHitl] = useState(true);
+  const [dlpRedact, setDlpRedact] = useState(true);
+  const [retentionDays, setRetentionDays] = useState(180);
+  const [allowCustomPlugins, setAllowCustomPlugins] = useState(true);
+
+  // License activation
+  const [licenseToken, setLicenseToken] = useState('');
+
+  // SDK export
+  const [sdkPluginId, setSdkPluginId] = useState('custom.my-workflow');
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<EnterpriseOverview>('/api/enterprise/governance/overview');
+      setData(res);
+      setExtMode(res.policy.externalCollaborationMode);
+      setRequireHitl(res.policy.requireHitlForAiActions);
+      setDlpRedact(res.policy.dlpRedactSecrets);
+      setRetentionDays(res.policy.auditRetentionDays);
+      setAllowCustomPlugins(res.policy.allowCustomPlugins);
+    } catch {
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  const handleSavePolicy = async () => {
+    setBusy(true);
+    try {
+      await apiRequest('/api/enterprise/governance/policy', {
+        method: 'PUT',
+        body: {
+          externalCollaborationMode: extMode,
+          requireHitlForAiActions: requireHitl,
+          dlpRedactSecrets: dlpRedact,
+          auditRetentionDays: retentionDays,
+          allowCustomPlugins,
+        },
+      });
+      await loadOverview();
+      onToast(l('企业治理基线策略已保存并写入审计链', 'Enterprise governance policy saved & audited'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!licenseToken.trim()) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ license: { licensee: string; maxSeats: number } }>(
+        '/api/enterprise/license/activate',
+        { method: 'POST', body: { licenseToken: licenseToken.trim() } }
+      );
+      setLicenseToken('');
+      await loadOverview();
+      onToast(
+        l(
+          `离线商业授权已激活（${res.license.licensee} · ${res.license.maxSeats} 席位）`,
+          `Commercial license activated (${res.license.licensee} · ${res.license.maxSeats} seats)`
+        )
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportSdk = async () => {
+    if (!sdkPluginId.trim()) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ packageName: string; files: Record<string, string> }>(
+        '/api/studio/export-sdk-package',
+        { method: 'POST', body: { pluginId: sdkPluginId.trim() } }
+      );
+      const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${res.packageName}-sdk-scaffold.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onToast(l(`已导出 MIT 标准 SDK 工程包：${res.packageName}`, `Exported MIT SDK scaffold: ${res.packageName}`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 text-xs text-slate-400">
+        {l('正在加载企业治理与插件生态报告...', 'Loading enterprise governance & ecosystem report...')}
+      </div>
+    );
+  }
+  if (!data) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 text-xs text-slate-400">
+        {l('仅组织管理员或站点管理员可访问企业治理与生态面板。', 'Workspace or Server Admin access required.')}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 text-xs">
+      {/* Top Privacy-Safe Adoption & Compliance Strip */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-white flex items-center gap-2 text-sm">
+            <BarChart3 className="w-4 h-4 text-indigo-400" />
+            {l('企业协作采纳与合规概览（零明文、零 PII 聚合指标）', 'Privacy-Safe Collaboration & Compliance Overview')}
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={resolveApiUrl('/api/enterprise/audit/export?format=csv')}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {l('导出合规审计 CSV', 'Export Audit CSV')}
+            </a>
+            <button
+              type="button"
+              onClick={() => void loadOverview()}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          {[
+            [l('活跃项目空间', 'Active Projects'), data.adoptionMetrics.activeProjects, 'text-indigo-300'],
+            [l('跨站外部伙伴', 'External Partners'), data.adoptionMetrics.externalProjectMembers, 'text-cyan-300'],
+            [l('AI PM 提案数', 'AI PM Proposals'), data.adoptionMetrics.aiProposalsTotal, 'text-amber-300'],
+            [l('已验证关联身份', 'Linked Identities'), data.adoptionMetrics.verifiedIdentityLinks, 'text-emerald-300'],
+            [l('已启用插件', 'Enabled Plugins'), data.adoptionMetrics.enabledPluginsCount, 'text-white'],
+            [
+              l('审计哈希链', 'Audit Chain'),
+              data.auditChain.valid ? `✓ ${data.auditChain.checkedEntries}` : 'ALERT',
+              data.auditChain.valid ? 'text-emerald-300' : 'text-rose-300',
+            ],
+          ].map(([lbl, val, cls]) => (
+            <div key={String(lbl)} className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+              <div className="text-[10px] text-slate-500">{lbl}</div>
+              <div className={`text-sm font-bold mt-0.5 ${cls}`}>{val}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Workspace Governance Baseline + License Clarity */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <div className="font-semibold text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            {l('组织级企业安全治理基线', 'Workspace Security Governance Baseline')}
+          </div>
+          <div className="space-y-2.5">
+            <div>
+              <label className="block text-slate-400 mb-1">{l('默认跨站外部协作策略', 'Default External Collaboration Policy')}</label>
+              <select
+                value={extMode}
+                onChange={(e) => setExtMode(e.target.value as 'open' | 'allowlist' | 'disabled')}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-white"
+              >
+                <option value="open">{l('开放验证互联（凭邀请加入）', 'Open Verified Federation')}</option>
+                <option value="allowlist">{l('仅信任域名白名单', 'Trusted Allowlist Only')}</option>
+                <option value="disabled">{l('严格内部孤岛（禁用外联）', 'Strict Air-Gap (Disabled)')}</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+              <input type="checkbox" checked={requireHitl} onChange={(e) => setRequireHitl(e.target.checked)} />
+              <span>{l('AI 写操作强制经过人工授权确认（HITL）', 'Require human approval (HITL) for AI mutations')}</span>
+            </label>
+            <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+              <input type="checkbox" checked={dlpRedact} onChange={(e) => setDlpRedact(e.target.checked)} />
+              <span>{l('启用出站 DLP 敏感密钥与凭据自动脱敏', 'Enable outbound DLP secret redaction')}</span>
+            </label>
+            <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+              <input type="checkbox" checked={allowCustomPlugins} onChange={(e) => setAllowCustomPlugins(e.target.checked)} />
+              <span>{l('允许在插件工坊构建并安装组织自定义插件', 'Allow custom workspace plugins from Plugin Studio')}</span>
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <label className="flex items-center gap-2 text-slate-300">
+                <span>{l('审计保留天数：', 'Audit retention (days):')}</span>
+                <input
+                  type="number"
+                  min={7}
+                  max={3650}
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value) || 180)}
+                  className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSavePolicy()}
+                className="keep-white px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {l('保存治理基线', 'Save Policy')}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Commercial License & Open-Source Clarity */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <div className="font-semibold text-white flex items-center gap-2">
+            <Award className="w-4 h-4 text-amber-400" />
+            {l('双许可与企业商业授权状态', 'Dual-License & Commercial Edition Status')}
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-white">{data.license.licensee}</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  data.license.verified
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-indigo-500/20 text-indigo-300'
+                }`}
+              >
+                {data.license.verified ? data.license.tier : l('开源非商用免费版', 'Community Free')}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">{data.license.openSourceBaseline.coreLicense}</div>
+            <div className="text-[11px] text-emerald-300">{data.license.openSourceBaseline.sdkLicense}</div>
+            <div className="text-[10px] font-mono text-slate-500">
+              {l('实例指纹', 'Instance Fingerprint')}: {data.instanceFingerprint}
+            </div>
+          </div>
+          {data.isServerAdmin && (
+            <form onSubmit={(e) => void handleActivateLicense(e)} className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                value={licenseToken}
+                onChange={(e) => setLicenseToken(e.target.value)}
+                placeholder={l('粘贴 OL1.xxx 离线商业授权令牌...', 'Paste OL1.xxx offline commercial license token...')}
+                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-white"
+              />
+              <button
+                type="submit"
+                disabled={busy || !licenseToken.trim()}
+                className="keep-white px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {l('激活授权', 'Activate')}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+
+      {/* Developer Experience: Standard MIT SDK Package Export + Plugin Ecosystem Compatibility Matrix */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-white flex items-center gap-2">
+            <Code2 className="w-4 h-4 text-cyan-400" />
+            {l('插件生态兼容矩阵与标准 SDK (MIT) 工程导出', 'Plugin Ecosystem Compatibility Matrix & MIT SDK Export')}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              value={sdkPluginId}
+              onChange={(e) => setSdkPluginId(e.target.value)}
+              placeholder="custom.my-plugin"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-white w-44"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleExportSdk()}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white keep-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {l('导出 SDK 脚手架', 'Export SDK Scaffold')}
+            </button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-[11px]">
+            <thead>
+              <tr className="border-b border-slate-800 text-slate-400">
+                <th className="py-1.5 pr-3">{l('插件 ID', 'Plugin ID')}</th>
+                <th className="py-1.5 pr-3">{l('版本', 'Ver')}</th>
+                <th className="py-1.5 pr-3">{l('运行沙箱', 'Runtime')}</th>
+                <th className="py-1.5 pr-3">{l('核心兼容', 'Core Compat')}</th>
+                <th className="py-1.5 pr-3">{l('权限声明', 'Perms')}</th>
+                <th className="py-1.5">{l('状态', 'Status')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {data.pluginEcosystemMatrix.map((p) => (
+                <tr key={p.id}>
+                  <td className="py-1.5 pr-3 font-mono text-slate-200">{p.id}</td>
+                  <td className="py-1.5 pr-3 font-mono text-slate-400">{p.version}</td>
+                  <td className="py-1.5 pr-3 text-slate-400">{p.runtime}</td>
+                  <td className="py-1.5 pr-3">
+                    {p.compatibleWithCore ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-300">
+                        <CheckCircle2 className="w-3 h-3" /> {p.minCoreVersion}
+                      </span>
+                    ) : (
+                      <span className="text-rose-300">⚠ {p.minCoreVersion}</span>
+                    )}
+                  </td>
+                  <td className="py-1.5 pr-3 text-slate-400">{p.declaredPermissionsCount}</td>
+                  <td className="py-1.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] ${
+                        p.status === 'enabled'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

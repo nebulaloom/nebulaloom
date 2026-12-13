@@ -28,6 +28,7 @@ import {
 } from '../api';
 import { useI18n } from '../i18n';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import { EnterpriseGovernancePanel } from '../components/EnterpriseGovernancePanel';
 
 interface RemoteHubPlugin {
   id: string;
@@ -106,7 +107,7 @@ export function PluginsAndSecurityView({
       bootstrap.principal?.roles?.includes('admin') ||
       bootstrap.principal?.permissions?.includes('*')
   );
-  const [tab, setTab] = useState<'plugins' | 'hub' | 'security'>('plugins');
+  const [tab, setTab] = useState<'plugins' | 'hub' | 'security' | 'enterprise'>('plugins');
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [auditScope, setAuditScope] = useState<'global' | 'sandbox'>('global');
   const [chainValid, setChainValid] = useState<{ valid: boolean; reason?: string }>({ valid: true });
@@ -961,6 +962,16 @@ export function PluginsAndSecurityView({
           >
             {l('安全防火墙与审计链', 'Firewall & Audit')}
           </button>
+          {isWorkspaceAdmin && (
+            <button
+              onClick={() => setTab('enterprise')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                tab === 'enterprise' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {l('企业治理与生态', 'Enterprise & Eco')}
+            </button>
+          )}
           {isServerAdmin && bootstrap.opsConsoleUrl && (
             <a
               href={bootstrap.opsConsoleUrl}
@@ -1606,6 +1617,8 @@ export function PluginsAndSecurityView({
             </div>
           )}
         </div>
+      ) : tab === 'enterprise' ? (
+        <EnterpriseGovernancePanel onToast={onToast} />
       ) : (
         <div className="space-y-6">
           {/* Login Brute-Force Guard & Optional Cloudflare Turnstile (Server Super-Admin Only) */}
