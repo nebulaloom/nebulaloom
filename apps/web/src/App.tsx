@@ -76,7 +76,19 @@ import {
   getActiveServerProfile,
   getActiveServerUrl,
   requiresServerOnboarding,
+  saveServerProfile,
+  setActiveServerId,
 } from './lib/server-connection';
+import {
+  clearPendingIntent,
+  loadPendingIntent,
+  markIntentExecuted,
+  resolveIntentFromLocation,
+  savePendingIntent,
+  stripIntentParamsFromUrl,
+  wasIntentRecentlyExecuted,
+  type UserIntent,
+} from './lib/intent-router';
 import {
   CLIENT_VERSION_TAG,
   GITHUB_RELEASES_URL,
@@ -371,7 +383,8 @@ function AuthenticatedWorkspaceApp() {
   const {
     pinnedItems: pinnedNavItems,
     moreWorkspaceItems,
-    adminPluginItems,
+    visibleAdminItems,
+    isAdminOrDev,
     isCustomized: navPinsCustomized,
     isPinned: isNavPinned,
     togglePin: toggleNavPin,
@@ -459,7 +472,18 @@ function AuthenticatedWorkspaceApp() {
   const [compatBannerDismissed, setCompatBannerDismissed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [scanInitialIntent, setScanInitialIntent] = useState<UserIntent | null>(null);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const intentScopeKey = getActiveServerUrl() || (typeof window !== 'undefined' ? window.location.origin : 'default');
+  const [pendingIntent, setPendingIntent] = useState<UserIntent | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return resolveIntentFromLocation() ?? loadPendingIntent(intentScopeKey);
+  });
+  const rememberPendingIntent = (next: UserIntent | null) => {
+    setPendingIntent(next);
+    if (next) savePendingIntent(next, intentScopeKey);
+    else clearPendingIntent(intentScopeKey);
+  };
   const inviteKey = `nebulaloom_pending_fed_join:${getActiveServerUrl()}`;
   const [pendingFedJoin, setPendingFedJoin] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -473,15 +497,6 @@ function AuthenticatedWorkspaceApp() {
       else window.sessionStorage.removeItem(inviteKey);
     } catch { /* in-memory state still works without storage */ }
   };
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    const incoming = teamInviteFromSearch(url.search);
-    if (incoming) {
-      rememberInvite(incoming);
-      for (const key of ['autoFedJoin','inviteCode','fedInvite']) url.searchParams.delete(key);
-      window.history.replaceState(window.history.state, '', url);
-    }
-  }, []);
   const clearInvitation = (dismiss = true) => {
     if (dismiss) setPendingFedJoin(null);
     try { window.sessionStorage.removeItem(inviteKey); } catch { /* storage unavailable */ }
@@ -503,23 +518,68 @@ function AuthenticatedWorkspaceApp() {
     setPendingProjectInvite(null);
     try { window.sessionStorage.removeItem(projectInviteKey); } catch { /* storage unavailable */ }
   };
+  // Capture incoming URL intents once on mount, persist across login/OAuth, and strip transient query params
   useEffect(() => {
     const url = new URL(window.location.href);
+    const incomingIntent = resolveIntentFromLocation();
+    const incomingTeam = teamInviteFromSearch(url.search);
     const incomingProj = projectInviteFromSearch(url.search);
-    if (incomingProj) {
-      rememberProjectInvite(incomingProj);
-      for (const key of ['projectInvite', 'projectCode']) url.searchParams.delete(key);
-      window.history.replaceState(window.history.state, '', url);
+    if (incomingIntent) {
+      rememberPendingIntent(incomingIntent);
+    }
+    if (incomingTeam) rememberInvite(incomingTeam);
+    if (incomingProj) rememberProjectInvite(incomingProj);
+    if (stripIntentParamsFromUrl(url)) {
+      try {
+        window.history.replaceState(window.history.state, '', url);
+      } catch {
+        // ignore restricted history environments
+      }
     }
   }, []);
+  // Resume persisted pending intent automatically once signed in (with 60s idempotency dedupe guard)
   useEffect(() => {
-    if (pendingProjectInvite && bootstrap?.principal && !bootstrap.principal.mustChangePassword) {
+    if (!bootstrap?.principal || bootstrap.principal.mustChangePassword) return;
+    if (pendingIntent) {
+      if (wasIntentRecentlyExecuted(pendingIntent.idempotencyKey)) {
+        rememberPendingIntent(null);
+        return;
+      }
+      markIntentExecuted(pendingIntent.idempotencyKey);
+      const next = pendingIntent;
+      rememberPendingIntent(null);
+      if (next.kind === 'join_team') {
+        rememberInvite(next.invite);
+        return;
+      }
+      if (next.kind === 'join_project') {
+        rememberProjectInvite(next.invite);
+        navigateTo('/projects');
+        return;
+      }
+      if (next.kind === 'add_contact' || next.kind === 'connect_site') {
+        setScanInitialIntent(next);
+        setScanOpen(true);
+        return;
+      }
+      if (next.kind === 'join_meeting') {
+        if (next.path.startsWith('/meet/')) window.location.assign(next.path);
+        else navigateTo(next.path);
+        return;
+      }
+      if (next.kind === 'open_doc') {
+        if (next.mode === 'public' && next.path.startsWith('/share/doc/')) window.location.assign(next.path);
+        else navigateTo(next.path);
+        return;
+      }
+    }
+    if (pendingProjectInvite) {
       const curBase = route.split('?')[0] ?? route;
       if (curBase !== '/projects') {
         navigateTo('/projects');
       }
     }
-  }, [pendingProjectInvite, bootstrap?.principal?.id]);
+  }, [pendingIntent, pendingProjectInvite, bootstrap?.principal?.id, bootstrap?.principal?.mustChangePassword]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [imUnreadTotal, setImUnreadTotal] = useState(0);
   const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
@@ -1202,7 +1262,7 @@ function AuthenticatedWorkspaceApp() {
   // Native Android hardware/gesture Back Button handler: closes overlays -> pops mobile chat -> returns Home -> double-back minimize
   const androidBackHandlerRef = useRef<() => void>(() => {});
   androidBackHandlerRef.current = () => {
-    if (scanOpen) { setScanOpen(false); return; }
+    if (scanOpen) { setScanOpen(false); setScanInitialIntent(null); return; }
     if (quickCreateOpen) { setQuickCreateOpen(false); return; }
     if (connDiagOpen) { setConnDiagOpen(false); return; }
     if (navContextMenu) { setNavContextMenu(null); return; }
@@ -1315,8 +1375,11 @@ function AuthenticatedWorkspaceApp() {
         reason={connectionError || undefined}
         canDismiss={Boolean(bootstrap && (!nativeClient || activeServerUrl))}
         onConnected={() => {
+          rememberPendingIntent(null);
           clearInvitation();
+          clearProjectInvite();
           setScanOpen(false);
+          setScanInitialIntent(null);
           setWorkspaceModalOpen(false);
           void stopNativeBackgroundPushSession();
           clearClientCache();
@@ -1341,7 +1404,7 @@ function AuthenticatedWorkspaceApp() {
     return (
       <div className="min-h-[100dvh] bg-slate-950 flex flex-col items-center justify-center gap-4 p-6 text-slate-400 text-sm safe-pt safe-pb">
         <NebulaLoomLogo size={48} className="animate-pulse" />
-        <div>{l('正在连接 NebulaLoom 微内核...', 'Connecting to NebulaLoom Microkernel...')}</div>
+        <div>{l('正在连接工作空间...', 'Connecting to workspace...')}</div>
         {activeServerUrl && (
           <div className="text-xs font-mono text-slate-500">{activeServerUrl}</div>
         )}
@@ -1368,6 +1431,12 @@ function AuthenticatedWorkspaceApp() {
         demoBanner={bootstrap.demoBanner ? localizeText(bootstrap.demoBanner) : null}
         noticeBanner={sessionExpiredNotice || null}
         invitation={pendingFedJoin || ''}
+        pendingIntent={pendingIntent}
+        onClearPendingIntent={() => {
+          rememberPendingIntent(null);
+          clearInvitation();
+          clearProjectInvite();
+        }}
         onInvitation={rememberInvite}
         initialUsername={lastKnownUsername || undefined}
         turnstile={bootstrap.turnstile}
@@ -1389,8 +1458,11 @@ function AuthenticatedWorkspaceApp() {
    * or HTTP status (never throws or shows error toasts even if offline or server returns 401/500).
    */
   const handleLogout = (options?: { notice?: string; openServerGate?: boolean }) => {
+    rememberPendingIntent(null);
     clearInvitation();
     clearProjectInvite();
+    setScanOpen(false);
+    setScanInitialIntent(null);
     setNotifications([]);
     setNotifOpen(false);
     siteAlerts.reset();
@@ -1532,7 +1604,7 @@ function AuthenticatedWorkspaceApp() {
   })();
 
   const isMoreWorkspaceActive = moreWorkspaceItems.some((item) => item.route === routePath);
-  const isAdminRouteActive = adminPluginItems.some((item) => item.route === routePath);
+  const isAdminRouteActive = visibleAdminItems.some((item) => item.route === routePath);
   const isOverflowRouteActive = !pinnedNavItems.some((item) => item.route === routePath);
 
   const shortRailLabel = (itemId: string, routeVal: string, fallback: string) => {
@@ -1688,10 +1760,10 @@ function AuthenticatedWorkspaceApp() {
     mobileDrawerOpen || !mobilePinnedSlice.some((item) => item.route === routePath);
 
   const scanTrigger = bootstrap.principal && (
-    <button type="button" onClick={() => setScanOpen(true)}
+    <button type="button" onClick={() => { setScanInitialIntent(null); setScanOpen(true); }}
       aria-label={l('扫一扫与我的名片', 'Scan QR and my card')} title={l('扫一扫与我的名片', 'Scan QR and my card')}
-      className="shrink-0 rounded-lg p-1.5 text-indigo-300 hover:bg-slate-800">
-      <ScanLine size={18} />
+      className="shrink-0 rounded-lg p-1.5 bg-slate-800/80 md:bg-transparent text-indigo-300 hover:bg-slate-800 cursor-pointer">
+      <ScanLine size={17} />
     </button>
   );
   const userInitials = (bootstrap.principal?.displayName || 'U').trim().slice(-2).toUpperCase();
@@ -1700,8 +1772,8 @@ function AuthenticatedWorkspaceApp() {
     <div className="nebulaloom-viewport-shell w-full flex flex-col md:flex-row bg-slate-950 text-slate-100 overflow-hidden">
       {/* ==================== Mobile Top Header Bar (< 768px) ==================== */}
       <header className="md:hidden safe-pt shrink-0 border-b border-slate-800 bg-slate-900/95 relative z-30">
-        <div className="h-12 px-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="h-12 px-2.5 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
@@ -2073,7 +2145,7 @@ function AuthenticatedWorkspaceApp() {
                 </>
               )}
 
-              {adminPluginItems.length > 0 && (
+              {visibleAdminItems.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -2081,16 +2153,18 @@ function AuthenticatedWorkspaceApp() {
                     className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
                     <span>
-                      {l(`管理与开发者 (${adminPluginItems.length})`, `Admin & Dev (${adminPluginItems.length})`)}
+                      {isAdminOrDev
+                        ? l(`管理与开发者 (${visibleAdminItems.length})`, `Admin & Dev (${visibleAdminItems.length})`)
+                        : l('个人与偏好', 'Preferences')}
                     </span>
-                    {navEditMode || sidebarAdminOpen || isAdminRouteActive ? (
+                    {navEditMode || sidebarAdminOpen || isAdminRouteActive || !isAdminOrDev ? (
                       <ChevronDown className="w-3.5 h-3.5" />
                     ) : (
                       <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive) &&
-                    adminPluginItems.map((item) => {
+                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive || !isAdminOrDev) &&
+                    visibleAdminItems.map((item) => {
                       const label = localizeNavLabel(item.id, item.label);
                       const badge = badgeForNavRoute(item.route);
                       return (
@@ -2441,7 +2515,7 @@ function AuthenticatedWorkspaceApp() {
                 </>
               )}
 
-              {adminPluginItems.length > 0 && (
+              {visibleAdminItems.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -2449,16 +2523,18 @@ function AuthenticatedWorkspaceApp() {
                     className="w-full flex items-center justify-between px-2 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
                     <span>
-                      {l(`管理与开发者 (${adminPluginItems.length})`, `Admin & Dev (${adminPluginItems.length})`)}
+                      {isAdminOrDev
+                        ? l(`管理与开发者 (${visibleAdminItems.length})`, `Admin & Dev (${visibleAdminItems.length})`)
+                        : l('个人与偏好', 'Preferences')}
                     </span>
-                    {navEditMode || sidebarAdminOpen || isAdminRouteActive ? (
+                    {navEditMode || sidebarAdminOpen || isAdminRouteActive || !isAdminOrDev ? (
                       <ChevronDown className="w-3.5 h-3.5" />
                     ) : (
                       <ChevronRight className="w-3.5 h-3.5" />
                     )}
                   </button>
-                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive) &&
-                    adminPluginItems.map((item) => {
+                  {(navEditMode || sidebarAdminOpen || isAdminRouteActive || !isAdminOrDev) &&
+                    visibleAdminItems.map((item) => {
                       const label = localizeNavLabel(item.id, item.label);
                       const badge = badgeForNavRoute(item.route);
                       return (
@@ -2882,18 +2958,32 @@ function AuthenticatedWorkspaceApp() {
                 </div>
               )}
 
-              {/* Unpinned Admin & Developer Tools (All Pinnable Too!) */}
-              {adminPluginItems.length > 0 && (
+              {/* Unpinned Admin & Developer Tools (Role-scoped & collapsed by default for calm UX) */}
+              {visibleAdminItems.length > 0 && (
                 <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-400">
-                      {navEditMode
-                        ? l('管理与开发者（同样可固定到左侧）', 'Admin & Dev (also pinnable)')
-                        : l('管理与开发者', 'Admin & Developer')}
+                  <button
+                    type="button"
+                    onClick={() => setSidebarAdminOpen((v) => !v)}
+                    className="w-full flex items-center justify-between text-left cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-semibold text-slate-400 group-hover:text-slate-200">
+                      {isAdminOrDev
+                        ? navEditMode
+                          ? l(`管理与开发者 (${visibleAdminItems.length}，可固定)`, `Admin & Dev (${visibleAdminItems.length}, pinnable)`)
+                          : l(`管理与开发者 (${visibleAdminItems.length})`, `Admin & Developer (${visibleAdminItems.length})`)
+                        : l('个人与偏好', 'Preferences')}
                     </span>
-                  </div>
+                    {isAdminOrDev && (
+                      navEditMode || sidebarAdminOpen || isAdminRouteActive ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                      )
+                    )}
+                  </button>
+                  {(!isAdminOrDev || navEditMode || sidebarAdminOpen || isAdminRouteActive) && (
                   <div className="grid grid-cols-2 gap-1.5">
-                    {adminPluginItems.map((item) => {
+                    {visibleAdminItems.map((item) => {
                       const active = routePath === item.route;
                       const label = localizeNavLabel(item.id, item.label);
                       const badge = badgeForNavRoute(item.route);
@@ -2948,10 +3038,11 @@ function AuthenticatedWorkspaceApp() {
                       );
                     })}
                   </div>
+                  )}
                 </div>
               )}
 
-              {moreWorkspaceItems.length === 0 && adminPluginItems.length === 0 && (
+              {moreWorkspaceItems.length === 0 && visibleAdminItems.length === 0 && (
                 <div className="py-3 text-center text-[11px] text-slate-400">
                   {l('全部应用均已固定在左侧导航栏', 'All apps are currently pinned to the sidebar')}
                 </div>
@@ -3450,6 +3541,7 @@ function AuthenticatedWorkspaceApp() {
                 imUnreadTotal={imUnreadTotal}
                 onNavigate={(r) => navigateTo(r)}
                 onOpenSearch={() => setSearchOpen(true)}
+                onOpenScan={() => { setScanInitialIntent(null); setScanOpen(true); }}
               />
             </div>
           )}
@@ -3726,7 +3818,7 @@ function AuthenticatedWorkspaceApp() {
                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-indigo-500/15 text-left text-xs font-semibold text-indigo-300 cursor-pointer"
               >
                 <Briefcase className="w-4 h-4 text-indigo-400 shrink-0" />
-                <span>{l('新建 / 进入跨站项目空间', 'Cross-Site Project Spaces')}</span>
+                <span>{l('项目协作空间', 'Project Spaces')}</span>
               </button>
               <button
                 type="button"
@@ -3785,12 +3877,53 @@ function AuthenticatedWorkspaceApp() {
         )}
 
         {scanOpen && bootstrap.principal && (
-          <ScanDialog key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}`}
+          <ScanDialog key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}:${scanInitialIntent?.idempotencyKey ?? 'manual'}`}
             principal={bootstrap.principal} home={bootstrap.localDomain}
-            onClose={() => setScanOpen(false)}
-            onTeam={invite => { setScanOpen(false); setPendingFedJoin(invite); }}
-            onProject={invite => { setScanOpen(false); rememberProjectInvite(invite); navigateTo('/projects'); }}
-            onSuccess={message => { setScanOpen(false); showToast(message); }} />
+            initialIntent={scanInitialIntent}
+            onClose={() => { setScanOpen(false); setScanInitialIntent(null); }}
+            onTeam={invite => { setScanOpen(false); setScanInitialIntent(null); setPendingFedJoin(invite); }}
+            onProject={invite => { setScanOpen(false); setScanInitialIntent(null); rememberProjectInvite(invite); navigateTo('/projects'); }}
+            onMeeting={path => {
+              setScanOpen(false);
+              setScanInitialIntent(null);
+              if (path.startsWith('/meet/')) window.location.assign(path);
+              else navigateTo(path);
+            }}
+            onOpenDoc={(path, mode) => {
+              setScanOpen(false);
+              setScanInitialIntent(null);
+              if (mode === 'public' && path.startsWith('/share/doc/')) window.location.assign(path);
+              else navigateTo(path);
+            }}
+            onConnectSite={(serverUrl, domain) => {
+              setScanOpen(false);
+              setScanInitialIntent(null);
+              try {
+                const profile = saveServerProfile({ name: domain, url: serverUrl });
+                setActiveServerId(profile.id);
+                rememberPendingIntent(null);
+                clearInvitation();
+                clearProjectInvite();
+                setWorkspaceModalOpen(false);
+                stopRealtimeSyncEngine();
+                void stopNativeBackgroundPushSession();
+                clearClientCache();
+                setConnectionError('');
+                setBootstrap(null);
+                setRoute('/home');
+                setMountedTabs({ '/home': true });
+                setNotifications([]);
+                setImUnreadTotal(0);
+                setActiveTytalkSession(null);
+                setActiveP2pSession(null);
+                setIncomingCall(null);
+                setServerGeneration((g) => g + 1);
+                showToast(l(`正在连接到站点 ${domain}`, `Connecting to ${domain}`));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : l('切换站点失败', 'Failed to switch site'), 'error');
+              }
+            }}
+            onSuccess={message => { setScanOpen(false); setScanInitialIntent(null); showToast(message); }} />
         )}
         <WorkspaceSwitcherModal
           key={String(workspaceModalOpen)}

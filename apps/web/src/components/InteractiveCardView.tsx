@@ -18,6 +18,25 @@ const TONE_BADGE: Record<string, string> = {
   danger: 'bg-rose-500/20 text-rose-300 border border-rose-500/40',
 };
 
+function friendlyCardSource(pluginId: string, l: (zh: string, en: string) => string): string {
+  const map: Record<string, [string, string]> = {
+    'official.docs': ['知识库文档', 'Docs'],
+    'official.rtc-tytalk': ['TyTalk 会议', 'TyTalk Meeting'],
+    'official.rtc-p2p': ['音视频通话', 'Audio/Video Call'],
+    'official.tasks': ['待办任务', 'Tasks'],
+    'official.oa-approval': ['审批', 'Approvals'],
+    'official.calendar': ['团队日历', 'Calendar'],
+    'official.minutes': ['会议纪要', 'Meeting Minutes'],
+    'official.openclaw': ['AI 助手', 'AI Assistant'],
+    'official.base': ['多维表格', 'Tables'],
+    'official.im': ['团队消息', 'Messages'],
+    'official.mail': ['团队邮箱', 'Mail'],
+    'official.automation': ['自动化流', 'Automation'],
+  };
+  const hit = map[pluginId];
+  return hit ? l(hit[0], hit[1]) : pluginId;
+}
+
 export function InteractiveCardView({
   card,
   onActionDone,
@@ -135,7 +154,7 @@ export function InteractiveCardView({
           return null;
         })}
         <div className="text-[10px] text-slate-500 pt-1">
-          {l(`A2UI/v1 · 来源插件：${card.sourcePluginId}`, `A2UI/v1 · Plugin: ${card.sourcePluginId}`)}
+          {l(`来源：${friendlyCardSource(card.sourcePluginId, l)}`, `From: ${friendlyCardSource(card.sourcePluginId, l)}`)}
         </div>
       </div>
     </div>

@@ -176,8 +176,8 @@ export function DesktopUpdateBanner() {
               <ShieldCheck className="w-3 h-3 text-emerald-400" />
               {updater.status === 'installing'
                 ? updater.platformKind === 'android'
-                  ? l('SHA-256 校验与调起安装中', 'Verifying SHA-256...')
-                  : l('Ed25519 签名校验中', 'Verifying Ed25519 signature')
+                  ? l('安装包完整性校验与安装中', 'Verifying package integrity...')
+                  : l('正在校验安装包安全签名', 'Verifying security signature')
                 : updater.totalBytes > 0
                   ? `${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}`
                   : formatBytes(updater.downloadedBytes)}

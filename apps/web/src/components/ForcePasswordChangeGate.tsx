@@ -165,7 +165,7 @@ export function ForcePasswordChangeGate({
         <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-400">
           <span className="inline-flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            {l('scrypt 加密存储 · 操作写入防篡改审计链', 'scrypt hashed · tamper-evident audit log')}
+            {l('安全加密存储 · 操作全程受保护', 'Securely encrypted · Protected by audit log')}
           </span>
           <button
             type="button"

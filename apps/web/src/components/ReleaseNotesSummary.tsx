@@ -41,12 +41,12 @@ export function ReleaseNotesSummary({
   const fallbackText =
     platformKind === 'android'
       ? l(
-          '包含体验优化与问题修复，支持应用内直接下载并完成 SHA-256 校验安装。',
-          'Includes improvements and fixes with SHA-256 verified in-app APK install.'
+          '包含体验优化与问题修复，支持应用内直接下载并自动校验安装。',
+          'Includes improvements and fixes with verified in-app APK install.'
         )
       : l(
-          '包含体验优化与功能更新，支持应用内 Ed25519 加密验签一键升级。',
-          'Includes improvements and fixes with Ed25519-verified in-app update.'
+          '包含体验优化与功能更新，支持应用内安全验签一键升级。',
+          'Includes improvements and fixes with verified in-app update.'
         );
 
   return (

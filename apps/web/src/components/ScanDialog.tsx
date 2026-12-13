@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, QrCode, X } from 'lucide-react';
 import { invokePluginAction, type Principal } from '../api';
 import { useI18n } from '../i18n';
-import { parseScan, verifiedUser, type ScanTarget, type ContactLookup } from '../lib/scan';
+import { parseScan, verifiedUser, type ContactLookup } from '../lib/scan';
+import {
+  describeIntentForUser,
+  resolveIntentFromInput,
+  type UserIntent,
+} from '../lib/intent-router';
 import { ScanQr } from './ScanQr';
 
 const button =
@@ -12,16 +17,24 @@ const primary = 'w-full rounded-xl bg-indigo-600 px-3 py-3 text-white disabled:o
 export function ScanDialog({
   principal,
   home,
+  initialIntent = null,
   onClose,
   onTeam,
   onProject,
+  onMeeting,
+  onOpenDoc,
+  onConnectSite,
   onSuccess,
 }: {
   principal: Principal;
   home?: string;
+  initialIntent?: UserIntent | null;
   onClose: () => void;
   onTeam: (invite: string) => void;
   onProject?: (invite: string) => void;
+  onMeeting?: (path: string) => void;
+  onOpenDoc?: (path: string, mode: 'public' | 'workspace') => void;
+  onConnectSite?: (serverUrl: string, domain: string) => void;
   onSuccess: (message: string) => void;
 }) {
   const { l } = useI18n();
@@ -33,7 +46,7 @@ export function ScanDialog({
   const [camera, setCamera] = useState(false);
   const [text, setText] = useState('');
   const [card, setCard] = useState('');
-  const [target, setTarget] = useState<ScanTarget | null>(null);
+  const [target, setTarget] = useState<UserIntent | null>(initialIntent);
   const [lookup, setLookup] = useState<ContactLookup>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,13 +74,16 @@ export function ScanDialog({
 
   function review(value: string) {
     stop();
-    const parsed = parseScan(value);
+    const parsed = resolveIntentFromInput(
+      value,
+      typeof window !== 'undefined' ? window.location.origin : undefined
+    );
     setError(
       parsed
         ? ''
         : l(
-            '不支持此内容。仅识别团队邀请、项目空间邀请和个人名片，未打开任何链接。',
-            'Unsupported code. Only team invites, project invites, and contact cards are accepted. No link was opened.',
+            '未识别到支持的邀请、名片、会议、文档或站点链接，未打开任何外部地址。',
+            'Unsupported code. Only team/project invites, contact cards, meeting/doc links, and site links are accepted. No external link was opened.',
           ),
     );
     setTarget(parsed);
@@ -205,8 +221,8 @@ export function ScanDialog({
         lookup
           ? l('无法确认申请结果，请查看通讯录。', 'Request status unknown. Check Contacts.')
           : l(
-              '核实失败，请检查账号和站点互联设置。',
-              'Could not verify. Check the account and federation settings.',
+              '暂无法核实该账号，请确认对方账号无误或稍后重试。',
+              'Could not verify this account. Check the handle and try again.',
             ),
       );
     } finally {
@@ -256,31 +272,69 @@ export function ScanDialog({
             )}
           </p>
         </div>
-      ) : target ? (
+      ) : target ? (() => {
+        const desc = describeIntentForUser(target, l);
+        return (
         <div className="space-y-3 break-all">
-          <p className="text-slate-400">
-            {target.kind === 'team'
-              ? l('团队邀请', 'Team invitation')
-              : target.kind === 'project'
-                ? l('项目空间邀请', 'Project invitation')
-                : l('个人名片', 'Contact card')}
-          </p>
-          {target.kind === 'team' ? (
+          <p className="text-xs font-medium text-indigo-300">{desc.badge}</p>
+          {target.kind === 'join_team' ? (
             <>
-              <p>{target.domain || home || l('当前站点', 'Current site')}</p>
+              <p className="text-base font-semibold text-white">{desc.title}</p>
+              <p className="text-slate-400">{target.domain || home || l('当前团队空间', 'Current site')}</p>
               <button className={primary} onClick={() => onTeam(target.invite)}>
-                {l('核实并预览团队', 'Verify and preview team')}
+                {desc.actionLabel}
               </button>
             </>
-          ) : target.kind === 'project' ? (
+          ) : target.kind === 'join_project' ? (
             <>
-              <p>{target.domain || home || l('当前站点', 'Current site')}</p>
+              <p className="text-base font-semibold text-white">{desc.title}</p>
+              <p className="text-slate-400">{target.domain || home || l('当前团队空间', 'Current site')}</p>
               <p className="font-mono text-xs text-emerald-300">{target.invite}</p>
               <button
                 className={primary}
                 onClick={() => (onProject ? onProject(target.invite) : onTeam(target.invite))}
               >
-                {l('核实并预览项目空间', 'Verify and preview project')}
+                {desc.actionLabel}
+              </button>
+            </>
+          ) : target.kind === 'join_meeting' ? (
+            <>
+              <p className="text-base font-semibold text-white">{desc.title}</p>
+              <p className="text-slate-400">{desc.subtitle}</p>
+              <button
+                className={primary}
+                onClick={() => {
+                  if (onMeeting) onMeeting(target.path);
+                  else window.location.assign(target.path);
+                }}
+              >
+                {desc.actionLabel}
+              </button>
+            </>
+          ) : target.kind === 'open_doc' ? (
+            <>
+              <p className="text-base font-semibold text-white">{desc.title}</p>
+              <p className="text-slate-400">{desc.subtitle}</p>
+              <button
+                className={primary}
+                onClick={() => {
+                  if (onOpenDoc) onOpenDoc(target.path, target.mode);
+                  else window.location.assign(target.path);
+                }}
+              >
+                {desc.actionLabel}
+              </button>
+            </>
+          ) : target.kind === 'connect_site' ? (
+            <>
+              <p className="text-base font-semibold text-white">{desc.title}</p>
+              <p className="font-mono text-xs text-emerald-300">{target.serverUrl}</p>
+              <p className="text-slate-400">{desc.subtitle}</p>
+              <button
+                className={primary}
+                onClick={() => onConnectSite?.(target.serverUrl, target.domain)}
+              >
+                {desc.actionLabel}
               </button>
             </>
           ) : (
@@ -327,12 +381,13 @@ export function ScanDialog({
             </>
           )}
         </div>
-      ) : (
+        );
+      })() : (
         <div className="space-y-3">
           <p className="text-slate-400">
             {l(
-              '识别团队邀请、项目空间邀请或个人名片。图片仅在本机处理。',
-              'Scan a team invite, project invite, or contact card. Images stay on this device.',
+              '支持团队邀请、项目邀请、个人名片、会议/文档链接与站点连接。图片仅在本机识别。',
+              'Supports team/project invites, contact cards, meeting/doc links, and site links. Images stay on this device.',
             )}
           </p>
           <video

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  Briefcase,
   Calendar,
   CheckSquare,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   PinOff,
   Puzzle,
   RefreshCw,
+  ScanLine,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -28,7 +30,14 @@ import {
   Video,
   Webhook,
 } from 'lucide-react';
-import { invokePluginAction, type BootstrapData, type NavItem } from '../api';
+import {
+  invokePluginAction,
+  listProjectsApi,
+  type BootstrapData,
+  type JoinedRemoteProject,
+  type NavItem,
+  type ProjectSummary,
+} from '../api';
 import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { getIntlLocaleTag, useI18n } from '../i18n';
 import { useCategorizedNavigation } from '../lib/nav-preferences';
@@ -84,6 +93,9 @@ function appTileVisual(icon: string, route: string): {
   tint: string;
   ring: string;
 } {
+  if (icon === 'briefcase' || route === '/projects') {
+    return { Icon: Briefcase, tint: 'bg-indigo-500/15 text-indigo-400', ring: 'hover:border-indigo-500/40' };
+  }
   if (icon === 'message-square' || route === '/im') {
     return { Icon: MessageSquare, tint: 'bg-indigo-500/15 text-indigo-400', ring: 'hover:border-indigo-500/40' };
   }
@@ -138,6 +150,8 @@ interface HomeDashboardSnapshot {
   docs: DocLite[];
   meetings: MeetingLite[];
   channels: ChannelLite[];
+  projects?: ProjectSummary[];
+  remoteProjects?: JoinedRemoteProject[];
 }
 
 export function HomeDashboardView({
@@ -146,6 +160,7 @@ export function HomeDashboardView({
   isActive = true,
   imUnreadTotal = 0,
   onNavigate,
+  onOpenScan,
 }: {
   bootstrap: BootstrapData;
   realtimeTick: number;
@@ -153,6 +168,7 @@ export function HomeDashboardView({
   imUnreadTotal?: number;
   onNavigate: (route: string) => void;
   onOpenSearch: () => void;
+  onOpenScan?: () => void;
 }) {
   const { locale, isZh, l, localizeNavLabel, localizeText } = useI18n();
   const currentUserId = bootstrap.principal?.id;
@@ -161,7 +177,8 @@ export function HomeDashboardView({
     activeRtcRoute,
     pinnedItems,
     moreWorkspaceItems,
-    adminPluginItems,
+    visibleAdminItems,
+    isAdminOrDev,
     isCustomized,
     isPinned,
     togglePin,
@@ -174,9 +191,12 @@ export function HomeDashboardView({
   const [docs, setDocs] = useState<DocLite[]>(() => cachedSnap?.docs ?? []);
   const [meetings, setMeetings] = useState<MeetingLite[]>(() => cachedSnap?.meetings ?? []);
   const [channels, setChannels] = useState<ChannelLite[]>(() => cachedSnap?.channels ?? []);
+  const [projects, setProjects] = useState<ProjectSummary[]>(() => cachedSnap?.projects ?? []);
+  const [remoteProjects, setRemoteProjects] = useState<JoinedRemoteProject[]>(() => cachedSnap?.remoteProjects ?? []);
   const [loading, setLoading] = useState(!cachedSnap);
-  const [inboxTab, setInboxTab] = useState<'unread' | 'tasks' | 'approvals'>('unread');
+  const [inboxTab, setInboxTab] = useState<'unread' | 'projects' | 'tasks' | 'approvals'>('unread');
   const [showAllApps, setShowAllApps] = useState(false);
+  const [showAdminTools, setShowAdminTools] = useState(false);
   const [editingPins, setEditingPins] = useState(false);
   const dirtyWhileHiddenRef = useRef(false);
   const hasLoadedOnceRef = useRef(false);
@@ -187,7 +207,7 @@ export function HomeDashboardView({
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes] = await Promise.all([
+      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes, projectsRes] = await Promise.all([
         isEnabled('official.im')
           ? invokePluginAction<{ channels: ChannelLite[] }>('official.im', 'list_channels').catch(() => null)
           : null,
@@ -206,12 +226,15 @@ export function HomeDashboardView({
         isEnabled('official.rtc-p2p')
           ? invokePluginAction<{ meetings: MeetingLite[] }>('official.rtc-p2p', 'list_meetings').catch(() => null)
           : null,
+        listProjectsApi('active').catch(() => null),
       ]);
 
       const nextChannels = imRes?.result?.channels ?? channels;
       const nextTasks = tasksRes?.result?.tasks ?? tasks;
       const nextApprovals = oaRes?.result?.approvals ?? approvals;
       const nextDocs = docsRes?.result?.docs ?? docs;
+      const nextProjects = projectsRes?.projects ?? projects;
+      const nextRemoteProjects = projectsRes?.remoteProjects ?? remoteProjects;
       const mergedMeetings: MeetingLite[] = [
         ...(p2pRes?.result?.meetings ?? []),
         ...(rtcRes?.result?.meetings ?? []),
@@ -220,6 +243,10 @@ export function HomeDashboardView({
       if (tasksRes?.result?.tasks) setTasks(nextTasks);
       if (oaRes?.result?.approvals) setApprovals(nextApprovals);
       if (docsRes?.result?.docs) setDocs(nextDocs);
+      if (projectsRes) {
+        setProjects(nextProjects);
+        setRemoteProjects(nextRemoteProjects);
+      }
       setMeetings(mergedMeetings);
       writeHotCache<HomeDashboardSnapshot>(
         'home:dashboard',
@@ -229,6 +256,8 @@ export function HomeDashboardView({
           approvals: nextApprovals,
           docs: nextDocs,
           meetings: mergedMeetings,
+          projects: nextProjects,
+          remoteProjects: nextRemoteProjects,
         },
         currentUserId
       );
@@ -386,13 +415,14 @@ export function HomeDashboardView({
     );
   };
 
-  const totalExtraCount = moreWorkspaceTiles.length + adminPluginItems.length;
+  const totalProjectsCount = projects.length + remoteProjects.length;
+  const totalExtraCount = moreWorkspaceTiles.length + visibleAdminItems.length;
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-5">
+    <div className="h-full overflow-y-auto overflow-x-hidden">
+      <div className="p-3 sm:p-6 max-w-5xl mx-auto space-y-4 sm:space-y-5">
         {/* 1. Compact Greeting & Inline Live Status Strip */}
-        <section className="rounded-2xl border border-slate-800/90 bg-slate-900/70 px-5 py-4 space-y-3.5 shadow-sm">
+        <section className="rounded-2xl border border-slate-800/90 bg-slate-900/70 px-4 sm:px-5 py-4 space-y-3.5 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[11px] text-slate-400">{dateLabel}</div>
@@ -403,12 +433,12 @@ export function HomeDashboardView({
               </h1>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               {isEnabled('official.im') && (
                 <button
                   type="button"
                   onClick={() => onNavigate('/im')}
-                  className="keep-white inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-sm cursor-pointer"
+                  className="keep-white inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-sm cursor-pointer"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   {l('发消息', 'Chat')}
@@ -418,12 +448,22 @@ export function HomeDashboardView({
                 <button
                   type="button"
                   onClick={() => onNavigate(activeRtcRoute)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 cursor-pointer"
                 >
                   <Video className="w-3.5 h-3.5" />
                   {activeRtcRoute === '/tytalk'
                     ? l('TyTalk 会议', 'TyTalk Meet')
                     : l('开会议', 'Meet')}
+                </button>
+              )}
+              {onOpenScan && (
+                <button
+                  type="button"
+                  onClick={onOpenScan}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-semibold text-indigo-300 cursor-pointer"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  {l('扫一扫', 'Scan')}
                 </button>
               )}
               <button
@@ -449,6 +489,18 @@ export function HomeDashboardView({
               <span>{l('未读消息', 'Unread')}</span>
               <span className={`font-semibold ${effectiveUnread > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
                 {effectiveUnread}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('/projects')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800/80 text-slate-300 transition cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{l('我的项目', 'Projects')}</span>
+              <span className={`font-semibold ${totalProjectsCount > 0 ? 'text-indigo-300' : 'text-slate-400'}`}>
+                {totalProjectsCount}
               </span>
             </button>
 
@@ -506,6 +558,15 @@ export function HomeDashboardView({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setInboxTab('projects')}
+                  className={`px-2.5 sm:px-3 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    inboxTab === 'projects' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {l('我的项目', 'Projects')} ({totalProjectsCount})
+                </button>
+                <button
+                  type="button"
                   onClick={() => setInboxTab('tasks')}
                   className={`px-2.5 sm:px-3 py-1 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     inboxTab === 'tasks' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -528,7 +589,13 @@ export function HomeDashboardView({
                 type="button"
                 onClick={() =>
                   onNavigate(
-                    inboxTab === 'unread' ? '/im' : inboxTab === 'tasks' ? '/tasks' : '/oa'
+                    inboxTab === 'unread'
+                      ? '/im'
+                      : inboxTab === 'projects'
+                        ? '/projects'
+                        : inboxTab === 'tasks'
+                          ? '/tasks'
+                          : '/oa'
                   )
                 }
                 className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
@@ -571,6 +638,58 @@ export function HomeDashboardView({
                 {channels.length === 0 && (
                   <div className="text-xs text-slate-500 py-8 text-center">
                     {l('暂无会话记录', 'No conversations yet')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {inboxTab === 'projects' && (
+              <div className="space-y-1.5">
+                {projects.slice(0, 5).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onNavigate(`/projects?projectId=${encodeURIComponent(p.id)}`)}
+                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-white truncate">{p.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {p.counts.memberCount} {l('成员', 'members')} · {p.counts.docCount} {l('资料', 'docs')} · {p.counts.taskCount} {l('待办', 'tasks')}
+                      </div>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  </button>
+                ))}
+                {remoteProjects.slice(0, Math.max(0, 6 - Math.min(projects.length, 5))).map((rp) => (
+                  <button
+                    key={rp.id}
+                    type="button"
+                    onClick={() => onNavigate('/projects')}
+                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-white truncate">{rp.remoteProjectName}</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-300 shrink-0">
+                          {l('外部协作', 'Partner')}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">{rp.remoteDomain}</div>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  </button>
+                ))}
+                {totalProjectsCount === 0 && (
+                  <div className="text-xs text-slate-500 py-8 text-center space-y-2">
+                    <div>{l('暂无协作项目', 'No active projects yet')}</div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/projects')}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/35 text-indigo-300 font-medium cursor-pointer"
+                    >
+                      {l('去创建或加入项目', 'Create or Join Project')}
+                    </button>
                   </div>
                 )}
               </div>
@@ -811,33 +930,52 @@ export function HomeDashboardView({
                 </div>
               )}
 
-              {adminPluginItems.length > 0 && (
+              {visibleAdminItems.length > 0 && (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-slate-500">
-                      {l('管理与开发者工具', 'Admin & Developer Tools')}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => onNavigate('/plugins')}
-                      className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                      onClick={() => setShowAdminTools((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-300 cursor-pointer"
                     >
-                      {l('管理插件', 'Manage Plugins')} →
+                      <span>
+                        {isAdminOrDev
+                          ? l(`管理与开发者工具 (${visibleAdminItems.length})`, `Admin & Developer Tools (${visibleAdminItems.length})`)
+                          : l('个人与偏好', 'Preferences')}
+                      </span>
+                      {isAdminOrDev && (
+                        showAdminTools || editingPins ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )
+                      )}
                     </button>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                    {adminPluginItems.map((item) =>
-                      renderAppTile(
-                        {
-                          id: item.id,
-                          label: localizeNavLabel(item.id, item.label),
-                          route: item.route,
-                          icon: item.icon,
-                        },
-                        { pinnable: true, muted: true }
-                      )
+                    {isAdminOrDev && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/plugins')}
+                        className="text-[11px] text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        {l('管理插件', 'Manage Plugins')} →
+                      </button>
                     )}
                   </div>
+                  {(!isAdminOrDev || showAdminTools || editingPins) && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                      {visibleAdminItems.map((item) =>
+                        renderAppTile(
+                          {
+                            id: item.id,
+                            label: localizeNavLabel(item.id, item.label),
+                            route: item.route,
+                            icon: item.icon,
+                          },
+                          { pinnable: true, muted: true }
+                        )
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

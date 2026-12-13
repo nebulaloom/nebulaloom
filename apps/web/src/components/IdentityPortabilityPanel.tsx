@@ -231,12 +231,12 @@ export function IdentityPortabilityPanel({
         <div>
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-emerald-400" />
-            {l('个人身份关联、跨站迁移与关系恢复（v2.1）', 'Personal Identity Linking, Portability & Recovery')}
+            {l('个人身份关联与关系恢复', 'Personal Identity Linking & Recovery')}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
             {l(
-              '不凭邮箱自动合并账号；支持双向控制权证明关联多站账号，并导出纯个人恢复密钥包——即便离职或原公司站点停服，仍可向原个人好友加密验证并恢复联系（绝不带走企业数据）。',
-              'Never auto-merges by email. Link accounts via mutual proof-of-control and export an offline Ed25519 personal recovery kit (zero enterprise data) to reconnect with contacts after departure or server shutdown.'
+              '不凭邮箱自动合并账号；支持确认关联多站账号，并导出纯个人恢复密钥包——即便离职或原站点停服，仍可向原个人好友核实并恢复联系（绝不带走企业数据）。',
+              'Never auto-merges by email. Link accounts across sites with mutual verification and export an offline personal recovery kit (zero enterprise data) to reconnect with contacts anytime.'
             )}
           </p>
         </div>

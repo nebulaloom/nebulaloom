@@ -12,6 +12,7 @@ import {
   Sparkles,
   Sun,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -27,6 +28,7 @@ import { LocaleSelector } from '../components/LocaleSelector';
 import { ClientUpdateStrip } from '../components/ClientUpdateStrip';
 import { TurnstileWidget, isWebTurnstileSupported } from '../components/TurnstileWidget';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
+import { describeIntentForUser, type UserIntent } from '../lib/intent-router';
 import { getActiveServerProfile, getActiveServerUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
@@ -41,6 +43,8 @@ export function AuthGate({
   noticeBanner = null,
   initialUsername,
   invitation = '',
+  pendingIntent = null,
+  onClearPendingIntent,
   onInvitation,
   turnstile,
   oauthProviders,
@@ -55,6 +59,8 @@ export function AuthGate({
   noticeBanner?: string | null;
   initialUsername?: string;
   invitation?: string;
+  pendingIntent?: UserIntent | null;
+  onClearPendingIntent?: () => void;
   onInvitation?: (value: string) => void;
   turnstile?: {
     enabled: boolean;
@@ -78,7 +84,13 @@ export function AuthGate({
     requiresSetupAdmin ? (isEn ? 'Super Admin' : '超级管理员') : ''
   );
   const [password, setPassword] = useState('');
-  const [orgMode, setOrgMode] = useState<SignupOrgMode>(invitation ? 'join' : 'create');
+  const [orgMode, setOrgMode] = useState<SignupOrgMode>(
+    invitation
+      ? 'join'
+      : pendingIntent && (pendingIntent.kind === 'join_project' || pendingIntent.kind === 'add_contact' || pendingIntent.kind === 'open_doc')
+        ? 'none'
+        : 'create'
+  );
   const [orgName, setOrgName] = useState('');
   const [inviteCode, setInviteCode] = useState(invitation);
   const [fedHomeDomain, setFedHomeDomain] = useState(() => {
@@ -301,7 +313,7 @@ export function AuthGate({
 
   return (
     <div
-      className={`min-h-[100dvh] bg-slate-950 flex items-center justify-center p-4 sm:p-6 safe-pt safe-pb ${
+      className={`min-h-[100dvh] bg-slate-950 flex items-center justify-center p-3 sm:p-6 safe-pt safe-pb overflow-x-hidden ${
         macDesktop ? 'pt-12' : ''
       }`}
     >
@@ -312,7 +324,7 @@ export function AuthGate({
           className="fixed top-0 inset-x-0 h-10 z-30"
         />
       )}
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-6 sm:p-7 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-7 shadow-2xl">
         <div className="flex items-start justify-between gap-3 mb-5">
           <div className="flex items-center gap-3">
             <NebulaLoomLogo size={42} className="shadow-lg rounded-xl" />
@@ -350,6 +362,31 @@ export function AuthGate({
             <LocaleSelector align="right" compact />
           </div>
         </div>
+
+        {pendingIntent && !requiresSetupAdmin && (() => {
+          const desc = describeIntentForUser(pendingIntent, l);
+          return (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-indigo-500/12 border border-indigo-500/35 flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[11px] font-semibold text-indigo-300">
+                  {desc.badge} · {l('登录后自动继续', 'Continues automatically after sign-in')}
+                </div>
+                <div className="text-xs font-medium text-white truncate">{desc.title}</div>
+                <div className="text-[11px] text-slate-400">{desc.subtitle}</div>
+              </div>
+              {onClearPendingIntent && (
+                <button
+                  type="button"
+                  onClick={onClearPendingIntent}
+                  aria-label={l('取消待继续操作', 'Dismiss pending action')}
+                  className="p-1 rounded-md text-slate-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {noticeBanner && (
           <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 leading-relaxed">
@@ -472,7 +509,7 @@ export function AuthGate({
                       )}
                       <span className="truncate">
                         {guestBusy
-                          ? l('正在为您分配独立沙箱空间...', 'Setting up your workspace...')
+                          ? l('正在准备体验空间...', 'Setting up your workspace...')
                           : l('一键免注册体验（独立空间）', 'Try Without Sign-Up')}
                       </span>
                     </button>
@@ -703,7 +740,7 @@ export function AuthGate({
 
               <div>
                 <label className="block text-xs text-slate-300 mb-1">
-                  {l('密码（至少 6 位，scrypt 加密存储）', 'Password (min 6 characters)')}
+                  {l('密码（至少 6 位）', 'Password (min 6 characters)')}
                 </label>
                 <input
                   type="password"
@@ -730,7 +767,7 @@ export function AuthGate({
                     <button
                       type="button"
                       onClick={() => {setOrgMode('create'); onInvitation?.('');}}
-                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                      className={`py-1 px-1 rounded-md font-medium truncate cursor-pointer transition ${
                         orgMode === 'create'
                           ? 'bg-indigo-600 text-white'
                           : 'text-slate-400 hover:text-slate-200'
@@ -741,7 +778,7 @@ export function AuthGate({
                     <button
                       type="button"
                       onClick={() => {setOrgMode('join'); onInvitation?.(inviteCode);}}
-                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                      className={`py-1 px-1 rounded-md font-medium truncate cursor-pointer transition ${
                         orgMode === 'join'
                           ? 'bg-emerald-600 text-white'
                           : 'text-slate-400 hover:text-slate-200'
@@ -752,13 +789,13 @@ export function AuthGate({
                     <button
                       type="button"
                       onClick={() => {setOrgMode('none'); onInvitation?.('');}}
-                      className={`py-1 rounded-md font-medium cursor-pointer transition ${
+                      className={`py-1 px-1 rounded-md font-medium truncate cursor-pointer transition ${
                         orgMode === 'none'
                           ? 'bg-slate-700 text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      {l('暂不建组织', 'Skip for Now')}
+                      {l('暂不建组织', 'Skip')}
                     </button>
                   </div>
 
@@ -788,8 +825,8 @@ export function AuthGate({
                   {orgMode === 'none' && (
                     <p className="text-[11px] text-slate-400">
                       {l(
-                        '仅注册个人账号，稍后可随时输入邀请码/跨站邀请加入任意组织或创建自己的组织。',
-                        'Create a personal account first — join any local or federated org or create one later.'
+                        '先创建个人账号，之后随时可加入团队、协作项目或创建自己的团队。',
+                        'Create a personal account first — join any team or project, or create your own later.'
                       )}
                     </p>
                   )}

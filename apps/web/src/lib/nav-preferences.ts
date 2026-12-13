@@ -64,16 +64,48 @@ export const BUILTIN_ADMIN_NAV_ITEMS: NavItem[] = [
   },
 ];
 
-/** Routes considered technical/admin tools — grouped under Admin & Developer when unpinned. */
-export const ADMIN_DEV_ROUTES = new Set<string>([
+/** Routes strictly for platform/workspace admins & developers (hidden by default from ordinary members). */
+export const PLATFORM_ADMIN_ONLY_ROUTES = new Set<string>([
   '/org',
   '/openclaw',
   '/integrations',
   '/studio',
   '/harness',
   '/plugins',
+]);
+
+/** Routes considered technical/admin tools — grouped under Admin & Developer when unpinned. */
+export const ADMIN_DEV_ROUTES = new Set<string>([
+  ...PLATFORM_ADMIN_ONLY_ROUTES,
   '/settings',
 ]);
+
+export function isAdminOrDeveloperPrincipal(
+  principal?: { roles?: string[]; isServerAdmin?: boolean; isGuest?: boolean; isExternal?: boolean } | null,
+  authMode?: string
+): boolean {
+  if (authMode === 'local-single-user') return true;
+  if (!principal) return false;
+  if (principal.isServerAdmin) return true;
+  if (principal.isExternal || principal.isGuest) return false;
+  const roles = (principal.roles ?? []).map((r) => String(r).toLowerCase());
+  return roles.some((r) => r === 'owner' || r === 'admin' || r === 'manager' || r === 'developer');
+}
+
+/**
+ * Role-scoped view of admin/developer items: ordinary members keep personal `/settings`
+ * without daily clutter from platform-construction tools (`/plugins`, `/studio`, `/harness`, `/org`, `/integrations`).
+ */
+export function filterAdminNavItemsForRole(
+  adminItems: NavItem[],
+  principal?: { roles?: string[]; isServerAdmin?: boolean; isGuest?: boolean; isExternal?: boolean } | null,
+  authMode?: string
+): NavItem[] {
+  if (isAdminOrDeveloperPrincipal(principal, authMode)) {
+    return adminItems;
+  }
+  return adminItems.filter((item) => !PLATFORM_ADMIN_ONLY_ROUTES.has(item.route));
+}
 
 /** Default calm daily-driver routes (6 balanced essentials; EVERY item including /home can be moved or removed). */
 export function getDefaultPinnedRoutes(activeRtcRoute: '/rtc-p2p' | '/tytalk'): string[] {
@@ -272,6 +304,10 @@ export interface CategorizedNavigation {
   moreWorkspaceItems: NavItem[];
   /** Unpinned Admin & Developer destinations (Org, OpenClaw, Bots, AI Studio, Plugins, Settings) */
   adminPluginItems: NavItem[];
+  /** Role-filtered Admin & Developer destinations (ordinary members only see personal Settings) */
+  visibleAdminItems: NavItem[];
+  /** Whether current user holds workspace/server admin or developer role */
+  isAdminOrDev: boolean;
   /** Whether the user has customized their pinned list or order */
   isCustomized: boolean;
   isPinned: (route: string) => boolean;
@@ -393,12 +429,24 @@ export function useCategorizedNavigation(bootstrap: BootstrapData | null): Categ
     writeCustomPinnedRoutes(null);
   }, []);
 
+  const isAdminOrDev = useMemo(
+    () => isAdminOrDeveloperPrincipal(bootstrap?.principal, bootstrap?.authMode),
+    [bootstrap?.principal, bootstrap?.authMode]
+  );
+
+  const visibleAdminItems = useMemo(
+    () => filterAdminNavItemsForRole(adminPluginItems, bootstrap?.principal, bootstrap?.authMode),
+    [adminPluginItems, bootstrap?.principal, bootstrap?.authMode]
+  );
+
   return {
     activeRtcRoute,
     allNavItems,
     pinnedItems,
     moreWorkspaceItems,
     adminPluginItems,
+    visibleAdminItems,
+    isAdminOrDev,
     isCustomized: customPins !== null,
     isPinned,
     togglePin,

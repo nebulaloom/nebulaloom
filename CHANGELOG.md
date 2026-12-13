@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.5.0] - 2026-12-13
+
+- 统一意图路由（Intent Router）与零迷路跨态流转：将扫码、粘贴邀请、外链跳转统一收敛为单一入口，全面支持添加好友、加入团队、加入项目空间、加入会议、打开文档与连接站点 6 类高频意图；未登录访问时自动记住来意并在登录页展示清晰的目标提示条，登录/注册/OAuth/邮箱激活完成后自动恢复直达并配备 60 秒防重复执行保护，彻底消除中途丢状态与重复弹窗。
+- 角色分层导航与日常减噪：普通成员与外部协作者默认隐藏插件工坊、AI Studio、开放平台与组织管理等后台建设工具（仅保留个人外观与偏好设置）；管理员入口在侧边栏、更多应用弹窗与工作台默认折叠收起，工作台首屏新增「我的项目」状态与「扫一扫」快捷入口，聚焦核心日常协作。
+- 去技术黑话与新手体验打磨：全面清理登录页、卡片来源、更新提示及个人设置中的内部协议与加密术语（如 `official.auth-org`、`scrypt`、`A2UI/v1`、`微内核`、`Ed25519`），改用面向普通用户的自然语言提示；收到项目邀请、好友名片或文档链接注册时默认不强迫新建组织。
+- 360px 窄屏移动端适配优化：优化移动端顶栏、登录卡片与工作台按钮换行及间距，消除窄屏横向溢出与主按钮裁切。
+
 ## [v2.4.1] - 2026-12-13
 
 - 知识库 Markdown 与富文本引擎全面重构：原生支持 Mermaid 流程图/架构图交互式 SVG 渲染（含图表/源码切换与明暗主题适配）、LaTeX 数学公式 KaTeX 渲染（块级 `$$...$$` / `\[...\]` 与行内 `$...$` / `\(...\)`，自动保护下标与货币符号），以及完整 GFM 语法（H1–H6、对齐表格、可交互任务清单、嵌套有序/无序列表、Callout 提示块、`[TOC]` 自动目录、折叠块 `<details>` 与脚注）。
