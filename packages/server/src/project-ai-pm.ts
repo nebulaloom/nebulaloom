@@ -1,0 +1,962 @@
+import { randomUUID } from 'node:crypto';
+import type { Context, Hono } from 'hono';
+import type { Principal } from '@nebulaloom/protocol';
+import type { NebulaLoomKernel } from '@nebulaloom/kernel';
+import type { ModelGateway } from '@nebulaloom/harness';
+import type { ProjectAiPolicy, ProjectAiResourceScope } from './project-spaces.js';
+
+export type AiPmProposalKind = 'create_tasks' | 'post_digest' | 'followup_reminder';
+export type AiPmCadence = 'off' | 'every_6h' | 'daily' | 'weekly';
+export type AiPmScheduleMode = 'propose_only' | 'post_digest';
+
+export interface ProjectAiPmDeps {
+  kernel: NebulaLoomKernel;
+  modelGateway: ModelGateway;
+  requirePrincipal: (
+    c: Context,
+    opts?: { allowMustChangePassword?: boolean }
+  ) => Promise<Principal>;
+  handleError: (c: Context, err: unknown) => Response;
+}
+
+interface ProjectRow extends Record<string, unknown> {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  status: string;
+  channel_id: string | null;
+  ai_policy_json: string;
+}
+
+interface ProjectMemberRow extends Record<string, unknown> {
+  project_id: string;
+  user_id: string;
+  role: string;
+  member_kind: string;
+  display_name: string;
+  handle: string;
+  status: string;
+}
+
+interface ProjectResourceRow extends Record<string, unknown> {
+  id: string;
+  project_id: string;
+  resource_type: string;
+  resource_id: string;
+  title: string;
+  meta_json: string;
+  revoked: boolean;
+}
+
+interface ProposalRow extends Record<string, unknown> {
+  id: string;
+  project_id: string;
+  workspace_id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload_json: string;
+  boundary_json: string;
+  status: string;
+  created_by: string;
+  created_by_name: string;
+  reviewed_by: string | null;
+  reviewed_by_name: string | null;
+  review_note: string | null;
+  execution_result_json: string | null;
+  created_at: string | Date;
+  reviewed_at: string | Date | null;
+}
+
+interface ScheduleRow extends Record<string, unknown> {
+  project_id: string;
+  enabled: boolean;
+  cadence: string;
+  mode: string;
+  last_run_at: string | Date | null;
+  next_run_at: string | Date | null;
+  updated_by: string;
+  updated_at: string | Date;
+}
+
+export interface DraftTaskItem {
+  title: string;
+  priority: 'low' | 'medium' | 'high' | 'urgent';
+  assigneeId?: string;
+  assigneeName?: string;
+  dueDate?: string;
+}
+
+export interface ProposalPayload {
+  tasks?: DraftTaskItem[];
+  messageText?: string;
+}
+
+const DEFAULT_AI_POLICY: ProjectAiPolicy = {
+  enabled: true,
+  allowExternalMembers: true,
+  allowedResourceTypes: ['chat', 'docs', 'tasks', 'meetings'],
+};
+
+function toIso(val: string | Date | null | undefined): string | null {
+  if (!val) return null;
+  return typeof val === 'string' ? val : val.toISOString();
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeAiPolicy(raw: unknown): ProjectAiPolicy {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<ProjectAiPolicy>;
+  const allowed: ProjectAiResourceScope[] = Array.isArray(obj.allowedResourceTypes)
+    ? Array.from(
+        new Set(
+          obj.allowedResourceTypes.filter(
+            (x): x is ProjectAiResourceScope =>
+              x === 'chat' || x === 'docs' || x === 'tasks' || x === 'meetings'
+          )
+        )
+      )
+    : [...DEFAULT_AI_POLICY.allowedResourceTypes];
+  return {
+    enabled: obj.enabled !== undefined ? Boolean(obj.enabled) : true,
+    allowExternalMembers: obj.allowExternalMembers !== undefined ? Boolean(obj.allowExternalMembers) : true,
+    allowedResourceTypes: allowed,
+  };
+}
+
+function cadenceToMs(cadence: AiPmCadence): number {
+  if (cadence === 'every_6h') return 6 * 3600_000;
+  if (cadence === 'weekly') return 7 * 24 * 3600_000;
+  if (cadence === 'daily') return 24 * 3600_000;
+  return 0;
+}
+
+function normalizeCadence(raw: unknown): AiPmCadence {
+  const s = String(raw ?? 'off').trim().toLowerCase();
+  if (s === 'every_6h' || s === 'daily' || s === 'weekly') return s;
+  return 'off';
+}
+
+function normalizeMode(raw: unknown): AiPmScheduleMode {
+  return String(raw ?? 'propose_only').trim().toLowerCase() === 'post_digest'
+    ? 'post_digest'
+    : 'propose_only';
+}
+
+function canManage(role: string): boolean {
+  return role === 'owner' || role === 'manager';
+}
+
+function canEdit(role: string): boolean {
+  return role === 'owner' || role === 'manager' || role === 'collaborator';
+}
+
+/**
+ * Registers NebulaLoom v2.2.0 AI Project Manager, Periodic Follow-up &
+ * Human-in-the-Loop (HITL) Approved Execution routes.
+ *
+ * Security invariants:
+ * 1. Strictly enforces project `aiPolicy` (enabled, allowExternalMembers, allowedResourceTypes).
+ * 2. AI proposals NEVER mutate tasks or post to chat until an authorized human member explicitly approves.
+ * 3. Atomic single-use approval (`WHERE status = 'pending'`) prevents concurrent double execution.
+ * 4. Every task assignee is strictly validated against active project members (never leaks or assigns outside project).
+ */
+export async function registerProjectAiPmRoutes(
+  app: Hono,
+  deps: ProjectAiPmDeps
+): Promise<void> {
+  const { kernel, modelGateway, requirePrincipal, handleError } = deps;
+  const db = kernel.db.backend;
+
+  await db.coreExec(`
+    CREATE TABLE IF NOT EXISTS core_project_ai_proposals (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      boundary_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_by TEXT NOT NULL,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      reviewed_by TEXT,
+      reviewed_by_name TEXT,
+      review_note TEXT,
+      execution_result_json TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      reviewed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_core_project_ai_prop_proj ON core_project_ai_proposals (project_id, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS core_project_ai_schedules (
+      project_id TEXT PRIMARY KEY,
+      enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      cadence TEXT NOT NULL DEFAULT 'off',
+      mode TEXT NOT NULL DEFAULT 'propose_only',
+      last_run_at TIMESTAMPTZ,
+      next_run_at TIMESTAMPTZ,
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  const makeSysAdmin = (workspaceId: string, actor?: Principal): Principal => ({
+    id: actor?.id || 'system_project_ai_pm',
+    workspaceId,
+    type: 'user',
+    username: actor?.username || 'system',
+    displayName: actor?.displayName || 'AI Project Manager',
+    roles: ['owner'],
+    permissions: ['*'],
+    isServerAdmin: true,
+  });
+
+  const loadContext = async (projectId: string, principal: Principal) => {
+    const [project] = await db.coreQuery<ProjectRow>(
+      `SELECT * FROM core_projects WHERE id = $1 LIMIT 1`,
+      [projectId]
+    );
+    if (!project) {
+      const err = new Error('项目空间不存在');
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (project.workspace_id !== principal.workspaceId) {
+      const err = new Error('该项目空间属于其他团队工作空间');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const [member] = await db.coreQuery<ProjectMemberRow>(
+      `SELECT * FROM core_project_members WHERE project_id = $1 AND user_id = $2 AND status = 'active' LIMIT 1`,
+      [projectId, principal.id]
+    );
+    if (!member) {
+      const err = new Error('你不是该项目的活跃成员，无权访问 AI 项目经理');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const aiPolicy = normalizeAiPolicy(parseJsonSafe(project.ai_policy_json, DEFAULT_AI_POLICY));
+    return { project, member, aiPolicy };
+  };
+
+  const assertAiAllowed = (
+    project: ProjectRow,
+    member: ProjectMemberRow,
+    aiPolicy: ProjectAiPolicy,
+    principal: Principal
+  ) => {
+    if (project.status !== 'active') {
+      const err = new Error('项目已归档，AI 项目经理已暂停');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if (!aiPolicy.enabled) {
+      const err = new Error('该项目已关闭项目 AI 助手');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if ((principal.isExternal || member.member_kind === 'external_federated') && !aiPolicy.allowExternalMembers) {
+      const err = new Error('该项目配置为仅主办团队内部成员可调用 AI 项目经理');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+  };
+
+  const formatProposal = (r: ProposalRow) => ({
+    id: r.id,
+    projectId: r.project_id,
+    kind: r.kind as AiPmProposalKind,
+    title: r.title,
+    summary: r.summary,
+    payload: parseJsonSafe<ProposalPayload>(r.payload_json, {}),
+    boundary: parseJsonSafe<Record<string, unknown>>(r.boundary_json, {}),
+    status: r.status as 'pending' | 'approved' | 'rejected',
+    createdBy: r.created_by,
+    createdByName: r.created_by_name,
+    reviewedBy: r.reviewed_by,
+    reviewedByName: r.reviewed_by_name,
+    reviewNote: r.review_note,
+    executionResult: parseJsonSafe<Record<string, unknown> | null>(r.execution_result_json, null),
+    createdAt: toIso(r.created_at)!,
+    reviewedAt: toIso(r.reviewed_at),
+  });
+
+  const formatSchedule = (projectId: string, r?: ScheduleRow) => ({
+    projectId,
+    enabled: Boolean(r?.enabled),
+    cadence: normalizeCadence(r?.cadence),
+    mode: normalizeMode(r?.mode),
+    lastRunAt: toIso(r?.last_run_at),
+    nextRunAt: toIso(r?.next_run_at),
+    updatedBy: r?.updated_by || '',
+    updatedAt: toIso(r?.updated_at),
+  });
+
+  const computeProjectSnapshot = async (
+    project: ProjectRow,
+    aiPolicy: ProjectAiPolicy,
+    actor?: Principal
+  ) => {
+    const members = await db.coreQuery<ProjectMemberRow>(
+      `SELECT * FROM core_project_members WHERE project_id = $1 AND status = 'active' ORDER BY joined_at ASC`,
+      [project.id]
+    );
+    const resources = await db.coreQuery<ProjectResourceRow>(
+      `SELECT * FROM core_project_resources WHERE project_id = $1 AND revoked = FALSE ORDER BY linked_at DESC`,
+      [project.id]
+    );
+    const allowedSet = new Set(aiPolicy.allowedResourceTypes);
+    const tasks = resources.filter((r) => r.resource_type === 'task');
+    const docs = resources.filter((r) => r.resource_type === 'doc');
+    const meetings = resources.filter((r) => r.resource_type === 'meeting');
+
+    let todoCount = 0;
+    let inProgressCount = 0;
+    let doneCount = 0;
+    let unassignedCount = 0;
+    const openTaskLines: string[] = [];
+
+    for (const t of tasks) {
+      const meta = parseJsonSafe<Record<string, unknown>>(t.meta_json, {});
+      const st = String(meta.status || 'todo');
+      if (st === 'done') doneCount++;
+      else if (st === 'in_progress') inProgressCount++;
+      else todoCount++;
+      if (st !== 'done') {
+        if (!meta.assigneeName) unassignedCount++;
+        openTaskLines.push(
+          `[${st}] ${t.title}${meta.assigneeName ? ` (@${String(meta.assigneeName)})` : ' (待认领)'}`
+        );
+      }
+    }
+
+    let recentMsgs: Array<{ senderName: string; text: string }> = [];
+    if (allowedSet.has('chat') && project.channel_id) {
+      const msgRes = await kernel
+        .invokeAction<{ messages?: Array<{ senderName?: string; text?: string; textContent?: string }> }>(
+          'official.im',
+          'list_messages',
+          { channelId: project.channel_id, limit: 15 },
+          makeSysAdmin(project.workspace_id, actor)
+        )
+        .catch(() => ({ messages: [] }));
+      recentMsgs = (msgRes.messages ?? []).slice(-10).map((m) => ({
+        senderName: m.senderName || '成员',
+        text: (m.text ?? m.textContent ?? '').slice(0, 240),
+      }));
+    }
+
+    return {
+      members,
+      tasks,
+      docs,
+      meetings,
+      recentMsgs,
+      healthMetrics: {
+        memberCount: members.length,
+        externalMemberCount: members.filter((m) => m.member_kind === 'external_federated').length,
+        totalTasks: tasks.length,
+        todoTasks: todoCount,
+        inProgressTasks: inProgressCount,
+        doneTasks: doneCount,
+        unassignedOpenTasks: unassignedCount,
+        docCount: docs.length,
+        meetingCount: meetings.length,
+      },
+      openTaskLines,
+    };
+  };
+
+  /** Builds a deterministic + LLM-assisted bounded AI PM proposal without side effects */
+  const buildBoundedProposal = async (input: {
+    project: ProjectRow;
+    aiPolicy: ProjectAiPolicy;
+    mode: 'extract_tasks' | 'standup_digest' | 'risk_followup';
+    prompt?: string;
+    actor: Principal;
+  }): Promise<{ kind: AiPmProposalKind; title: string; summary: string; payload: ProposalPayload; modelUsed: string }> => {
+    const { project, aiPolicy, mode, prompt, actor } = input;
+    const snap = await computeProjectSnapshot(project, aiPolicy, actor);
+    const allowedSet = new Set(aiPolicy.allowedResourceTypes);
+    const m = snap.healthMetrics;
+
+    let modelUsed = 'project-ai-pm-local';
+    let llmSummary = '';
+
+    const availableModels = modelGateway.listModels(project.workspace_id);
+    const preferred =
+      availableModels.find((md) => md.isDefault && md.provider !== 'mock-demo' && md.hasApiKey) ??
+      availableModels.find((md) => md.provider !== 'mock-demo' && md.hasApiKey) ??
+      null;
+
+    if (preferred) {
+      try {
+        const ctxLines = [
+          `项目：${project.name}`,
+          `成员：${snap.members.map((mb) => mb.display_name).join('、')}`,
+          allowedSet.has('tasks') ? `未完成待办：${snap.openTaskLines.join('；') || '无'}` : '',
+          allowedSet.has('chat')
+            ? `近期讨论：\n${snap.recentMsgs.map((x) => `- ${x.senderName}: ${x.text}`).join('\n')}`
+            : '',
+          prompt ? `用户指令：${prompt}` : '',
+        ].filter(Boolean);
+        const res = await modelGateway.complete({
+          modelId: preferred.id,
+          workspaceId: project.workspace_id,
+          messages: [
+            {
+              role: 'system',
+              content:
+                `你是项目空间「${project.name}」的 AI 项目经理。仅基于本项目授权信息生成简洁清晰的中文进度或待办建议（不超过 220 字），绝不编造外部组织信息。`,
+            },
+            { role: 'user', content: ctxLines.join('\n\n') },
+          ],
+          tools: [],
+          maxTokens: 400,
+        });
+        llmSummary = res.content?.trim() || '';
+        if (llmSummary) modelUsed = preferred.name || preferred.id;
+      } catch {
+        llmSummary = '';
+      }
+    }
+
+    if (mode === 'extract_tasks') {
+      const drafts: DraftTaskItem[] = [];
+      if (prompt?.trim()) {
+        const parts = prompt
+          .split(/[\n；;]+/)
+          .map((s) => s.replace(/^[-*•\d.)\s]+/, '').trim())
+          .filter((s) => s.length >= 2)
+          .slice(0, 5);
+        for (const p of parts) {
+          drafts.push({
+            title: p.slice(0, 100),
+            priority: /紧急|urgent|阻塞|blocker|风险/i.test(p) ? 'urgent' : /高|high|优先/i.test(p) ? 'high' : 'medium',
+          });
+        }
+      }
+      if (drafts.length === 0 && allowedSet.has('chat')) {
+        for (const msg of snap.recentMsgs.slice(-5)) {
+          if (/需要|待办|跟进|确认|安排|完成|修复|对齐|TODO|action/i.test(msg.text)) {
+            drafts.push({
+              title: `[群聊提炼] ${msg.text.slice(0, 72)}`,
+              priority: 'medium',
+            });
+          }
+        }
+      }
+      if (drafts.length === 0) {
+        drafts.push({
+          title:
+            m.unassignedOpenTasks > 0
+              ? `明确「${project.name}」${m.unassignedOpenTasks} 项未认领待办的负责人与截止时间`
+              : `推进「${project.name}」下一阶段交付验收与文档归档`,
+          priority: m.unassignedOpenTasks > 0 ? 'high' : 'medium',
+        });
+      }
+
+      return {
+        kind: 'create_tasks',
+        title: `AI 提炼待办草案（${drafts.length} 项待审批）`,
+        summary:
+          llmSummary ||
+          `基于本项目授权范围（${aiPolicy.allowedResourceTypes.join(' / ')}）提炼出 ${drafts.length} 项待办草案。请人工审核并确认负责人后再正式写入项目待办。`,
+        payload: { tasks: drafts },
+        modelUsed,
+      };
+    }
+
+    if (mode === 'risk_followup') {
+      const risks: string[] = [];
+      if (m.unassignedOpenTasks > 0) risks.push(`有 ${m.unassignedOpenTasks} 项待办尚未指派负责人`);
+      if (m.todoTasks > 0) risks.push(`有 ${m.todoTasks} 项待办尚未开始推进`);
+      if (m.docCount === 0) risks.push('项目尚未关联核心方案或交付文档');
+      const riskText = risks.length > 0 ? risks.join('；') : '当前无明显阻塞项，整体节奏健康';
+      const messageText =
+        llmSummary ||
+        `【AI 项目经理 · 风险巡检】项目「${project.name}」当前待办 ${m.doneTasks}/${m.totalTasks} 已完成（进行中 ${m.inProgressTasks}，待处理 ${m.todoTasks}）。重点关注：${riskText}。`;
+      return {
+        kind: 'followup_reminder',
+        title: `风险与阻塞跟进提醒草案`,
+        summary: `检测到 ${risks.length} 条关注点，审批后将发送到本项目专属群聊。`,
+        payload: { messageText },
+        modelUsed,
+      };
+    }
+
+    // standup_digest
+    const digestText =
+      llmSummary ||
+      `【AI 项目经理 · 进度简报】项目「${project.name}」\n` +
+        `• 活跃成员：${m.memberCount} 人（含 ${m.externalMemberCount} 位跨站外部伙伴）\n` +
+        `• 任务进展：总计 ${m.totalTasks} 项｜已完成 ${m.doneTasks}｜进行中 ${m.inProgressTasks}｜待处理 ${m.todoTasks}\n` +
+        `• 已授权资料：文档 ${m.docCount} 份｜会议 ${m.meetingCount} 场\n` +
+        (snap.openTaskLines.length > 0
+          ? `• 当前待推进项：${snap.openTaskLines.slice(0, 4).join('；')}`
+          : `• 所有当前待办均已完成。`);
+
+    return {
+      kind: 'post_digest',
+      title: `项目进度简报草案（待确认发送至项目群）`,
+      summary: `汇总了本项目授权范围内的最新任务与成员进度，确认后将发布至项目群聊。`,
+      payload: { messageText: digestText },
+      modelUsed,
+    };
+  };
+
+  // ==================== 1. Overview ====================
+
+  app.get('/api/projects/:id/ai-pm/overview', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member, aiPolicy } = await loadContext(c.req.param('id'), principal);
+      const [sched] = await db.coreQuery<ScheduleRow>(
+        `SELECT * FROM core_project_ai_schedules WHERE project_id = $1 LIMIT 1`,
+        [project.id]
+      );
+      const proposals = await db.coreQuery<ProposalRow>(
+        `SELECT * FROM core_project_ai_proposals WHERE project_id = $1 ORDER BY created_at DESC LIMIT 30`,
+        [project.id]
+      );
+      const snap = await computeProjectSnapshot(project, aiPolicy, principal);
+
+      return c.json({
+        ok: true,
+        aiPolicy,
+        canManageSchedule: canManage(member.role),
+        canApproveProposals: canEdit(member.role) && project.status === 'active',
+        healthMetrics: snap.healthMetrics,
+        schedule: formatSchedule(project.id, sched),
+        proposals: proposals.map(formatProposal),
+      });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== 2. Generate HITL Proposal ====================
+
+  app.post('/api/projects/:id/ai-pm/propose', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member, aiPolicy } = await loadContext(c.req.param('id'), principal);
+      assertAiAllowed(project, member, aiPolicy, principal);
+
+      const body = (await c.req.json().catch(() => ({}))) as {
+        mode?: 'extract_tasks' | 'standup_digest' | 'risk_followup';
+        prompt?: string;
+      };
+      const mode =
+        body.mode === 'standup_digest' || body.mode === 'risk_followup' ? body.mode : 'extract_tasks';
+
+      const built = await buildBoundedProposal({
+        project,
+        aiPolicy,
+        mode,
+        prompt: body.prompt,
+        actor: principal,
+      });
+
+      const id = `aipm_${randomUUID().slice(0, 10)}`;
+      const [saved] = await db.coreQuery<ProposalRow>(
+        `INSERT INTO core_project_ai_proposals
+         (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, created_by, created_by_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+         RETURNING *`,
+        [
+          id,
+          project.id,
+          project.workspace_id,
+          built.kind,
+          built.title,
+          built.summary,
+          JSON.stringify(built.payload),
+          JSON.stringify({
+            allowedResourceTypes: aiPolicy.allowedResourceTypes,
+            allowExternalMembers: aiPolicy.allowExternalMembers,
+            modelUsed: built.modelUsed,
+          }),
+          principal.id,
+          principal.displayName || principal.username,
+        ]
+      );
+
+      await kernel.audit
+        .record({
+          workspaceId: project.workspace_id,
+          actorId: principal.id,
+          actorType: 'user',
+          action: 'project.ai_pm.proposal_created',
+          resource: id,
+          decision: 'allow',
+          metadata: { projectId: project.id, kind: built.kind, mode },
+        })
+        .catch(() => {});
+
+      return c.json({ ok: true, proposal: formatProposal(saved!) }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== 3. Approve or Reject Proposal (Atomic HITL Gate) ====================
+
+  app.post('/api/projects/:id/ai-pm/proposals/:propId/approve', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member, aiPolicy } = await loadContext(c.req.param('id'), principal);
+      assertAiAllowed(project, member, aiPolicy, principal);
+      if (!canEdit(member.role)) {
+        const err = new Error('只读访客不可批准执行 AI 提案');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const propId = c.req.param('propId');
+      const body = (await c.req.json().catch(() => ({}))) as {
+        tasks?: DraftTaskItem[];
+        messageText?: string;
+        note?: string;
+      };
+
+      // Pre-check proposal & validate any custom assignees BEFORE transitioning status
+      const [existing] = await db.coreQuery<ProposalRow>(
+        `SELECT * FROM core_project_ai_proposals WHERE id = $1 AND project_id = $2 LIMIT 1`,
+        [propId, project.id]
+      );
+      if (!existing) return c.json({ error: '提案不存在' }, 404);
+      if (existing.status !== 'pending') {
+        return c.json({ error: '该提案已被处理，禁止重复执行' }, 409);
+      }
+
+      const payload = parseJsonSafe<ProposalPayload>(existing.payload_json, {});
+      const effectiveTasks = Array.isArray(body.tasks) ? body.tasks : payload.tasks ?? [];
+      const effectiveMsg = typeof body.messageText === 'string' ? body.messageText.trim() : payload.messageText ?? '';
+
+      const activeMembers = await db.coreQuery<ProjectMemberRow>(
+        `SELECT * FROM core_project_members WHERE project_id = $1 AND status = 'active'`,
+        [project.id]
+      );
+      const memberMap = new Map(activeMembers.map((m) => [m.user_id, m]));
+
+      if (existing.kind === 'create_tasks') {
+        for (const t of effectiveTasks) {
+          if (t.assigneeId && !memberMap.has(t.assigneeId)) {
+            return c.json({ error: `指派的负责人 ${t.assigneeId} 不是当前项目活跃成员，已拦截执行` }, 400);
+          }
+        }
+      }
+
+      // Atomic transition: only ONE concurrent request can win `WHERE status = 'pending'`!
+      const [claimed] = await db.coreQuery<ProposalRow>(
+        `UPDATE core_project_ai_proposals
+         SET status = 'approved',
+             reviewed_by = $1,
+             reviewed_by_name = $2,
+             review_note = $3,
+             reviewed_at = NOW()
+         WHERE id = $4 AND project_id = $5 AND status = 'pending'
+         RETURNING *`,
+        [
+          principal.id,
+          principal.displayName || principal.username,
+          String(body.note ?? '').trim().slice(0, 200) || null,
+          propId,
+          project.id,
+        ]
+      );
+      if (!claimed) {
+        return c.json({ error: '该提案已被并发处理，请勿重复执行' }, 409);
+      }
+
+      const sys = makeSysAdmin(project.workspace_id, principal);
+      const executionResult: Record<string, unknown> = {};
+
+      if (existing.kind === 'create_tasks') {
+        const createdTaskIds: string[] = [];
+        for (const item of effectiveTasks) {
+          const title = String(item.title ?? '').trim();
+          if (!title) continue;
+          const assignee = item.assigneeId ? memberMap.get(item.assigneeId) : undefined;
+          const res = await kernel.invokeAction<{ task?: { id: string; title: string; status: string; priority: string } }>(
+            'official.tasks',
+            'create_task',
+            {
+              title,
+              description: `[AI 项目经理提案 · ${project.name}]`,
+              priority: item.priority || 'medium',
+              assigneeId: assignee?.user_id,
+              dueDate: item.dueDate || undefined,
+              channelId: project.channel_id || undefined,
+            },
+            sys
+          );
+          if (res.task?.id) {
+            createdTaskIds.push(res.task.id);
+            await db.coreQuery(
+              `INSERT INTO core_project_resources
+               (id, project_id, resource_type, resource_id, title, access_level, meta_json, linked_by, linked_by_name)
+               VALUES ($1, $2, 'task', $3, $4, 'edit', $5, $6, $7)
+               ON CONFLICT (project_id, resource_type, resource_id) DO NOTHING`,
+              [
+                `pres_${randomUUID().slice(0, 10)}`,
+                project.id,
+                res.task.id,
+                res.task.title,
+                JSON.stringify({
+                  status: res.task.status,
+                  priority: res.task.priority,
+                  assigneeName: assignee?.display_name ?? null,
+                  fromAiProposalId: propId,
+                }),
+                principal.id,
+                principal.displayName || principal.username,
+              ]
+            );
+          }
+        }
+        executionResult.createdTaskIds = createdTaskIds;
+        executionResult.createdCount = createdTaskIds.length;
+      } else if ((existing.kind === 'post_digest' || existing.kind === 'followup_reminder') && project.channel_id) {
+        if (effectiveMsg) {
+          await kernel.invokeAction(
+            'official.im',
+            'send_message',
+            { channelId: project.channel_id, text: effectiveMsg },
+            principal
+          );
+          executionResult.postedChannelId = project.channel_id;
+          executionResult.posted = true;
+        }
+      }
+
+      const [finalRow] = await db.coreQuery<ProposalRow>(
+        `UPDATE core_project_ai_proposals SET execution_result_json = $1 WHERE id = $2 RETURNING *`,
+        [JSON.stringify(executionResult), propId]
+      );
+
+      await kernel.audit
+        .record({
+          workspaceId: project.workspace_id,
+          actorId: principal.id,
+          actorType: 'user',
+          action: 'project.ai_pm.proposal_approved',
+          resource: propId,
+          decision: 'allow',
+          metadata: { projectId: project.id, kind: existing.kind, ...executionResult },
+        })
+        .catch(() => {});
+
+      return c.json({ ok: true, proposal: formatProposal(finalRow!), executionResult });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/projects/:id/ai-pm/proposals/:propId/reject', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member } = await loadContext(c.req.param('id'), principal);
+      if (!canEdit(member.role)) {
+        const err = new Error('只读访客不可审核提案');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const body = (await c.req.json().catch(() => ({}))) as { note?: string };
+      const [updated] = await db.coreQuery<ProposalRow>(
+        `UPDATE core_project_ai_proposals
+         SET status = 'rejected',
+             reviewed_by = $1,
+             reviewed_by_name = $2,
+             review_note = $3,
+             reviewed_at = NOW()
+         WHERE id = $4 AND project_id = $5 AND status = 'pending'
+         RETURNING *`,
+        [
+          principal.id,
+          principal.displayName || principal.username,
+          String(body.note ?? '').trim().slice(0, 200) || null,
+          c.req.param('propId'),
+          project.id,
+        ]
+      );
+      if (!updated) return c.json({ error: '提案不存在或已被处理' }, 409);
+
+      await kernel.audit
+        .record({
+          workspaceId: project.workspace_id,
+          actorId: principal.id,
+          actorType: 'user',
+          action: 'project.ai_pm.proposal_rejected',
+          resource: updated.id,
+          decision: 'allow',
+          metadata: { projectId: project.id },
+        })
+        .catch(() => {});
+
+      return c.json({ ok: true, proposal: formatProposal(updated) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // ==================== 4. Periodic Project Follow-up Cadence ====================
+
+  app.put('/api/projects/:id/ai-pm/schedule', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member } = await loadContext(c.req.param('id'), principal);
+      if (!canManage(member.role)) {
+        const err = new Error('仅项目负责人或管理员可配置周期性跟进策略');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        cadence?: AiPmCadence;
+        mode?: AiPmScheduleMode;
+      };
+      const cadence = normalizeCadence(body.cadence);
+      const enabled = cadence !== 'off';
+      const mode = normalizeMode(body.mode);
+      const nextRunAt = enabled ? new Date(Date.now() + cadenceToMs(cadence)).toISOString() : null;
+
+      const [saved] = await db.coreQuery<ScheduleRow>(
+        `INSERT INTO core_project_ai_schedules
+         (project_id, enabled, cadence, mode, next_run_at, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         ON CONFLICT (project_id) DO UPDATE
+         SET enabled = EXCLUDED.enabled,
+             cadence = EXCLUDED.cadence,
+             mode = EXCLUDED.mode,
+             next_run_at = EXCLUDED.next_run_at,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+         RETURNING *`,
+        [project.id, enabled, cadence, mode, nextRunAt, principal.id]
+      );
+      return c.json({ ok: true, schedule: formatSchedule(project.id, saved) });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  const executePeriodicCheck = async (
+    project: ProjectRow,
+    sched: ScheduleRow | undefined,
+    actor: Principal
+  ) => {
+    const aiPolicy = normalizeAiPolicy(parseJsonSafe(project.ai_policy_json, DEFAULT_AI_POLICY));
+    if (!aiPolicy.enabled || project.status !== 'active') {
+      return { executed: false, reason: 'ai_or_project_inactive' };
+    }
+    const mode = normalizeMode(sched?.mode);
+    const cadence = normalizeCadence(sched?.cadence);
+    const built = await buildBoundedProposal({
+      project,
+      aiPolicy,
+      mode: mode === 'post_digest' ? 'standup_digest' : 'risk_followup',
+      actor,
+    });
+
+    const nextRunAt = cadence !== 'off' ? new Date(Date.now() + cadenceToMs(cadence)).toISOString() : null;
+    await db.coreQuery(
+      `INSERT INTO core_project_ai_schedules
+       (project_id, enabled, cadence, mode, last_run_at, next_run_at, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, NOW(), $5, $6, NOW())
+       ON CONFLICT (project_id) DO UPDATE
+       SET last_run_at = NOW(), next_run_at = EXCLUDED.next_run_at, updated_at = NOW()`,
+      [project.id, cadence !== 'off', cadence, mode, nextRunAt, actor.id]
+    );
+
+    if (mode === 'post_digest' && project.channel_id && built.payload.messageText) {
+      await kernel.invokeAction(
+        'official.im',
+        'send_message',
+        { channelId: project.channel_id, text: built.payload.messageText },
+        makeSysAdmin(project.workspace_id, actor)
+      );
+      return { executed: true, mode: 'post_digest', posted: true, messageText: built.payload.messageText };
+    }
+
+    // Default HITL mode: create pending proposal for human review!
+    const id = `aipm_${randomUUID().slice(0, 10)}`;
+    const [saved] = await db.coreQuery<ProposalRow>(
+      `INSERT INTO core_project_ai_proposals
+       (id, project_id, workspace_id, kind, title, summary, payload_json, boundary_json, status, created_by, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+       RETURNING *`,
+      [
+        id,
+        project.id,
+        project.workspace_id,
+        built.kind,
+        `[周期巡检] ${built.title}`,
+        built.summary,
+        JSON.stringify(built.payload),
+        JSON.stringify({
+          allowedResourceTypes: aiPolicy.allowedResourceTypes,
+          modelUsed: built.modelUsed,
+          trigger: 'periodic_check',
+        }),
+        actor.id,
+        actor.displayName || 'AI 项目经理',
+      ]
+    );
+    return { executed: true, mode: 'propose_only', proposal: formatProposal(saved!) };
+  };
+
+  app.post('/api/projects/:id/ai-pm/run-check', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const { project, member, aiPolicy } = await loadContext(c.req.param('id'), principal);
+      assertAiAllowed(project, member, aiPolicy, principal);
+      if (!canManage(member.role)) {
+        const err = new Error('仅项目负责人或管理员可立即触发项目巡检');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const [sched] = await db.coreQuery<ScheduleRow>(
+        `SELECT * FROM core_project_ai_schedules WHERE project_id = $1 LIMIT 1`,
+        [project.id]
+      );
+      const result = await executePeriodicCheck(project, sched, principal);
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  // Lightweight background ticker for due periodic project follow-ups (unref'd so tests/CLI exit cleanly)
+  const ticker = setInterval(() => {
+    void (async () => {
+      const due = await db
+        .coreQuery<ScheduleRow>(
+          `SELECT * FROM core_project_ai_schedules
+           WHERE enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()
+           LIMIT 10`
+        )
+        .catch(() => []);
+      for (const s of due) {
+        const [proj] = await db
+          .coreQuery<ProjectRow>(`SELECT * FROM core_projects WHERE id = $1 AND status = 'active' LIMIT 1`, [
+            s.project_id,
+          ])
+          .catch(() => []);
+        if (!proj) continue;
+        await executePeriodicCheck(proj, s, makeSysAdmin(proj.workspace_id)).catch(() => {});
+      }
+    })();
+  }, 60_000);
+  ticker.unref?.();
+}

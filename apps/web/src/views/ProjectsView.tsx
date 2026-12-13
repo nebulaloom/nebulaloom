@@ -61,6 +61,7 @@ import {
   type ProjectSummary,
 } from '../api';
 import { ScanQr } from '../components/ScanQr';
+import { ProjectAiPmPanel } from '../components/ProjectAiPmPanel';
 import { projectQrValue } from '../lib/scan';
 import { useI18n } from '../i18n';
 
@@ -1337,6 +1338,16 @@ export function ProjectsView({
                       ))
                     )}
                   </div>
+
+                  <ProjectAiPmPanel
+                    projectId={detail.project.id}
+                    aiEnabled={detail.project.aiPolicy.enabled}
+                    onMutated={() => {
+                      void loadDetail(detail.project.id);
+                      void loadList();
+                    }}
+                    onToast={onToast}
+                  />
 
                   <form onSubmit={(e) => void handleAskAi(e)} className="flex items-center gap-2">
                     <input

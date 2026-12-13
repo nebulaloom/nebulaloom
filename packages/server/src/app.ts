@@ -68,6 +68,7 @@ import {
 import { registerFederationConnectRoutes } from './federation-connect.js';
 import { registerPlatformOpsRoutes } from './ops-routes.js';
 import { registerProjectSpaceRoutes } from './project-spaces.js';
+import { registerProjectAiPmRoutes } from './project-ai-pm.js';
 import { registerIdentityPortabilityRoutes } from './identity-portability.js';
 import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
 
@@ -752,6 +753,13 @@ export async function createNebulaLoomServer(
     handleError,
   });
 
+  await registerProjectAiPmRoutes(app, {
+    kernel,
+    modelGateway,
+    requirePrincipal,
+    handleError,
+  });
+
   await registerIdentityPortabilityRoutes(app, {
     kernel,
     federationS2s,
@@ -825,7 +833,7 @@ export async function createNebulaLoomServer(
         .listPlugins()
         .filter((p) => p.status === 'enabled')
         .map((p) => p.manifest.id),
-      capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1'],
+      capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1', 'cap:project-ai-pm/v1'],
     })
   );
 
@@ -2206,7 +2214,7 @@ export async function createNebulaLoomServer(
         federatedJoinedOrgs,
         siteFederationEnabled: Boolean(instIdentity?.federationEnabled),
         localDomain: instIdentity?.publicDomain || '',
-        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1'],
+        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1', 'cap:project-ai-pm/v1'],
         rtcProviders: kernel.listCapabilityProviders('cap:rtc/v1'),
         models: modelGateway.listModels(principal?.workspaceId),
         pendingApprovals: principal ? agentHarness.listPendingApprovals(principal) : [],
@@ -2890,7 +2898,7 @@ export async function createNebulaLoomServer(
       const capability = c.req.query('capability')?.trim() || undefined;
       return c.json({
         ok: true,
-        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1'],
+        capabilities: [...kernel.listCapabilities(), 'cap:projects/v1', 'cap:identity-portability/v1', 'cap:project-ai-pm/v1'],
         providers: kernel.listCapabilityProviders(capability),
       });
     } catch (err) {

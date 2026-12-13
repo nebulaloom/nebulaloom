@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  Clock,
+  ListChecks,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { apiRequest } from '../api';
+import { useI18n } from '../i18n';
+
+interface AiPmProposal {
+  id: string;
+  kind: 'create_tasks' | 'post_digest' | 'followup_reminder';
+  title: string;
+  summary: string;
+  payload: {
+    tasks?: Array<{ title: string; priority: string; assigneeId?: string; assigneeName?: string }>;
+    messageText?: string;
+  };
+  status: 'pending' | 'approved' | 'rejected';
+  createdByName: string;
+  reviewedByName?: string | null;
+  createdAt: string;
+}
+
+interface AiPmOverview {
+  ok: boolean;
+  canManageSchedule: boolean;
+  canApproveProposals: boolean;
+  healthMetrics: {
+    memberCount: number;
+    externalMemberCount: number;
+    totalTasks: number;
+    todoTasks: number;
+    inProgressTasks: number;
+    doneTasks: number;
+    unassignedOpenTasks: number;
+  };
+  schedule: {
+    enabled: boolean;
+    cadence: 'off' | 'every_6h' | 'daily' | 'weekly';
+    mode: 'propose_only' | 'post_digest';
+    lastRunAt: string | null;
+    nextRunAt: string | null;
+  };
+  proposals: AiPmProposal[];
+}
+
+export function ProjectAiPmPanel({
+  projectId,
+  aiEnabled,
+  onMutated,
+  onToast,
+}: {
+  projectId: string;
+  aiEnabled: boolean;
+  onMutated: () => void;
+  onToast: (msg: string, tone?: 'info' | 'error') => void;
+}) {
+  const { l } = useI18n();
+  const [data, setData] = useState<AiPmOverview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cadence, setCadence] = useState<'off' | 'every_6h' | 'daily' | 'weekly'>('off');
+  const [mode, setMode] = useState<'propose_only' | 'post_digest'>('propose_only');
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const res = await apiRequest<AiPmOverview>(`/api/projects/${encodeURIComponent(projectId)}/ai-pm/overview`);
+      setData(res);
+      setCadence(res.schedule.cadence);
+      setMode(res.schedule.mode);
+    } catch {
+      setData(null);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  const handlePropose = async (proposeMode: 'extract_tasks' | 'standup_digest' | 'risk_followup') => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/projects/${encodeURIComponent(projectId)}/ai-pm/propose`, {
+        method: 'POST',
+        body: { mode: proposeMode },
+      });
+      await loadOverview();
+      onToast(l('已生成 AI 提案草案，请人工审核确认后再执行', 'AI proposal drafted — review & approve below'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApprove = async (propId: string) => {
+    setBusy(true);
+    try {
+      await apiRequest(
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/approve`,
+        { method: 'POST', body: {} }
+      );
+      await loadOverview();
+      onMutated();
+      onToast(l('已批准并执行该 AI 提案（已写入审计链）', 'Proposal approved & executed'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReject = async (propId: string) => {
+    setBusy(true);
+    try {
+      await apiRequest(
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/proposals/${encodeURIComponent(propId)}/reject`,
+        { method: 'POST', body: {} }
+      );
+      await loadOverview();
+      onToast(l('已拒绝该提案（零副作用）', 'Proposal rejected'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSchedule = async () => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/projects/${encodeURIComponent(projectId)}/ai-pm/schedule`, {
+        method: 'PUT',
+        body: { cadence, mode },
+      });
+      await loadOverview();
+      onToast(l('周期性 AI 跟进策略已保存', 'Follow-up schedule saved'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunCheckNow = async () => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ mode?: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}/ai-pm/run-check`,
+        { method: 'POST' }
+      );
+      await loadOverview();
+      onMutated();
+      onToast(
+        res.mode === 'post_digest'
+          ? l('已完成巡检并将只读进度简报发至项目群', 'Check complete — digest posted to project chat')
+          : l('已完成巡检并生成待审批风险提案', 'Check complete — pending proposal created')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!data) return null;
+  const pending = data.proposals.filter((p) => p.status === 'pending');
+
+  return (
+    <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-bold text-white">
+          <Sparkles className="w-4 h-4 text-amber-400" />
+          <span>{l('AI 项目经理 · 人工授权执行与周期跟进（v2.2）', 'AI Project Manager · HITL Approvals & Periodic Follow-up')}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadOverview()}
+          className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Health KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+          <div className="text-[10px] text-slate-500">{l('已完成待办', 'Done Tasks')}</div>
+          <div className="text-sm font-bold text-emerald-300">
+            {data.healthMetrics.doneTasks} / {data.healthMetrics.totalTasks}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+          <div className="text-[10px] text-slate-500">{l('进行中', 'In Progress')}</div>
+          <div className="text-sm font-bold text-indigo-300">{data.healthMetrics.inProgressTasks}</div>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+          <div className="text-[10px] text-slate-500">{l('未认领待办', 'Unassigned Open')}</div>
+          <div className={`text-sm font-bold ${data.healthMetrics.unassignedOpenTasks > 0 ? 'text-amber-300' : 'text-slate-300'}`}>
+            {data.healthMetrics.unassignedOpenTasks}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+          <div className="text-[10px] text-slate-500">{l('待审批 AI 提案', 'Pending Proposals')}</div>
+          <div className="text-sm font-bold text-cyan-300">{pending.length}</div>
+        </div>
+      </div>
+
+      {/* Quick HITL Proposal Triggers */}
+      <div className="flex flex-wrap gap-2 text-xs">
+        <button
+          type="button"
+          disabled={!aiEnabled || busy}
+          onClick={() => void handlePropose('extract_tasks')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600/20 border border-indigo-500/40 hover:bg-indigo-600/35 text-indigo-200 font-medium cursor-pointer disabled:opacity-50"
+        >
+          <ListChecks className="w-3.5 h-3.5" />
+          {l('提炼待办草案（需审批）', 'Draft Tasks (HITL)')}
+        </button>
+        <button
+          type="button"
+          disabled={!aiEnabled || busy}
+          onClick={() => void handlePropose('standup_digest')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/15 border border-emerald-500/35 hover:bg-emerald-600/30 text-emerald-200 font-medium cursor-pointer disabled:opacity-50"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          {l('生成进度简报草案', 'Draft Progress Digest')}
+        </button>
+        <button
+          type="button"
+          disabled={!aiEnabled || busy}
+          onClick={() => void handlePropose('risk_followup')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600/15 border border-amber-500/35 hover:bg-amber-600/30 text-amber-200 font-medium cursor-pointer disabled:opacity-50"
+        >
+          <ShieldAlert className="w-3.5 h-3.5" />
+          {l('风险与阻塞跟进草案', 'Draft Risk Follow-up')}
+        </button>
+      </div>
+
+      {/* Pending HITL Proposals */}
+      {pending.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold text-amber-300">
+            {l(`待人工授权执行提案 (${pending.length})`, `Pending Human Approval (${pending.length})`)}
+          </div>
+          {pending.map((p) => (
+            <div key={p.id} className="rounded-xl border border-amber-500/35 bg-slate-950/80 p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-white">{p.title}</div>
+                <span className="text-[10px] text-slate-500">{p.createdByName}</span>
+              </div>
+              <p className="text-[11px] text-slate-400">{p.summary}</p>
+              {p.payload.tasks && p.payload.tasks.length > 0 && (
+                <ul className="space-y-1 pl-3 list-disc text-[11px] text-slate-200">
+                  {p.payload.tasks.map((t, idx) => (
+                    <li key={idx}>
+                      {t.title} <span className="text-slate-500">({t.priority})</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {p.payload.messageText && (
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-2 text-[11px] text-slate-200 whitespace-pre-wrap">
+                  {p.payload.messageText}
+                </div>
+              )}
+              {data.canApproveProposals && (
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleApprove(p.id)}
+                    className="keep-white inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {l('批准并执行', 'Approve & Execute')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleReject(p.id)}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer disabled:opacity-50"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    {l('拒绝', 'Reject')}
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Periodic Follow-up Cadence */}
+      {data.canManageSchedule && (
+        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+          <Clock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+          <span className="text-slate-300 font-medium">{l('周期跟进：', 'Cadence:')}</span>
+          <select
+            value={cadence}
+            onChange={(e) => setCadence(e.target.value as 'off' | 'every_6h' | 'daily' | 'weekly')}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+          >
+            <option value="off">{l('关闭自动巡检', 'Off')}</option>
+            <option value="every_6h">{l('每 6 小时', 'Every 6h')}</option>
+            <option value="daily">{l('每日跟进', 'Daily')}</option>
+            <option value="weekly">{l('每周汇总', 'Weekly')}</option>
+          </select>
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value as 'propose_only' | 'post_digest')}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+          >
+            <option value="propose_only">{l('仅生成人工审批草案 (HITL)', 'Propose only (HITL)')}</option>
+            <option value="post_digest">{l('发送只读进度简报至项目群', 'Post read-only digest')}</option>
+          </select>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSaveSchedule()}
+            className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white keep-white font-medium cursor-pointer disabled:opacity-50"
+          >
+            {l('保存策略', 'Save')}
+          </button>
+          <button
+            type="button"
+            disabled={!aiEnabled || busy}
+            onClick={() => void handleRunCheckNow()}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+          >
+            <Play className="w-3 h-3 text-emerald-400" />
+            {l('立即巡检', 'Run Check')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
