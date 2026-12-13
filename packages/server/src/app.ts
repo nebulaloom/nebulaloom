@@ -72,7 +72,11 @@ import { registerProjectAiPmRoutes } from './project-ai-pm.js';
 import { registerIdentityPortabilityRoutes } from './identity-portability.js';
 import { registerSiteLifecycleRoutes } from './site-lifecycle.js';
 import { registerEnterpriseGovernanceRoutes } from './enterprise-governance.js';
-import { registerClientUpdateMirrorRoutes, resolveClientUpdateDir } from './update-mirror.js';
+import {
+  readMirrorLatestVersion,
+  registerClientUpdateMirrorRoutes,
+  resolveClientUpdateDir,
+} from './update-mirror.js';
 
 export interface ServerBundle {
   app: Hono;
@@ -191,10 +195,10 @@ export async function createNebulaLoomServer(
   )
     .trim()
     .replace(/^v/i, '');
-  const recommendedClientVersion = (
+  const explicitRecommendedClientVersion = (
     options.recommendedClientVersion ??
     process.env.NEBULALOOM_RECOMMENDED_CLIENT_VERSION ??
-    serverVersion
+    ''
   )
     .trim()
     .replace(/^v/i, '');
@@ -214,6 +218,16 @@ export async function createNebulaLoomServer(
     )
   );
   const clientUpdateDir = resolveClientUpdateDir(options.clientUpdateDir);
+  // Keep recommendedClientVersion consistent with what the local /updates mirror actually serves
+  // unless explicitly pinned via options/env, preventing false "update to X" -> "already up to date" loops.
+  const getRecommendedClientVersion = (): string => {
+    if (explicitRecommendedClientVersion) return explicitRecommendedClientVersion;
+    const mirrorVer = readMirrorLatestVersion(clientUpdateDir);
+    if (mirrorVer && compareSemver(mirrorVer, serverVersion) < 0) {
+      return mirrorVer;
+    }
+    return serverVersion;
+  };
   const opsDomain =
     (options.opsDomain ?? process.env.NEBULALOOM_OPS_DOMAIN ?? '')
       .trim()
@@ -836,7 +850,7 @@ export async function createNebulaLoomServer(
       region: serverRegion,
       protocolVersion,
       minClientVersion,
-      recommendedClientVersion,
+      recommendedClientVersion: getRecommendedClientVersion(),
       clientUpdateBaseUrl,
       clientUpdateCdnBaseUrl,
       clientUpdateMirrorBaseUrl,
@@ -2226,7 +2240,7 @@ export async function createNebulaLoomServer(
         coreVersion: serverVersion,
         protocolVersion,
         minClientVersion,
-        recommendedClientVersion,
+        recommendedClientVersion: getRecommendedClientVersion(),
         clientUpdateBaseUrl,
         clientUpdateCdnBaseUrl,
         clientUpdateMirrorBaseUrl,

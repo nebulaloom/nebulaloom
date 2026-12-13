@@ -52,6 +52,45 @@ export function resolveClientUpdateDir(explicitDir?: string): string | null {
   return null;
 }
 
+const mirrorVersionCache = new Map<string, { version: string | null; checkedAt: number }>();
+
+/**
+ * Reads the currently published version from the self-hosted mirror's `latest.json`
+ * (or `mobile-latest.json` fallback), cached briefly so `/api/health` and `/api/bootstrap`
+ * never advertise a `recommendedClientVersion` that the local `/updates` mirror cannot serve yet.
+ */
+export function readMirrorLatestVersion(mirrorDir: string | null, cacheTtlMs = 5_000): string | null {
+  if (!mirrorDir) return null;
+  const key = resolve(mirrorDir);
+  const now = Date.now();
+  const cached = mirrorVersionCache.get(key);
+  if (cached && now - cached.checkedAt < cacheTtlMs) {
+    return cached.version;
+  }
+  let found: string | null = null;
+  for (const manifestName of ['latest.json', 'mobile-latest.json']) {
+    const filePath = join(key, manifestName);
+    if (!existsSync(filePath)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { version?: unknown; tag?: unknown };
+      const raw = typeof parsed.version === 'string' && parsed.version.trim()
+        ? parsed.version
+        : typeof parsed.tag === 'string'
+          ? parsed.tag
+          : '';
+      const cleaned = raw.trim().replace(/^v/i, '');
+      if (cleaned) {
+        found = cleaned;
+        break;
+      }
+    } catch {
+      // ignore malformed/in-flight manifest
+    }
+  }
+  mirrorVersionCache.set(key, { version: found, checkedAt: now });
+  return found;
+}
+
 function extractAssetFilename(rawUrl: unknown, explicitFileName?: unknown): string | null {
   if (typeof explicitFileName === 'string' && SAFE_UPDATE_FILENAME_RE.test(explicitFileName.trim())) {
     return explicitFileName.trim();

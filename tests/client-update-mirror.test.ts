@@ -577,4 +577,49 @@ describe('Self-Hosted Client Update Mirror & Fault-Tolerant Updater', () => {
     expect(remaining).toContain('latest.json');
     expect(remaining).toContain('mobile-latest.json');
   });
+
+  it('Caps recommendedClientVersion to the local /updates mirror version when mirror lags behind server coreVersion', async () => {
+    const mirrorDir = mkdtempSync(join(tmpdir(), 'nebulaloom-mirror-lag-'));
+    tmpDirs.push(mirrorDir);
+    writeFileSync(
+      join(mirrorDir, 'latest.json'),
+      JSON.stringify({ version: '1.9.0', platforms: {} })
+    );
+
+    const server = await createNebulaLoomServer({
+      coreVersion: '2.4.0',
+      clientUpdateBaseUrl: 'https://openloom.tytalk.cn/updates',
+      clientUpdateDir: mirrorDir,
+      autoEnablePlugins: [],
+      useWorkerThreadsForUntrusted: false,
+    });
+    servers.push(server);
+
+    const health1 = (await (await server.app.request('/api/health')).json()) as Record<string, unknown>;
+    expect(health1.coreVersion).toBe('2.4.0');
+    expect(health1.recommendedClientVersion).toBe('1.9.0');
+
+    // Once mirror syncs v2.4.0, recommendedClientVersion advances automatically
+    writeFileSync(
+      join(mirrorDir, 'latest.json'),
+      JSON.stringify({ version: '2.4.0', platforms: {} })
+    );
+    // Use fresh dir/server or wait? Verify with a synced mirror dir directly:
+    const syncedDir = mkdtempSync(join(tmpdir(), 'nebulaloom-mirror-synced-'));
+    tmpDirs.push(syncedDir);
+    writeFileSync(
+      join(syncedDir, 'latest.json'),
+      JSON.stringify({ version: '2.4.0', platforms: {} })
+    );
+    const server2 = await createNebulaLoomServer({
+      coreVersion: '2.4.0',
+      clientUpdateBaseUrl: 'https://openloom.tytalk.cn/updates',
+      clientUpdateDir: syncedDir,
+      autoEnablePlugins: [],
+      useWorkerThreadsForUntrusted: false,
+    });
+    servers.push(server2);
+    const health2 = (await (await server2.app.request('/api/health')).json()) as Record<string, unknown>;
+    expect(health2.recommendedClientVersion).toBe('2.4.0');
+  });
 });
