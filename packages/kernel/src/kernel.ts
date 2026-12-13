@@ -1624,6 +1624,8 @@ export class NebulaLoomKernel {
       projectPreview: string;
       projectJoin: string;
       projectLeave: string;
+      identityLinkConfirm: string;
+      identityMigrationNotice: string;
     };
   } | null> {
     const id = await this.getInstanceIdentity();
@@ -1641,6 +1643,8 @@ export class NebulaLoomKernel {
         projectPreview: '/api/federation/v1/project-invite-preview',
         projectJoin: '/api/federation/v1/project-join',
         projectLeave: '/api/federation/v1/project-leave',
+        identityLinkConfirm: '/api/federation/v1/identity-link-confirm',
+        identityMigrationNotice: '/api/federation/v1/identity-migration-notice',
       },
     };
   }
