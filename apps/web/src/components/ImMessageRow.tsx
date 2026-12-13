@@ -1,7 +1,11 @@
 import React from 'react';
 import { tl, localizeSystemText } from '../i18n';
-import { CheckCheck, Copy, Loader2, Reply, Undo2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, Copy, Loader2, RefreshCw, Reply, Trash2, Undo2 } from 'lucide-react';
 import type { InteractiveCard } from '../api';
+import {
+  describeMessageDelivery,
+  type MessageDeliveryState,
+} from '../lib/im-outbox';
 import {
   ChatAttachmentList,
   parseLegacyAttachmentFromText,
@@ -45,6 +49,11 @@ export interface ImMessageItem {
     totalRecipients: number;
   };
   pending?: boolean;
+  clientMsgId?: string;
+  deliveryState?: MessageDeliveryState;
+  deliveryError?: string;
+  deliveryErrorCode?: string;
+  retryable?: boolean;
   createdAt: string;
 }
 
@@ -79,6 +88,8 @@ export interface ImMessageRowActions {
     messageId: string,
     anchor: { left: number; right: number; top: number; bottom: number }
   ) => void;
+  onRetryMessage?: (msg: ImMessageItem) => void;
+  onDiscardMessage?: (msg: ImMessageItem) => void;
 }
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉'];
@@ -413,69 +424,152 @@ export const ImMessageRow = React.memo(function ImMessageRow({
               </div>
             )}
 
-            {/* Optimistic Sending Indicator OR Read / Unread Receipt */}
-            {msg.pending ? (
-              <div className="mt-1 inline-flex items-center gap-1 text-[10px] text-slate-400">
-                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                <span>{l('发送中…', 'Sending...')}</span>
-              </div>
-            ) : (
-              readReceiptsEnabled &&
-              isSelf &&
-              msg.readReceipt && (
-                <div className="mt-1 flex items-center gap-1">
-                  {isDirectChannel ? (
+            {/* Honest Layered Delivery State Machine & Read Receipt */}
+            {isSelf && !msg.recalled && (() => {
+              const delivery = describeMessageDelivery(msg, {
+                isDirectChannel,
+                readReceiptsEnabled,
+                l,
+              });
+              if (delivery.kind === 'sending') {
+                return (
+                  <div className="mt-1 inline-flex items-center gap-1 text-[10px] text-slate-400">
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    <span>{delivery.label}</span>
+                  </div>
+                );
+              }
+              if (delivery.kind === 'queued_offline' || delivery.kind === 'failed') {
+                const isQueued = delivery.kind === 'queued_offline';
+                return (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span
-                      className={`inline-flex items-center gap-1 text-[10px] font-medium ${
-                        msg.readReceipt.readCount > 0 ? 'text-emerald-400' : 'text-slate-500'
+                      title={delivery.detail || delivery.label}
+                      className={`inline-flex items-center gap-1 font-medium ${
+                        isQueued ? 'text-amber-400' : 'text-rose-400'
                       }`}
                     >
-                      {msg.readReceipt.readCount > 0 ? (
-                        <>
-                          <CheckCheck className="w-3 h-3" /> {l('已读', 'Read')}
-                        </>
+                      {isQueued ? (
+                        <Clock className="w-3 h-3 shrink-0" />
                       ) : (
-                        l('未读', 'Unread')
+                        <AlertCircle className="w-3 h-3 shrink-0" />
                       )}
+                      <span>{delivery.label}</span>
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        actionsRef.current.onInspectReadDetail(
-                          msg.id,
-                          e.currentTarget.getBoundingClientRect()
-                        );
-                      }}
-                      className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 -mx-1.5 rounded-md transition cursor-pointer ${
-                        isReadPopoverOpen
-                          ? 'bg-indigo-500/15 text-indigo-400'
-                          : msg.readReceipt.unreadCount === 0 && msg.readReceipt.totalRecipients > 0
-                            ? 'text-emerald-400 hover:bg-emerald-500/10'
-                            : msg.readReceipt.readCount > 0
-                              ? 'text-indigo-400 hover:bg-indigo-500/10'
-                              : 'text-slate-500 hover:bg-slate-800/70'
-                      }`}
-                      title={l('点击查看已读/未读成员明细', 'Click to view read/unread list')}
-                    >
-                      {msg.readReceipt.unreadCount === 0 && msg.readReceipt.totalRecipients > 0 ? (
-                        <>
-                          <CheckCheck className="w-3 h-3" /> {l('全部已读', 'All read')}
-                        </>
-                      ) : msg.readReceipt.totalRecipients === 0 ? (
-                        l('已发送', 'Sent')
-                      ) : (
-                        l(
-                          `${msg.readReceipt.unreadCount}人未读`,
-                          `${msg.readReceipt.unreadCount} unread`
-                        )
-                      )}
-                    </button>
-                  )}
-                </div>
-              )
-            )}
+                    {delivery.showRetry && actionsRef.current.onRetryMessage && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          actionsRef.current.onRetryMessage?.(msg);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-300 border border-indigo-500/40 cursor-pointer"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" />
+                        <span>{l('重试', 'Retry')}</span>
+                      </button>
+                    )}
+                    {delivery.showDiscard && actionsRef.current.onDiscardMessage && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          actionsRef.current.onDiscardMessage?.(msg);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        title={l('移除未发送消息', 'Discard unsent message')}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                        <span>{l('移除', 'Remove')}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              if (delivery.kind === 'remote_queued') {
+                return (
+                  <div
+                    title={delivery.detail || delivery.label}
+                    className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-amber-400"
+                  >
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>{delivery.label}</span>
+                  </div>
+                );
+              }
+              if (delivery.kind === 'read_receipt' && msg.readReceipt) {
+                return (
+                  <div className="mt-1 flex items-center gap-1">
+                    {isDirectChannel ? (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-medium ${
+                          msg.readReceipt.readCount > 0
+                            ? 'text-emerald-400'
+                            : msg.deliveryState === 'remote_accepted'
+                              ? 'text-sky-400'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        {msg.readReceipt.readCount > 0 ? (
+                          <>
+                            <CheckCheck className="w-3 h-3" /> {l('已读', 'Read')}
+                          </>
+                        ) : msg.deliveryState === 'remote_accepted' ? (
+                          <>
+                            <Check className="w-3 h-3" /> {l('对方站点已接收', 'Peer site received')}
+                          </>
+                        ) : (
+                          l('未读', 'Unread')
+                        )}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          actionsRef.current.onInspectReadDetail(
+                            msg.id,
+                            e.currentTarget.getBoundingClientRect()
+                          );
+                        }}
+                        className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 -mx-1.5 rounded-md transition cursor-pointer ${
+                          isReadPopoverOpen
+                            ? 'bg-indigo-500/15 text-indigo-400'
+                            : msg.readReceipt.unreadCount === 0 && msg.readReceipt.totalRecipients > 0
+                              ? 'text-emerald-400 hover:bg-emerald-500/10'
+                              : msg.readReceipt.readCount > 0
+                                ? 'text-indigo-400 hover:bg-indigo-500/10'
+                                : 'text-slate-500 hover:bg-slate-800/70'
+                        }`}
+                        title={l('点击查看已读/未读成员明细', 'Click to view read/unread list')}
+                      >
+                        {msg.readReceipt.unreadCount === 0 && msg.readReceipt.totalRecipients > 0 ? (
+                          <>
+                            <CheckCheck className="w-3 h-3" /> {l('全部已读', 'All read')}
+                          </>
+                        ) : msg.readReceipt.totalRecipients === 0 ? (
+                          l('服务端已接收', 'Sent')
+                        ) : (
+                          l(
+                            `${msg.readReceipt.unreadCount}人未读`,
+                            `${msg.readReceipt.unreadCount} unread`
+                          )
+                        )}
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              if (delivery.kind === 'remote_accepted') {
+                return (
+                  <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-sky-400">
+                    <Check className="w-3 h-3" />
+                    <span>{delivery.label}</span>
+                  </div>
+                );
+              }
+              return null;
+            })()}
           </div>
         </div>
       )}

@@ -502,6 +502,7 @@ function AuthenticatedWorkspaceApp() {
     try { window.sessionStorage.removeItem(inviteKey); } catch { /* storage unavailable */ }
   };
   const projectInviteKey = `nebulaloom_pending_project_invite:${getActiveServerUrl()}`;
+  const redirectedProjectInviteRef = useRef<string | null>(null);
   const [pendingProjectInvite, setPendingProjectInvite] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const fromUrl = projectInviteFromSearch(window.location.search);
@@ -515,6 +516,7 @@ function AuthenticatedWorkspaceApp() {
     } catch { /* in-memory state still works without storage */ }
   };
   const clearProjectInvite = () => {
+    redirectedProjectInviteRef.current = null;
     setPendingProjectInvite(null);
     try { window.sessionStorage.removeItem(projectInviteKey); } catch { /* storage unavailable */ }
   };
@@ -553,6 +555,7 @@ function AuthenticatedWorkspaceApp() {
         return;
       }
       if (next.kind === 'join_project') {
+        redirectedProjectInviteRef.current = next.invite.trim();
         rememberProjectInvite(next.invite);
         navigateTo('/projects');
         return;
@@ -573,7 +576,8 @@ function AuthenticatedWorkspaceApp() {
         return;
       }
     }
-    if (pendingProjectInvite) {
+    if (pendingProjectInvite && redirectedProjectInviteRef.current !== pendingProjectInvite) {
+      redirectedProjectInviteRef.current = pendingProjectInvite;
       const curBase = route.split('?')[0] ?? route;
       if (curBase !== '/projects') {
         navigateTo('/projects');
@@ -1113,7 +1117,8 @@ function AuthenticatedWorkspaceApp() {
       } else if (
         ev.topic === 'im.message.created' ||
         ev.topic === 'im.messages.read' ||
-        ev.topic === 'im.message.updated'
+        ev.topic === 'im.message.updated' ||
+        ev.topic === 'im.channel.pref.updated'
       ) {
         if (ev.topic === 'im.message.created' && p.senderId && p.senderId !== currentUserId && !mountedTabsRef.current['/im']) {
           setImUnreadTotal((n) => n + 1);
@@ -1143,6 +1148,7 @@ function AuthenticatedWorkspaceApp() {
         ev.topic !== 'rtc.meeting.stage_doc_changed' &&
         ev.topic !== 'rtc.meeting.stage_doc_sync' &&
         ev.topic !== 'im.messages.read' &&
+        ev.topic !== 'im.channel.pref.updated' &&
         ev.topic !== 'im.settings.updated' &&
         ev.topic !== 'im.bot.status' &&
         ev.topic !== 'openclaw.bot.status' &&

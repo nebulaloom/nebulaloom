@@ -459,7 +459,7 @@ export async function createNebulaLoomServer(
     c.header('Referrer-Policy', 'no-referrer');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
     );
   });
 
@@ -2103,6 +2103,36 @@ export async function createNebulaLoomServer(
         metadata: { filename: meta.filename, sizeBytes: meta.sizeBytes },
       });
       return c.json({ file: meta }, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/storage/files/:id/refresh-url', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const id = c.req.param('id');
+      const meta = await kernel.storage.getObjectMeta(id);
+      if (!meta) return c.json({ error: 'File not found' }, 404);
+      let authorized = principal.workspaceId === meta.workspaceId;
+      if (!authorized) {
+        const token = extractToken(c);
+        if (token) {
+          const targetPrincipal = await kernel.resolvePrincipal(token, meta.workspaceId);
+          if (targetPrincipal && targetPrincipal.workspaceId === meta.workspaceId) {
+            authorized = true;
+          }
+        }
+      }
+      if (!authorized) {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      const sig = kernel.storage.signDownloadToken(meta.id);
+      return c.json({
+        ok: true,
+        fileId: meta.id,
+        url: `/api/storage/files/${encodeURIComponent(meta.id)}?sig=${encodeURIComponent(sig)}`,
+      });
     } catch (err) {
       return handleError(c, err);
     }

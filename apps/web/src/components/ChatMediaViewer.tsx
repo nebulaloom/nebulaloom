@@ -15,6 +15,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { resolveMediaUrl as resolveServerMediaUrl } from '../lib/server-connection';
+import { apiRequest } from '../api';
 import { useI18n } from '../i18n';
 
 export interface ChatAttachment {
@@ -45,6 +46,24 @@ export function inferClientAttachmentKind(mimeType: string, filename: string): C
 
 export function resolveMediaUrl(url: string): string {
   return resolveServerMediaUrl(url);
+}
+
+/**
+ * Extracts storage file ID from `/api/storage/files/:id` (with or without query string)
+ * and requests a freshly signed download URL when a historical HMAC signature has expired.
+ */
+export async function refreshSignedMediaUrl(rawUrl: string): Promise<string | null> {
+  const m = /\/api\/storage\/files\/([a-zA-Z0-9_-]+)/.exec(rawUrl);
+  if (!m?.[1]) return null;
+  try {
+    const res = await apiRequest<{ ok?: boolean; url?: string }>(
+      `/api/storage/files/${encodeURIComponent(m[1])}/refresh-url`,
+      { method: 'POST' }
+    );
+    return res?.url ? resolveServerMediaUrl(res.url) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -218,6 +237,14 @@ export function ChatAttachmentList({
                   src={src}
                   alt={img.filename}
                   loading="lazy"
+                  onError={(e) => {
+                    const el = e.currentTarget;
+                    if (el.dataset.sigRetried === '1') return;
+                    el.dataset.sigRetried = '1';
+                    void refreshSignedMediaUrl(img.url).then((fresh) => {
+                      if (fresh) el.src = fresh;
+                    });
+                  }}
                   className={`block object-cover transition duration-200 group-hover:scale-[1.02] ${
                     images.length === 1 ? 'max-h-[260px] w-auto max-w-full sm:max-w-[300px]' : 'w-full h-36'
                   }`}
@@ -251,6 +278,17 @@ export function ChatAttachmentList({
                 controls
                 playsInline
                 preload="metadata"
+                onError={(e) => {
+                  const el = e.currentTarget;
+                  if (el.dataset.sigRetried === '1') return;
+                  el.dataset.sigRetried = '1';
+                  void refreshSignedMediaUrl(att.url).then((fresh) => {
+                    if (fresh) {
+                      el.src = fresh;
+                      el.load();
+                    }
+                  });
+                }}
                 className="w-full max-h-[240px] bg-black block"
               />
               <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-slate-900/90 border-t border-slate-800">

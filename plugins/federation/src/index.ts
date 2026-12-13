@@ -269,14 +269,33 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
         return null;
       };
 
+      const MAX_OUTBOX_TTL_MS = 24 * 60 * 60_000; // 24-hour offline peer recovery window
+
       const sendOutboxRow = async (
         row: OutboxRow
       ): Promise<{ ok: boolean; status: 'delivered' | 'pending' | 'dead'; remoteId?: string; error?: string; alreadyAccepted?: boolean }> => {
+        const messagingCap = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+        const parsedPayload = JSON.parse(row.payload_json) as Record<string, unknown>;
+        const notifyStatus = async (status: 'delivered' | 'dead', code?: string, error?: string) => {
+          if (!messagingCap?.onOutboxDeliveryStatus) return;
+          await messagingCap
+            .onOutboxDeliveryStatus({
+              eventType: row.event_type,
+              targetDomain: row.target_domain,
+              payload: parsedPayload,
+              status,
+              code,
+              error,
+            })
+            .catch(() => {});
+        };
+
         const identity = await deps.getInstanceIdentity();
         if (!identity.federationEnabled) {
           return { ok: false, status: 'pending', error: 'Federation is disabled locally' };
         }
         if (!identity.publicDomain) {
+          await notifyStatus('dead', 'policy_denied', 'Local publicDomain is not configured');
           return { ok: false, status: 'dead', error: 'Local publicDomain is not configured' };
         }
         const policy = isDomainAllowed(row.target_domain, identity);
@@ -285,7 +304,40 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
             `UPDATE federation_outbox SET status = 'dead', attempts = attempts + 1, last_error = $1, updated_at = NOW() WHERE id = $2`,
             [policy.reason ?? 'Policy denied', row.id]
           );
+          await notifyStatus('dead', 'policy_denied', policy.reason ?? 'Policy denied');
           return { ok: false, status: 'dead', error: policy.reason };
+        }
+
+        // Enforce 24h recovery window: stop retrying expired offline messages cleanly
+        const createdMs = new Date(row.created_at).getTime();
+        if (Number.isFinite(createdMs) && Date.now() - createdMs > MAX_OUTBOX_TTL_MS) {
+          const expReason = '超过 24 小时对方站点仍未恢复，消息已过期停止补投';
+          await ctx.db.query(
+            `UPDATE federation_outbox SET status = 'dead', attempts = attempts + 1, last_error = $1, updated_at = NOW() WHERE id = $2`,
+            [expReason, row.id]
+          );
+          await notifyStatus('dead', 'expired', expReason);
+          return { ok: false, status: 'dead', error: expReason };
+        }
+
+        // Revocation-aware retry guard: re-verify sender membership & contact status BEFORE retrying queued delivery!
+        if (Number(row.attempts ?? 0) > 0 && messagingCap?.verifyOutboxDeliveryAllowed) {
+          const guardRes = await messagingCap
+            .verifyOutboxDeliveryAllowed({
+              eventType: row.event_type,
+              targetDomain: row.target_domain,
+              payload: parsedPayload,
+            })
+            .catch(() => ({ allow: true as const }));
+          if (!guardRes.allow) {
+            const denyReason = guardRes.reason ?? '权限已撤销，停止补投';
+            await ctx.db.query(
+              `UPDATE federation_outbox SET status = 'dead', attempts = attempts + 1, last_error = $1, updated_at = NOW() WHERE id = $2`,
+              [denyReason, row.id]
+            );
+            await notifyStatus('dead', guardRes.code ?? 'permission_revoked', denyReason);
+            return { ok: false, status: 'dead', error: denyReason };
+          }
         }
 
         const targetDomain = normalizeDomain(row.target_domain);
@@ -295,7 +347,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
         const envelope = {
           id: row.id,
           eventType: row.event_type,
-          payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+          payload: parsedPayload,
         };
         const rawBody = JSON.stringify(envelope);
         const inboxPath = '/api/federation/v1/inbox';
@@ -325,21 +377,33 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
               `UPDATE federation_outbox SET status = 'delivered', attempts = attempts + 1, last_error = NULL, updated_at = NOW() WHERE id = $1`,
               [row.id]
             );
+            if (Number(row.attempts ?? 0) > 0) {
+              await notifyStatus('delivered');
+            }
             return { ok: true, status: 'delivered', remoteId: data.remoteId ?? row.id, alreadyAccepted: data.alreadyAccepted === true };
           }
 
           const errText = await res.text().catch(() => `HTTP ${res.status}`);
           const nextAttempts = Number(row.attempts ?? 0) + 1;
           const isPermanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
-          if (isPermanent || nextAttempts >= 12) {
+          const isExpired = Number.isFinite(createdMs) && Date.now() - createdMs > MAX_OUTBOX_TTL_MS;
+          if (isPermanent || isExpired) {
             await ctx.db.query(
               `UPDATE federation_outbox SET status = 'dead', attempts = $1, last_error = $2, updated_at = NOW() WHERE id = $3`,
               [nextAttempts, `HTTP ${res.status}: ${errText.slice(0, 300)}`, row.id]
             );
+            const code = isPermanent
+              ? res.status === 403
+                ? 'permission_revoked'
+                : 'rejected_by_peer'
+              : 'expired';
+            if (Number(row.attempts ?? 0) > 0) {
+              await notifyStatus('dead', code, `HTTP ${res.status}: ${errText.slice(0, 200)}`);
+            }
             return { ok: false, status: 'dead', error: `HTTP ${res.status}: ${errText}` };
           }
 
-          const backoffSec = Math.min(300, Math.pow(2, nextAttempts) * 5);
+          const backoffSec = Math.min(900, Math.pow(2, Math.min(nextAttempts, 10)) * 5);
           await ctx.db.query(
             `UPDATE federation_outbox
              SET status = 'pending',
@@ -354,8 +418,9 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const nextAttempts = Number(row.attempts ?? 0) + 1;
-          const status = nextAttempts >= 12 ? 'dead' : 'pending';
-          const backoffSec = Math.min(300, Math.pow(2, nextAttempts) * 5);
+          const isExpired = Number.isFinite(createdMs) && Date.now() - createdMs > MAX_OUTBOX_TTL_MS;
+          const status = isExpired ? 'dead' : 'pending';
+          const backoffSec = Math.min(900, Math.pow(2, Math.min(nextAttempts, 10)) * 5);
           await ctx.db.query(
             `UPDATE federation_outbox
              SET status = $1,
@@ -366,6 +431,9 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
              WHERE id = $5`,
             [status, nextAttempts, msg.slice(0, 300), String(backoffSec), row.id]
           );
+          if (status === 'dead' && Number(row.attempts ?? 0) > 0) {
+            await notifyStatus('dead', 'expired', msg.slice(0, 200));
+          }
           return { ok: false, status, error: msg };
         }
       };
@@ -658,6 +726,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
                 ? (payload.attachments as MessagingAttachment[])
                 : undefined,
               remoteSeq: typeof payload.seq === 'number' ? payload.seq : undefined,
+              clientMsgId: typeof envelope.id === 'string' ? `fed:${origin}:${envelope.id}` : undefined,
             });
             await ctx.security.audit({
               principal: systemActor,
@@ -665,7 +734,7 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
               resource: channelId,
               decision: 'allow',
             });
-            return { status: 200, body: { ok: true, remoteId: msg.messageId, seq: msg.seq } };
+            return { status: 200, body: { ok: true, remoteId: msg.messageId, seq: msg.seq, alreadyAccepted: msg.deduplicated === true } };
           }
 
           if (eventType === 'group.invite') {
@@ -742,7 +811,12 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
               attachments: Array.isArray(payload.attachments)
                 ? (payload.attachments as MessagingAttachment[])
                 : undefined,
+              clientMsgId: typeof envelope.id === 'string' ? `fed:${origin}:${envelope.id}` : undefined,
             });
+
+            if (saved.deduplicated) {
+              return { status: 200, body: { ok: true, remoteId: saved.messageId, seq: saved.seq, alreadyAccepted: true } };
+            }
 
             // Fan out authoritative message to all OTHER remote member domains (excluding origin)
             const remoteByDomain = new Map<string, string[]>();
@@ -828,8 +902,9 @@ export function createFederationPlugin(deps: FederationPluginDeps) {
                 ? (payload.attachments as MessagingAttachment[])
                 : undefined,
               remoteSeq: typeof payload.seq === 'number' ? payload.seq : undefined,
+              clientMsgId: typeof envelope.id === 'string' ? `fed:${origin}:${envelope.id}` : undefined,
             });
-            return { status: 200, body: { ok: true, remoteId: saved.messageId, seq: saved.seq } };
+            return { status: 200, body: { ok: true, remoteId: saved.messageId, seq: saved.seq, alreadyAccepted: saved.deduplicated === true } };
           }
 
           if (eventType === 'doc.share') {

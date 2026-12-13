@@ -3,6 +3,14 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.6.0] - 2026-12-13
+
+- 诚实分层消息状态机与持久幂等防重：服务端 `messages` 表新增 `client_msg_id` 唯一索引与 `delivery_state` 状态字段，跨服务重启/断网重发零重复；跨站消息严格区分「服务端已接收 / 对方站点暂离线·等待补投 / 对方站点已接收 / 已读 / 发送失败（细分原因）」，绝不把本地落库伪装为对方已收到。
+- 客户端持久化离线 Outbox 队列（按站点 + 工作区 + 账号严格隔离）：断网或网络抖动发送的消息自动入队暂存并在联网/WS 恢复后按序自动补发；支持消息气泡内一键「重试 / 移除」，对权限撤销或对方拒收类永久失败绝不盲目重试。
+- 跨站 24 小时离线补投与撤权拦截：联邦 Outbox 补投窗口延长至 24 小时并在每次补投前强制重验发送方成员资格与联系人拉黑/撤权状态；若对端离线期间关系已解除或被移出会话，立即拦截停止补投并实时回传发送方状态；对端入站按信封 ID 幂等去重。
+- 多端已读实时同步与会话免打扰（DND）：新增跨设备同步的会话免打扰开关（免打扰会话不计入全局红点未读数），且在任一设备已读后即时清除其余登录设备的未读角标。
+- 历史附件签名自动刷新与体验修复：新增工作区鉴权的历史附件签名续期接口（`/api/storage/files/:id/refresh-url`），聊天图片/视频签名过期自动无感刷新；修复跨站项目邀请弹窗未取消时切页回弹问题及 Cloudflare Insights CSP 告警。
+
 ## [v2.5.0] - 2026-12-13
 
 - 统一意图路由（Intent Router）与零迷路跨态流转：将扫码、粘贴邀请、外链跳转统一收敛为单一入口，全面支持添加好友、加入团队、加入项目空间、加入会议、打开文档与连接站点 6 类高频意图；未登录访问时自动记住来意并在登录页展示清晰的目标提示条，登录/注册/OAuth/邮箱激活完成后自动恢复直达并配备 60 秒防重复执行保护，彻底消除中途丢状态与重复弹窗。

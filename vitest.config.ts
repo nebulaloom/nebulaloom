@@ -14,6 +14,7 @@ export default defineConfig({
       '@nebulaloom/server': resolve(__dirname, 'packages/server/src/index.ts'),
       '@nebulaloom/plugin-auth-org': resolve(__dirname, 'plugins/auth-org/src/index.ts'),
       '@nebulaloom/plugin-docs': resolve(__dirname, 'plugins/docs/src/index.ts'),
+      '@nebulaloom/plugin-federation': resolve(__dirname, 'plugins/federation/src/index.ts'),
       '@nebulaloom/plugin-im': resolve(__dirname, 'plugins/im/src/index.ts'),
       '@nebulaloom/plugin-integrations': resolve(__dirname, 'plugins/integrations/src/index.ts'),
       '@nebulaloom/plugin-oa-approval': resolve(__dirname, 'plugins/oa-approval/src/index.ts'),

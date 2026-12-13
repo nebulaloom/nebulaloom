@@ -82,6 +82,10 @@ interface MessageRow extends Record<string, unknown> {
   reactions_json?: string | null;
   recalled?: boolean | null;
   mentions_json?: string | null;
+  client_msg_id?: string | null;
+  delivery_state?: string | null;
+  delivery_error?: string | null;
+  delivery_error_code?: string | null;
   created_at: Date | string;
 }
 
@@ -257,8 +261,21 @@ export const imPlugin = definePlugin({
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS reactions_json TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS recalled BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS mentions_json TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS client_msg_id TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_state TEXT NOT NULL DEFAULT 'server_accepted';
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error TEXT;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error_code TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
       CREATE INDEX IF NOT EXISTS idx_messages_ch_updated ON messages (channel_id, updated_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_ch_sender_cid ON messages (channel_id, sender_id, client_msg_id) WHERE client_msg_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS channel_user_prefs (
+        channel_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        muted BOOLEAN NOT NULL DEFAULT FALSE,
+        muted_until TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (channel_id, user_id)
+      );
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'workspace';
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS is_external BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS host_domain TEXT NOT NULL DEFAULT '';
@@ -485,6 +502,10 @@ export const imPlugin = definePlugin({
         reactions,
         mentions,
         recalled: Boolean(r.recalled),
+        clientMsgId: r.client_msg_id ?? undefined,
+        deliveryState: (r.delivery_state as 'server_accepted' | 'remote_queued' | 'remote_accepted' | 'delivered' | 'failed') || 'server_accepted',
+        deliveryError: r.delivery_error ?? undefined,
+        deliveryErrorCode: r.delivery_error_code ?? undefined,
         createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
       };
     };
@@ -861,32 +882,129 @@ export const imPlugin = definePlugin({
         text,
         card,
         attachments,
+        clientMsgId,
       }) => {
         await assertDirectSend(channelId, senderId);
+        const normalizedCid =
+          typeof clientMsgId === 'string' && clientMsgId.trim()
+            ? clientMsgId.trim().slice(0, 120)
+            : null;
+        if (normalizedCid) {
+          const existing = await ctx.db.query<MessageRow>(
+            'SELECT * FROM messages WHERE channel_id = $1 AND sender_id = $2 AND client_msg_id = $3 LIMIT 1',
+            [channelId, senderId, normalizedCid]
+          );
+          if (existing[0]) {
+            const dup = serializeMessage(existing[0]);
+            return { messageId: dup.id, seq: dup.seq, createdAt: dup.createdAt, deduplicated: true };
+          }
+        }
         const msgId = `msg_${randomUUID().slice(0, 12)}`;
         const validCard = card ? InteractiveCardSchema.parse(card) : null;
         const msgType = validCard ? 'card' : 'text';
-        const rows = await ctx.db.query<MessageRow>(
-          `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, card_id, card_json, attachments_json)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           RETURNING *`,
-          [
-            msgId,
-            channelId,
-            senderId,
-            senderName,
-            msgType,
-            text ?? null,
-            validCard?.cardId ?? null,
-            validCard ? JSON.stringify(validCard) : null,
-            attachments && attachments.length > 0 ? JSON.stringify(attachments) : null,
-          ]
-        );
-        const saved = serializeMessage(rows[0]!);
+        let savedRow: MessageRow | undefined;
+        try {
+          const rows = await ctx.db.query<MessageRow>(
+            `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, card_id, card_json, attachments_json, client_msg_id, delivery_state)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'delivered')
+             RETURNING *`,
+            [
+              msgId,
+              channelId,
+              senderId,
+              senderName,
+              msgType,
+              text ?? null,
+              validCard?.cardId ?? null,
+              validCard ? JSON.stringify(validCard) : null,
+              attachments && attachments.length > 0 ? JSON.stringify(attachments) : null,
+              normalizedCid,
+            ]
+          );
+          savedRow = rows[0];
+        } catch (err) {
+          if (normalizedCid && /unique|duplicate/i.test(err instanceof Error ? err.message : String(err))) {
+            const existing = await ctx.db.query<MessageRow>(
+              'SELECT * FROM messages WHERE channel_id = $1 AND sender_id = $2 AND client_msg_id = $3 LIMIT 1',
+              [channelId, senderId, normalizedCid]
+            );
+            if (existing[0]) {
+              const dup = serializeMessage(existing[0]);
+              return { messageId: dup.id, seq: dup.seq, createdAt: dup.createdAt, deduplicated: true };
+            }
+          }
+          throw err;
+        }
+        const saved = serializeMessage(savedRow!);
         const routing = await getChannelRouting(channelId);
         const localTargets = routing.targetUsers?.filter((m) => !m.startsWith('@'));
         ctx.events.publish('im.message.created', saved, localTargets, routing.workspaceId);
-        return { messageId: saved.id, seq: saved.seq, createdAt: saved.createdAt };
+        return { messageId: saved.id, seq: saved.seq, createdAt: saved.createdAt, deduplicated: false };
+      },
+
+      verifyOutboxDeliveryAllowed: async ({ eventType, payload }) => {
+        if (eventType !== 'dm.message' && eventType !== 'group.message.submit' && eventType !== 'group.message.deliver') {
+          return { allow: true };
+        }
+        const localChannelId = String(payload.localChannelId ?? payload.channelId ?? '').trim();
+        const localSenderId = String(payload.localSenderId ?? '').trim();
+        if (!localChannelId || !localSenderId) {
+          return { allow: true };
+        }
+        const chRows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1 LIMIT 1', [
+          localChannelId,
+        ]);
+        const ch = chRows[0];
+        if (!ch) {
+          return {
+            allow: false,
+            code: 'permission_revoked',
+            reason: '会话已不存在或已解散，停止补投',
+          };
+        }
+        const members = JSON.parse(ch.members_json) as string[];
+        if (!members.includes('*') && !members.includes(localSenderId)) {
+          return {
+            allow: false,
+            code: 'permission_revoked',
+            reason: '发送方已不再属于该会话，停止补投',
+          };
+        }
+        if (ch.type === 'direct') {
+          try {
+            await assertDirectSend(ch, localSenderId);
+          } catch {
+            return {
+              allow: false,
+              code: 'permission_revoked',
+              reason: '双方联系人状态已变更或已拉黑，停止补投',
+            };
+          }
+        }
+        return { allow: true };
+      },
+
+      onOutboxDeliveryStatus: async ({ eventType, payload, status, code, error }) => {
+        if (eventType !== 'dm.message' && eventType !== 'group.message.submit' && eventType !== 'group.message.deliver') {
+          return;
+        }
+        const sourceMessageId = String(payload.sourceMessageId ?? '').trim();
+        if (!sourceMessageId) return;
+        const nextState = status === 'delivered' ? 'remote_accepted' : 'failed';
+        const nextCode = status === 'delivered' ? null : (code || 'rejected_by_peer');
+        const nextError = status === 'delivered' ? null : (error || '投递失败').slice(0, 280);
+        const rows = await ctx.db.query<MessageRow>(
+          `UPDATE messages
+           SET delivery_state = $1, delivery_error_code = $2, delivery_error = $3, updated_at = NOW()
+           WHERE id = $4
+           RETURNING *`,
+          [nextState, nextCode, nextError, sourceMessageId]
+        );
+        if (!rows[0]) return;
+        const updated = serializeMessage(rows[0]);
+        const routing = await getChannelRouting(updated.channelId);
+        const localTargets = routing.targetUsers?.filter((m) => !m.startsWith('@'));
+        ctx.events.publish('im.message.updated', updated, localTargets, routing.workspaceId);
       },
 
       getExternalChannel: async (channelId) => {
@@ -1043,7 +1161,7 @@ export const imPlugin = definePlugin({
         : rawBaseChannels;
       const directory = ctx.identity.getDirectoryProvider();
       const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
-      const [allUsers, allBots, acceptedContacts, channelMetaRows, recentMsgs, unreadRows, imSettings] = await Promise.all([
+      const [allUsers, allBots, acceptedContacts, channelMetaRows, recentMsgs, unreadRows, imSettings, prefRows] = await Promise.all([
         directory.listUsers(principal.workspaceId).catch(() => []),
         getChatBotCap()?.listBots(principal.workspaceId).catch(() => [] as ChatBotDescriptor[]) ??
           Promise.resolve([] as ChatBotDescriptor[]),
@@ -1073,6 +1191,10 @@ export const imPlugin = definePlugin({
           [principal.id]
         ),
         getImSettings(principal.workspaceId),
+        ctx.db.query<{ channel_id: string; muted: boolean; muted_until: Date | string | null }>(
+          'SELECT channel_id, muted, muted_until FROM channel_user_prefs WHERE user_id = $1',
+          [principal.id]
+        ),
       ]);
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
       const botMap = new Map(allBots.map((b) => [b.id, b]));
@@ -1083,6 +1205,17 @@ export const imPlugin = definePlugin({
       }
       const metaByChannelId = new Map(channelMetaRows.map((r) => [r.id, r]));
       const unreadMap = new Map(unreadRows.map((r) => [r.channel_id, Number(r.cnt) || 0]));
+      const nowPrefMs = Date.now();
+      const muteMap = new Map<string, { muted: boolean; mutedUntil: string | null }>();
+      for (const pr of prefRows) {
+        const untilIso = pr.muted_until
+          ? typeof pr.muted_until === 'string'
+            ? pr.muted_until
+            : pr.muted_until.toISOString()
+          : null;
+        const activeMute = Boolean(pr.muted) && (!untilIso || Date.parse(untilIso) > nowPrefMs);
+        muteMap.set(pr.channel_id, { muted: activeMute, mutedUntil: activeMute ? untilIso : null });
+      }
 
       const lastByChannel = new Map<string, MessageRow>();
       for (const m of recentMsgs) {
@@ -1168,6 +1301,7 @@ export const imPlugin = definePlugin({
           }
         }
 
+        const mutePref = muteMap.get(ch.id);
         return {
           ...ch,
           name: displayName,
@@ -1177,6 +1311,8 @@ export const imPlugin = definePlugin({
           scope: isExternal ? ('external' as const) : ('workspace' as const),
           hostDomain: meta?.host_domain || '',
           externalDomains,
+          muted: Boolean(mutePref?.muted),
+          mutedUntil: mutePref?.mutedUntil ?? null,
           unreadCount: unreadMap.get(ch.id) ?? 0,
           lastMessage: last
             ? {
@@ -1203,8 +1339,40 @@ export const imPlugin = definePlugin({
         return a.name.localeCompare(b.name);
       });
 
-      const totalUnreadCount = enriched.reduce((sum, ch) => sum + (ch.unreadCount || 0), 0);
+      const totalUnreadCount = enriched.reduce(
+        (sum, ch) => sum + (ch.muted ? 0 : ch.unreadCount || 0),
+        0
+      );
       return { channels: enriched, totalUnreadCount, imSettings };
+    });
+
+    ctx.actions.register('set_channel_mute', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const channelId = String(payload.channelId ?? '').trim();
+      if (!channelId) throw new Error('缺少 channelId');
+      await assertChannelAccess(channelId, principal);
+      const muted = Boolean(payload.muted);
+      const muteMinutes = Number(payload.muteMinutes ?? 0) || 0;
+      const mutedUntil =
+        muted && muteMinutes > 0
+          ? new Date(Date.now() + Math.min(30 * 24 * 60, muteMinutes) * 60_000).toISOString()
+          : null;
+      await ctx.db.query(
+        `INSERT INTO channel_user_prefs (channel_id, user_id, muted, muted_until, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (channel_id, user_id) DO UPDATE SET
+           muted = EXCLUDED.muted,
+           muted_until = EXCLUDED.muted_until,
+           updated_at = NOW()`,
+        [channelId, principal.id, muted, mutedUntil]
+      );
+      ctx.events.publish(
+        'im.channel.pref.updated',
+        { channelId, userId: principal.id, muted, mutedUntil },
+        [principal.id],
+        principal.workspaceId
+      );
+      return { ok: true, channelId, muted, mutedUntil };
     });
 
     ctx.actions.register('list_candidates', async (_payload, { principal }) => {
@@ -2189,6 +2357,34 @@ export const imPlugin = definePlugin({
 
       const dedupKey = cidKey || fpKey;
       const runSend = async (): Promise<SendMessageResult> => {
+        // Durable DB-backed idempotency: survives restarts, >60s offline retries, and lost HTTP responses
+        if (clientMsgId) {
+          const existingRows = await ctx.db.query<MessageRow>(
+            'SELECT * FROM messages WHERE channel_id = $1 AND sender_id = $2 AND client_msg_id = $3 LIMIT 1',
+            [channelId, principal.id, clientMsgId]
+          );
+          if (existingRows[0]) {
+            let existingReplyLookup: Map<string, MessageRow> | undefined;
+            if (existingRows[0].reply_to_id) {
+              const refRows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [
+                existingRows[0].reply_to_id,
+              ]);
+              if (refRows[0]) existingReplyLookup = new Map([[refRows[0].id, refRows[0]]]);
+            }
+            const existingSaved = serializeMessage(existingRows[0], existingReplyLookup);
+            const dupRes: SendMessageResult = {
+              messageId: existingSaved.id,
+              seq: existingSaved.seq,
+              createdAt: existingSaved.createdAt,
+              message: existingSaved,
+            };
+            if (cidKey) {
+              recentSentByClientId.set(cidKey, { result: dupRes, expiresAt: Date.now() + 60_000 });
+            }
+            return dupRes;
+          }
+        }
+
         // Allow downstream plugins (e.g. DLP / encryption / moderation) to intercept before send
         const hooked = await ctx.hooks.emit(
           'im.message.beforeSend',
@@ -2202,21 +2398,43 @@ export const imPlugin = definePlugin({
         }
         const msgId = `msg_${randomUUID().slice(0, 10)}`;
         const senderName = await resolveSenderName(principal.id);
-        const rows = await ctx.db.query<MessageRow>(
-          `INSERT INTO messages
-           (id, channel_id, sender_id, sender_name, msg_type, text_content, attachments_json, reply_to_id, mentions_json)
-           VALUES ($1, $2, $3, $4, 'text', $5, $6, $7, $8) RETURNING *`,
-          [
-            msgId,
-            hooked.channelId,
-            principal.id,
-            senderName,
-            hooked.text,
-            attachments.length > 0 ? JSON.stringify(attachments) : null,
-            replyToId,
-            mentions.length > 0 ? JSON.stringify(mentions) : null,
-          ]
-        );
+        let insertedRow: MessageRow | undefined;
+        try {
+          const rows = await ctx.db.query<MessageRow>(
+            `INSERT INTO messages
+             (id, channel_id, sender_id, sender_name, msg_type, text_content, attachments_json, reply_to_id, mentions_json, client_msg_id, delivery_state)
+             VALUES ($1, $2, $3, $4, 'text', $5, $6, $7, $8, $9, 'server_accepted') RETURNING *`,
+            [
+              msgId,
+              hooked.channelId,
+              principal.id,
+              senderName,
+              hooked.text,
+              attachments.length > 0 ? JSON.stringify(attachments) : null,
+              replyToId,
+              mentions.length > 0 ? JSON.stringify(mentions) : null,
+              clientMsgId || null,
+            ]
+          );
+          insertedRow = rows[0];
+        } catch (err) {
+          if (clientMsgId && /unique|duplicate/i.test(err instanceof Error ? err.message : String(err))) {
+            const raceRows = await ctx.db.query<MessageRow>(
+              'SELECT * FROM messages WHERE channel_id = $1 AND sender_id = $2 AND client_msg_id = $3 LIMIT 1',
+              [hooked.channelId, principal.id, clientMsgId]
+            );
+            if (raceRows[0]) {
+              const dupSaved = serializeMessage(raceRows[0]);
+              return {
+                messageId: dupSaved.id,
+                seq: dupSaved.seq,
+                createdAt: dupSaved.createdAt,
+                message: dupSaved,
+              };
+            }
+          }
+          throw err;
+        }
 
         let replyLookup: Map<string, MessageRow> | undefined;
         if (replyToId) {
@@ -2226,7 +2444,7 @@ export const imPlugin = definePlugin({
           if (refRows[0]) replyLookup = new Map([[refRows[0].id, refRows[0]]]);
         }
 
-        const baseSaved = serializeMessage(rows[0]!, replyLookup);
+        const baseSaved = serializeMessage(insertedRow!, replyLookup);
         const [chRows, imSettings, allBots] = await Promise.all([
           ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [hooked.channelId]),
           getImSettings(principal.workspaceId),
@@ -2264,6 +2482,11 @@ export const imPlugin = definePlugin({
         if (ch?.type !== 'direct') publish();
 
         // Phase C: Relay message over signed federation (cap:federation/v1) for remote peers in external channels
+        // Honest delivery state machine: never claim 'remote_accepted' unless the peer site confirmed receipt!
+        let nextDeliveryState: 'server_accepted' | 'remote_queued' | 'remote_accepted' | 'failed' = 'server_accepted';
+        let nextDeliveryErrorCode: string | null = null;
+        let nextDeliveryError: string | null = null;
+
         if (ch && (ch.is_external || ch.workspace_id === GLOBAL_WORKSPACE_ID) && principal.id !== 'system') {
           const fedCap = ctx.capabilities.get<FederationCapabilityV1>('cap:federation/v1');
           const contactsCap = ctx.capabilities.get<ContactsCapabilityV1>('cap:contacts/v1');
@@ -2275,11 +2498,19 @@ export const imPlugin = definePlugin({
               .map((m) => (m.startsWith('@') ? parseUserHandle(m, localDomain) : null))
               .filter((p): p is NonNullable<typeof p> => Boolean(p && p.isRemote));
 
+            let attemptedRemote = 0;
+            let deliveredRemote = 0;
+            let queuedRemote = 0;
+
             if (ch.type === 'direct' && remoteTargets.length > 0) {
               for (const target of remoteTargets) {
+                attemptedRemote += 1;
                 const delivery = await fedCap
                   .deliverSignedEvent(target.domain, 'dm.message', {
                     channelId: ch.remote_channel_id || ch.id,
+                    localChannelId: ch.id,
+                    localSenderId: principal.id,
+                    sourceMessageId: saved.id,
                     targetUsername: target.username,
                     fromHandle,
                     fromUsername: principal.username,
@@ -2295,13 +2526,19 @@ export const imPlugin = definePlugin({
                   await ctx.db.query('DELETE FROM messages WHERE id = $1', [saved.id]);
                   throw dmDenied();
                 }
+                if (delivery?.ok) deliveredRemote += 1;
+                else queuedRemote += 1;
               }
             } else if (ch.type === 'group') {
               const hostDomain = (ch.host_domain || '').trim().toLowerCase();
               if (hostDomain && hostDomain !== localDomain && hostDomain !== 'local') {
-                await fedCap
+                attemptedRemote += 1;
+                const delivery = await fedCap
                   .deliverSignedEvent(hostDomain, 'group.message.submit', {
                     channelId: ch.remote_channel_id || ch.id,
+                    localChannelId: ch.id,
+                    localSenderId: principal.id,
+                    sourceMessageId: saved.id,
                     fromHandle,
                     fromUsername: principal.username,
                     fromDomain: localDomain,
@@ -2309,13 +2546,26 @@ export const imPlugin = definePlugin({
                     text: saved.text ?? '',
                     attachments: saved.attachments,
                   })
-                  .catch(() => {});
+                  .catch(() => null);
+                if (delivery?.rejected) {
+                  nextDeliveryState = 'failed';
+                  nextDeliveryErrorCode = 'rejected_by_peer';
+                  nextDeliveryError = '主办方站点拒绝接收该群消息（可能已被移出群聊）';
+                } else if (delivery?.ok) {
+                  deliveredRemote += 1;
+                } else {
+                  queuedRemote += 1;
+                }
               } else if (remoteTargets.length > 0) {
                 const domains = Array.from(new Set(remoteTargets.map((r) => r.domain)));
                 for (const d of domains) {
-                  await fedCap
+                  attemptedRemote += 1;
+                  const delivery = await fedCap
                     .deliverSignedEvent(d, 'group.message.deliver', {
                       channelId: ch.id,
+                      localChannelId: ch.id,
+                      localSenderId: principal.id,
+                      sourceMessageId: saved.id,
                       groupName: ch.name,
                       hostDomain: localDomain,
                       fromHandle,
@@ -2327,10 +2577,40 @@ export const imPlugin = definePlugin({
                         .filter((r) => r.domain === d)
                         .map((r) => r.username),
                     })
-                    .catch(() => {});
+                    .catch(() => null);
+                  if (delivery?.ok) deliveredRemote += 1;
+                  else queuedRemote += 1;
                 }
               }
             }
+
+            if (attemptedRemote > 0 && nextDeliveryState !== 'failed') {
+              if (queuedRemote > 0) {
+                nextDeliveryState = 'remote_queued';
+                nextDeliveryErrorCode = 'remote_offline';
+                nextDeliveryError = '对方站点暂离线，已进入补投队列';
+              } else if (deliveredRemote === attemptedRemote) {
+                nextDeliveryState = 'remote_accepted';
+              }
+            }
+          }
+        }
+
+        if (nextDeliveryState !== 'server_accepted') {
+          await ctx.db.query(
+            `UPDATE messages
+             SET delivery_state = $1, delivery_error_code = $2, delivery_error = $3, updated_at = NOW()
+             WHERE id = $4`,
+            [nextDeliveryState, nextDeliveryErrorCode, nextDeliveryError, saved.id]
+          );
+          saved = {
+            ...saved,
+            deliveryState: nextDeliveryState,
+            deliveryErrorCode: nextDeliveryErrorCode ?? undefined,
+            deliveryError: nextDeliveryError ?? undefined,
+          };
+          if (ch?.type !== 'direct') {
+            ctx.events.publish('im.message.updated', saved, localTargets, publishWsId);
           }
         }
 

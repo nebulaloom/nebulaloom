@@ -86,7 +86,23 @@ export interface MessagingCapabilityV1 {
     card?: InteractiveCard;
     attachments?: MessagingAttachment[];
     remoteSeq?: number;
-  }): Promise<{ messageId: string; seq: number; createdAt: string }>;
+    clientMsgId?: string;
+  }): Promise<{ messageId: string; seq: number; createdAt: string; deduplicated?: boolean }>;
+
+  verifyOutboxDeliveryAllowed?(input: {
+    eventType: string;
+    targetDomain: string;
+    payload: Record<string, unknown>;
+  }): Promise<{ allow: boolean; code?: string; reason?: string }>;
+
+  onOutboxDeliveryStatus?(input: {
+    eventType: string;
+    targetDomain: string;
+    payload: Record<string, unknown>;
+    status: 'delivered' | 'dead';
+    code?: string;
+    error?: string;
+  }): Promise<void>;
 
   getExternalChannel?(channelId: string): Promise<{
     id: string;

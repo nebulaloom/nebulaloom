@@ -5,6 +5,8 @@ import {
   ArrowDown,
   ArrowUpRight,
   AtSign,
+  Bell,
+  BellOff,
   Bot,
   Calendar,
   Check,
@@ -43,10 +45,23 @@ import {
   apiRequest,
   invokePluginAction,
   subscribeRealtimeEvent,
+  subscribeRealtimeStatus,
   type BootstrapData,
   type InteractiveCard,
   type SlotContribution,
 } from '../api';
+import { getActiveServerUrl } from '../lib/server-connection';
+import {
+  classifySendFailure,
+  enqueueOutboxEntry,
+  loadOutbox,
+  mergeChannelMessagesWithOutbox,
+  removeOutboxEntry,
+  updateOutboxEntry,
+  type MessageDeliveryState,
+  type OutboxEntry,
+  type OutboxScope,
+} from '../lib/im-outbox';
 import {
   formatFileSize,
   inferClientAttachmentKind,
@@ -118,6 +133,8 @@ interface Channel {
   memberIds: string[];
   peerUser?: CandidateUser;
   unreadCount?: number;
+  muted?: boolean;
+  mutedUntil?: string | null;
   isExternal?: boolean;
   scope?: 'workspace' | 'external';
   hostDomain?: string;
@@ -181,6 +198,11 @@ interface Message {
     totalRecipients: number;
   };
   pending?: boolean;
+  clientMsgId?: string;
+  deliveryState?: MessageDeliveryState;
+  deliveryError?: string;
+  deliveryErrorCode?: string;
+  retryable?: boolean;
   createdAt: string;
 }
 
@@ -542,6 +564,51 @@ export function ImView({
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
   const pendingMessagesRef = useRef<Map<string, Message>>(new Map());
+  const outboxFlushingRef = useRef(false);
+  const outboxScopeRef = useRef<OutboxScope>({
+    serverUrl: getActiveServerUrl(),
+    workspaceId: bootstrap.principal?.workspaceId,
+    userId: currentUserId,
+  });
+  outboxScopeRef.current = {
+    serverUrl: getActiveServerUrl(),
+    workspaceId: bootstrap.principal?.workspaceId,
+    userId: currentUserId,
+  };
+
+  const outboxEntryToUiMessage = (entry: OutboxEntry): Message => ({
+    id: entry.clientMsgId,
+    clientMsgId: entry.clientMsgId,
+    seq: Number.MAX_SAFE_INTEGER - 1,
+    channelId: entry.channelId,
+    senderId: currentUserId,
+    senderName: bootstrap.principal?.displayName ?? l('我', 'Me'),
+    type: 'text',
+    text: entry.text,
+    attachments: entry.attachments,
+    replyToId: entry.replyToId,
+    replyTo: entry.replyTo,
+    mentions: entry.mentions,
+    createdAt: entry.createdAt,
+    pending: entry.status === 'sending',
+    deliveryState: entry.status,
+    deliveryError: entry.errorMessage,
+    deliveryErrorCode: entry.failureReason,
+    retryable: entry.retryable,
+  });
+
+  const syncPendingMapFromOutbox = (entries: OutboxEntry[]) => {
+    pendingMessagesRef.current.clear();
+    for (const e of entries) {
+      pendingMessagesRef.current.set(e.clientMsgId, outboxEntryToUiMessage(e));
+    }
+  };
+
+  // Hydrate persistent offline outbox on mount/scope change so queued messages survive reload/restarts
+  useEffect(() => {
+    const saved = loadOutbox(outboxScopeRef.current);
+    syncPendingMapFromOutbox(saved);
+  }, [currentUserId, bootstrap.principal?.workspaceId]);
 
   const headerSlots = bootstrap.slots['im.header.actions'] ?? [];
   const composerSlots = bootstrap.slots['im.composer.tools'] ?? [];
@@ -703,7 +770,13 @@ export function ImView({
     hasMore?: boolean,
     serverSyncedAt?: string
   ) => {
-    const confirmed = nextMessages.filter((m) => !m.pending);
+    const confirmed = nextMessages.filter(
+      (m) =>
+        !m.pending &&
+        m.deliveryState !== 'sending' &&
+        m.deliveryState !== 'queued_offline' &&
+        !(m.deliveryState === 'failed' && m.id === m.clientMsgId)
+    );
     const trimmed =
       confirmed.length > MAX_CACHED_MSGS_PER_CHANNEL
         ? confirmed.slice(-MAX_CACHED_MSGS_PER_CHANNEL)
@@ -736,8 +809,14 @@ export function ImView({
     }
   };
 
-  const syncUnreadTotal = (map: Record<string, number>) => {
-    onUnreadTotalChange?.(Object.values(map).reduce((a, b) => a + b, 0));
+  const syncUnreadTotal = (map: Record<string, number>, chList?: Channel[]) => {
+    const list = chList ?? channelsRef.current;
+    const mutedIds = new Set(list.filter((c) => c.muted).map((c) => c.id));
+    let total = 0;
+    for (const [chId, cnt] of Object.entries(map)) {
+      if (!mutedIds.has(chId)) total += cnt;
+    }
+    onUnreadTotalChange?.(total);
   };
 
   const patchChannelPreviewInPlace = (
@@ -908,9 +987,13 @@ export function ImView({
       }
     }
     for (const m of incoming) {
+      if (m.clientMsgId) byId.delete(m.clientMsgId);
       byId.set(m.id, m);
     }
-    return Array.from(byId.values()).sort((a, b) => a.seq - b.seq);
+    return Array.from(byId.values()).sort((a, b) => {
+      const diff = a.seq - b.seq;
+      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    });
   };
 
   const prefetchChannel = async (channelId: string) => {
@@ -1051,9 +1134,17 @@ export function ImView({
       const pendingForChannel = Array.from(pendingMessagesRef.current.values()).filter(
         (m) => m.channelId === channelId
       );
-      setMessages(
-        pendingForChannel.length > 0 ? [...baseMessages, ...pendingForChannel] : baseMessages
+      const { merged, confirmedClientIds } = mergeChannelMessagesWithOutbox(
+        baseMessages,
+        pendingForChannel
       );
+      if (confirmedClientIds.length > 0) {
+        for (const cid of confirmedClientIds) {
+          pendingMessagesRef.current.delete(cid);
+          removeOutboxEntry(outboxScopeRef.current, cid);
+        }
+      }
+      setMessages(merged);
       setHasMoreHistory(nextHasMore);
 
       if ((forceScrollBottom || isNearBottomRef.current) && (afterSeq === 0 || res.result.messages.length > 0)) {
@@ -1386,6 +1477,22 @@ export function ImView({
       if (ev?.channelId && ev.readerId && Array.isArray(ev.messageIds)) {
         const readSet = new Set(ev.messageIds);
         const readerId = ev.readerId;
+        // Multi-device read sync: if THIS user read the channel on another device, immediately clear unread badges here!
+        if (readerId === currentUserId) {
+          const chId = ev.channelId;
+          setUnreadByChannel((prev) => {
+            if (!prev[chId]) return prev;
+            const next = { ...prev };
+            delete next[chId];
+            syncUnreadTotal(next);
+            return next;
+          });
+          setChannels((prev) => {
+            const next = prev.map((c) => (c.id === chId ? { ...c, unreadCount: 0 } : c));
+            writeHotCache('im:channels', next, currentUserId);
+            return next;
+          });
+        }
         patchChannelCache(ev.channelId, (prev) =>
           prev.map((m) => {
             if (!readSet.has(m.id) || !m.readReceipt || m.senderId === readerId) return m;
@@ -1402,6 +1509,18 @@ export function ImView({
             };
           })
         );
+      }
+    } else if (topic === 'im.channel.pref.updated') {
+      const ev = payload as { channelId?: string; muted?: boolean; mutedUntil?: string | null } | null;
+      if (ev?.channelId && typeof ev.muted === 'boolean') {
+        setChannels((prev) => {
+          const next = prev.map((c) =>
+            c.id === ev.channelId ? { ...c, muted: ev.muted, mutedUntil: ev.mutedUntil ?? null } : c
+          );
+          writeHotCache('im:channels', next, currentUserId);
+          syncUnreadTotal(unreadByChannel, next);
+          return next;
+        });
       }
     } else if (topic === 'im.settings.updated') {
       const ev = payload as { settings?: ImSettingsState } | null;
@@ -1478,9 +1597,19 @@ export function ImView({
         p.channelId === activeChannelIdRef.current &&
         isActiveRef.current &&
         document.visibilityState === 'visible';
+      const incomingCid = (p as Message).clientMsgId;
+      if (incomingCid && pendingMessagesRef.current.has(incomingCid)) {
+        pendingMessagesRef.current.delete(incomingCid);
+        removeOutboxEntry(outboxScopeRef.current, incomingCid);
+      }
       patchChannelCache(p.channelId, (prev) => {
-        if (prev.some((m) => m.id === p.id)) return prev;
-        return [...prev, p as Message];
+        const cleaned = incomingCid
+          ? prev.filter((m) => m.id !== incomingCid && m.clientMsgId !== incomingCid)
+          : prev;
+        if (cleaned.some((m) => m.id === p.id)) {
+          return cleaned.map((m) => (m.id === p.id ? { ...m, ...(p as Message) } : m));
+        }
+        return [...cleaned, p as Message];
       });
       if (p.channelId === activeChannelIdRef.current) {
         if (isNearBottomRef.current || p.senderId === currentUserId) {
@@ -1658,6 +1787,151 @@ export function ImView({
     }
   };
 
+  const dispatchOutboxEntry = async (entry: OutboxEntry): Promise<boolean> => {
+    const scope = outboxScopeRef.current;
+    const sendingEntry: OutboxEntry = {
+      ...entry,
+      status: 'sending',
+      attempts: entry.attempts + 1,
+      lastAttemptAt: new Date().toISOString(),
+    };
+    updateOutboxEntry(scope, entry.clientMsgId, sendingEntry);
+    const uiSending = outboxEntryToUiMessage(sendingEntry);
+    pendingMessagesRef.current.set(entry.clientMsgId, uiSending);
+    if (activeChannelIdRef.current === entry.channelId) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === entry.clientMsgId)
+          ? prev.map((m) => (m.id === entry.clientMsgId ? uiSending : m))
+          : [...prev, uiSending]
+      );
+    }
+
+    try {
+      const res = await invokePluginAction<{ message?: Message }>('official.im', 'send_message', {
+        channelId: entry.channelId,
+        text: entry.text,
+        attachments: entry.attachments && entry.attachments.length > 0 ? entry.attachments : undefined,
+        replyToId: entry.replyToId,
+        mentions: entry.mentions && entry.mentions.length > 0 ? entry.mentions : undefined,
+        clientMsgId: entry.clientMsgId,
+      });
+      pendingMessagesRef.current.delete(entry.clientMsgId);
+      removeOutboxEntry(scope, entry.clientMsgId);
+      const confirmed = res.result.message;
+      if (confirmed) {
+        patchChannelCache(entry.channelId, (prev) => {
+          const withoutOptimistic = prev.filter(
+            (m) => m.id !== entry.clientMsgId && m.clientMsgId !== entry.clientMsgId
+          );
+          if (withoutOptimistic.some((m) => m.id === confirmed.id)) {
+            return withoutOptimistic.map((m) => (m.id === confirmed.id ? confirmed : m));
+          }
+          return [...withoutOptimistic, confirmed];
+        });
+        patchChannelPreviewInPlace(entry.channelId, confirmed, { clearUnread: true });
+      } else {
+        await loadMessages(entry.channelId, true);
+      }
+      return true;
+    } catch (err) {
+      const classified = classifySendFailure(err);
+      const failedEntry: OutboxEntry = {
+        ...sendingEntry,
+        status: classified.nextStatus,
+        retryable: classified.retryable,
+        failureReason: classified.reason,
+        errorMessage: l(classified.messageZh, classified.messageEn),
+      };
+      updateOutboxEntry(scope, entry.clientMsgId, failedEntry);
+      const uiFailed = outboxEntryToUiMessage(failedEntry);
+      pendingMessagesRef.current.set(entry.clientMsgId, uiFailed);
+      if (activeChannelIdRef.current === entry.channelId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === entry.clientMsgId ? uiFailed : m))
+        );
+      }
+      onToast(l(classified.messageZh, classified.messageEn), 'error');
+      return false;
+    }
+  };
+
+  const flushQueuedOutbox = async () => {
+    if (outboxFlushingRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const queued = loadOutbox(outboxScopeRef.current).filter(
+      (e) => e.status === 'queued_offline' && e.retryable
+    );
+    if (queued.length === 0) return;
+    outboxFlushingRef.current = true;
+    try {
+      for (const item of queued) {
+        const ok = await dispatchOutboxEntry(item);
+        if (!ok && typeof navigator !== 'undefined' && navigator.onLine === false) break;
+      }
+    } finally {
+      outboxFlushingRef.current = false;
+    }
+  };
+
+  // Automatically flush queued offline messages whenever network or realtime connection recovers
+  useEffect(() => {
+    const onOnline = () => {
+      void flushQueuedOutbox();
+    };
+    window.addEventListener('online', onOnline);
+    const unsubRt = subscribeRealtimeStatus((snap) => {
+      if (snap.state === 'connected' || snap.state === 'degraded_http') {
+        void flushQueuedOutbox();
+      }
+    });
+    // Also flush any persisted queued_offline messages right after initial mount when online
+    const bootTimer = window.setTimeout(() => {
+      void flushQueuedOutbox();
+    }, 800);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      unsubRt();
+      window.clearTimeout(bootTimer);
+    };
+  }, [currentUserId, bootstrap.principal?.workspaceId]);
+
+  const handleRetryOutboxMessage = async (msg: Message) => {
+    const cid = msg.clientMsgId || msg.id;
+    const entry = loadOutbox(outboxScopeRef.current).find((e) => e.clientMsgId === cid);
+    if (!entry) return;
+    await dispatchOutboxEntry(entry);
+  };
+
+  const handleDiscardOutboxMessage = (msg: Message) => {
+    const cid = msg.clientMsgId || msg.id;
+    pendingMessagesRef.current.delete(cid);
+    removeOutboxEntry(outboxScopeRef.current, cid);
+    setMessages((prev) => prev.filter((m) => m.id !== cid && m.clientMsgId !== cid));
+  };
+
+  const handleToggleChannelMute = async (ch: Channel) => {
+    const nextMuted = !ch.muted;
+    try {
+      await invokePluginAction('official.im', 'set_channel_mute', {
+        channelId: ch.id,
+        muted: nextMuted,
+      });
+      setChannels((prev) => {
+        const updated = prev.map((c) => (c.id === ch.id ? { ...c, muted: nextMuted } : c));
+        writeHotCache('im:channels', updated, currentUserId);
+        syncUnreadTotal(unreadByChannel, updated);
+        return updated;
+      });
+      onToast(
+        nextMuted
+          ? l('已开启会话免打扰（多端同步）', 'Channel muted across your devices')
+          : l('已恢复会话消息提醒', 'Channel notifications restored')
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (sendingRef.current || uploading) return;
@@ -1680,6 +1954,13 @@ export function ImView({
     setReplyTarget(null);
     setShowEmojiPicker(false);
     setMentionQuery(null);
+    setDraftsByChannel((prev) => {
+      if (!prev[targetChannelId]) return prev;
+      const next = { ...prev };
+      delete next[targetChannelId];
+      writeHotCache('im:drafts', next, currentUserId);
+      return next;
+    });
 
     const mentions = Array.from(trimmed.matchAll(/@([\w\u4e00-\u9fa5.-]+)/g)).map((m) => m[1]!);
     const clientMsgId =
@@ -1687,13 +1968,9 @@ export function ImView({
         ? `cmsg_${crypto.randomUUID().slice(0, 12)}`
         : `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const optimisticMsg: Message = {
-      id: clientMsgId,
-      seq: Number.MAX_SAFE_INTEGER - 1,
+    const entry: OutboxEntry = {
+      clientMsgId,
       channelId: targetChannelId,
-      senderId: currentUserId,
-      senderName: bootstrap.principal?.displayName ?? l('我', 'Me'),
-      type: 'text',
       text: trimmed,
       attachments: attachmentsSnapshot.length > 0 ? attachmentsSnapshot : undefined,
       replyToId: replySnapshot?.id,
@@ -1712,55 +1989,23 @@ export function ImView({
         : undefined,
       mentions: mentions.length > 0 ? mentions : undefined,
       createdAt: new Date().toISOString(),
-      pending: true,
+      status: typeof navigator !== 'undefined' && navigator.onLine === false ? 'queued_offline' : 'sending',
+      retryable: true,
+      attempts: 0,
     };
 
-    pendingMessagesRef.current.set(clientMsgId, optimisticMsg);
-    setMessages((prev) => [...prev, optimisticMsg]);
+    enqueueOutboxEntry(outboxScopeRef.current, entry);
+    const uiMsg = outboxEntryToUiMessage(entry);
+    pendingMessagesRef.current.set(clientMsgId, uiMsg);
+    setMessages((prev) => [...prev, uiMsg]);
     window.requestAnimationFrame(() => scrollToBottom(true));
 
     try {
-      const res = await invokePluginAction<{ message?: Message }>('official.im', 'send_message', {
-        channelId: targetChannelId,
-        text: trimmed,
-        attachments: attachmentsSnapshot.length > 0 ? attachmentsSnapshot : undefined,
-        replyToId: replySnapshot?.id,
-        mentions: mentions.length > 0 ? mentions : undefined,
-        clientMsgId,
-      });
-      pendingMessagesRef.current.delete(clientMsgId);
-      const confirmed = res.result.message;
-      if (confirmed) {
-        patchChannelCache(targetChannelId, (prev) => {
-          const withoutOptimistic = prev.filter((m) => m.id !== clientMsgId);
-          if (withoutOptimistic.some((m) => m.id === confirmed.id)) {
-            return withoutOptimistic.map((m) => (m.id === confirmed.id ? confirmed : m));
-          }
-          return [...withoutOptimistic, confirmed];
-        });
-        patchChannelPreviewInPlace(targetChannelId, confirmed, { clearUnread: true });
-        setDraftsByChannel((prev) => {
-          if (!prev[targetChannelId]) return prev;
-          const next = { ...prev };
-          delete next[targetChannelId];
-          writeHotCache('im:drafts', next, currentUserId);
-          return next;
-        });
+      if (entry.status === 'queued_offline') {
+        onToast(l('当前网络已断开，消息已暂存并在联网后自动重发', 'Offline — message queued for auto-send'));
       } else {
-        await loadMessages(targetChannelId, true);
+        await dispatchOutboxEntry(entry);
       }
-    } catch (err) {
-      pendingMessagesRef.current.delete(clientMsgId);
-      setMessages((prev) => prev.filter((m) => m.id !== clientMsgId));
-      // Restore draft if user hasn't typed a new message yet
-      setText((cur) => (cur.trim() ? cur : trimmed));
-      if (attachmentsSnapshot.length > 0) {
-        setPendingAttachments((cur) => (cur.length > 0 ? cur : attachmentsSnapshot));
-      }
-      if (replySnapshot) {
-        setReplyTarget((cur) => cur ?? replySnapshot);
-      }
-      onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -2308,6 +2553,8 @@ export function ImView({
     onPreviewImage: (att) => setPreviewImage(att),
     onPreviewPdf: (att) => setPreviewPdf(att),
     onInspectReadDetail: (messageId, anchor) => void handleInspectReadDetail(messageId, anchor),
+    onRetryMessage: (msg) => void handleRetryOutboxMessage(msg),
+    onDiscardMessage: (msg) => handleDiscardOutboxMessage(msg),
   };
   const colleagues = useMemo(
     () => candidates.filter((u) => u.id !== currentUserId),
@@ -2859,15 +3106,24 @@ export function ImView({
                         )}
                       </div>
                       {unread > 0 && (
-                        <span className="keep-white absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-[10px] font-bold text-white flex items-center justify-center">
+                        <span
+                          className={`keep-white absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center ${
+                            ch.muted ? 'bg-slate-600' : 'bg-rose-500'
+                          }`}
+                        >
                           {unread > 99 ? '99+' : unread}
                         </span>
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-semibold text-slate-100 truncate">
-                          {localizeText(ch.name)}
+                        <span className="inline-flex items-center gap-1 min-w-0">
+                          <span className="text-xs font-semibold text-slate-100 truncate">
+                            {localizeText(ch.name)}
+                          </span>
+                          {ch.muted && (
+                            <BellOff className="w-3 h-3 text-slate-500 shrink-0" />
+                          )}
                         </span>
                         <span className="text-[10px] text-slate-500 shrink-0">
                           {formatShortTime(ch.lastMessage?.createdAt, l)}
@@ -3077,6 +3333,29 @@ export function ImView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {activeChannel && (
+              <button
+                type="button"
+                onClick={() => void handleToggleChannelMute(activeChannel)}
+                title={
+                  activeChannel.muted
+                    ? l('已免打扰（点击恢复消息提醒）', 'Muted — click to unmute notifications')
+                    : l('开启会话免打扰（多端同步）', 'Mute channel notifications across devices')
+                }
+                aria-label={activeChannel.muted ? l('取消免打扰', 'Unmute channel') : l('会话免打扰', 'Mute channel')}
+                className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                  activeChannel.muted
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
+                    : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                }`}
+              >
+                {activeChannel.muted ? (
+                  <BellOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             {anyRtcEnabled && activeChannel && !activeChannel.peerUser?.isBot && (
               <>
                 {p2pEnabled && tytalkEnabled && (
