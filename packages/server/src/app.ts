@@ -176,7 +176,7 @@ export async function createNebulaLoomServer(
     } catch {
       // ignore
     }
-    return '1.8.0';
+    return '1.9.0';
   })();
   const protocolVersion = 2;
   const minClientVersion = (
@@ -2219,7 +2219,28 @@ export async function createNebulaLoomServer(
       const actor = await requirePrincipal(c);
       const token = extractToken(c);
       const idp = kernel.getIdentityProvider();
-      const teams = idp.listUserWorkspaces ? await idp.listUserWorkspaces(actor.id) : [];
+      const wait = Number(c.req.query('waitMs') ?? 0);
+      if (!Number.isInteger(wait) || wait < 0 || wait > 20000) return c.json({error:'Invalid waitMs'},400);
+      let teams = idp.listUserWorkspaces ? await idp.listUserWorkspaces(actor.id) : [];
+      if (wait && teams.length) {
+        const allowed=new Set(teams.map(t=>t.id));
+        const signal=c.req.raw.signal;
+        await new Promise<void>(resolve=>{
+          const finish=()=>{clearTimeout(timer);off();signal.removeEventListener('abort',finish);resolve()};
+          const timer=setTimeout(finish,wait);
+          const off=kernel.onRealtimeEvent(ev=>{
+            if(!ev.workspaceId || !allowed.has(ev.workspaceId) || ev.ephemeral ||
+              (ev.targetUserIds && !ev.targetUserIds.includes(actor.id))) return;
+            if(['im.message.created','im.messages.read','im.message.updated','org.updated'].includes(ev.topic))finish();
+          });
+          signal.addEventListener('abort',finish,{once:true});
+          if(signal.aborted)finish();
+        });
+        if(signal.aborted)return c.body(null,204);
+        const current=await requirePrincipal(c);
+        if(current.id!==actor.id)return c.json({error:'Session changed'},401);
+        teams=idp.listUserWorkspaces ? await idp.listUserWorkspaces(actor.id) : [];
+      }
       type Channel = { channelId: string; name: string; type: string; unreadCount: number; latest: string };
       const items: (Channel & { workspaceId: string; workspaceName: string })[] = [];
       let partial = false;
@@ -2234,7 +2255,7 @@ export async function createNebulaLoomServer(
         } catch { partial = true; }
       }
       items.sort((a,b) => b.latest.localeCompare(a.latest));
-      return c.json({ok: true, userId: actor.id, items, partial});
+      return c.json({ok: true, userId: actor.id, items, partial, watch:teams.length>0});
     } catch (err) { return handleError(c, err); }
   });
 

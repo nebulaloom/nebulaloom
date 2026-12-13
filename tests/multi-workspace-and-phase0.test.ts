@@ -231,6 +231,17 @@ describe('Phase 0 & Phase 1: Ed25519 HTTP Signing, Instance Identity & Multi-Wor
       expect(bobInbox.status).toBe(200);
       expect(JSON.stringify(bobInbox.json)).not.toContain(betaWs.id);
 
+      const waiting = req(inboxPath+'?waitMs=3000',{token:aliceToken});
+      await new Promise(resolve=>setTimeout(resolve,80));
+      const posted = await req('/api/plugins/official.im/actions/send_message',{method:'POST',token:bobToken,body:{channelId:'chn_general',text:'remote update only'}});
+      expect(posted.status).toBe(200);
+      const next=await waiting;
+      expect(next.json.watch).toBe(true);
+      expect(JSON.stringify(next.json)).not.toContain('remote update only');
+      const count=(data:typeof next)=> (data.json.items as {channelId:string;unreadCount:number}[]).find(i=>i.channelId==='chn_general')!.unreadCount;
+      expect(count(next)).toBe(count(inbox)+1);
+      expect((await req(inboxPath+'?waitMs=invalid',{token:bobToken})).status).toBe(400);
+
       // 6. Strict Multi-Workspace Isolation Verification inside Team Beta
       // 6a. IM: Team Beta has its OWN general channel; ws_default's chn_general is NOT visible AND 403-blocked!
       const betaChannels = await req('/api/plugins/official.im/actions/list_channels', {

@@ -20,3 +20,23 @@ it('does not enter a replaced session or switch to an unconfirmed workspace',asy
  expect(request).not.toHaveBeenCalled();
  await expect(inbox.enterOtherSite(profiles,target,'w',request)).rejects.toThrow();
 });
+it('counts watched sessions only, isolates expired accounts and excludes the active server',()=>{
+ const a={id:'a',userId:'u',origin:'https://a.test',state:'online' as const,partial:false,items:[{unreadCount:3}]};
+ expect(inbox.backgroundCount([a,{...a,id:'b',state:'expired'},{...a,id:'home'}],'home')).toBe(3);
+});
+it('uses bounded authenticated long polling and cancels it when the user disables a site',async()=>{
+ const controller=new AbortController();let calls=0;
+ const request=vi.fn(async(url:string,init:RequestInit)=>{
+   calls++;expect(init.credentials).toBe('omit');expect(init.redirect).toBe('error');
+   if(calls===1)return Response.json({userId:'u',watch:true,items:[]});
+   expect(url).toBe('https://a.test/api/inbox/unread?waitMs=20000');
+   return new Promise<Response>((_,reject)=>init.signal!.addEventListener('abort',()=>reject(new Error('abort'))));
+ });
+ const update=vi.fn();const done=inbox.watchSite(profiles[1],controller.signal,update,request);
+ await vi.waitFor(()=>expect(calls).toBe(2));controller.abort();await done;expect(update).toHaveBeenCalledTimes(1);
+});
+it('stops on unauthorized responses without touching the active login',async()=>{
+ const update=vi.fn();const request=vi.fn(async()=>new Response('',{status:401}));
+ await inbox.watchSite(profiles[1],new AbortController().signal,update,request);
+ expect(update).toHaveBeenCalledWith(expect.objectContaining({state:'expired',items:[]}));expect(request).toHaveBeenCalledTimes(1);
+});

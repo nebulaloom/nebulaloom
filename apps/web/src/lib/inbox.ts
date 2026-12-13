@@ -43,9 +43,9 @@ export function visibleUnread<T extends Pick<TeamUnread, 'workspaceId'|'channelI
 type Profile = import('./server-connection').ServerProfile;
 export interface OtherSite {
   id:string; origin:string; userId:string;
-  state:'online'|'expired'|'offline'; items:TeamUnread[]; partial:boolean;
+  watch?:boolean; state:'online'|'expired'|'offline'; items:TeamUnread[]; partial:boolean;
 }
-function profileOrigin(profile:Profile) {
+export function profileOrigin(profile:Profile) {
   try {
     const url=new URL(profile.url);
     if(!profile.token || url.origin!==profile.url.replace(/\/$/,'') || url.protocol!=='https:') return '';
@@ -55,13 +55,19 @@ function profileOrigin(profile:Profile) {
 function siteRequest(token:string):RequestInit {
   return {headers:{Authorization:`Bearer ${token}`},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)};
 }
-export async function readOtherSites(profiles:Profile[], activeId:string, request:typeof fetch=fetch):Promise<OtherSite[]> {
+export async function readOtherSites(profiles:Profile[], activeId:string, request:typeof fetch=fetch, watch=false, cancel?:AbortSignal):Promise<OtherSite[]> {
   const others=profiles.filter(p=>p.id!==activeId && profileOrigin(p));
   return Promise.all(others.map(async(p):Promise<OtherSite>=>{
     const origin=profileOrigin(p);
     const site:OtherSite={id:p.id,origin,userId:'',state:'offline',items:[],partial:false};
     try {
-      const res=await request(origin+'/api/inbox/unread',siteRequest(p.token!));
+      const options=siteRequest(p.token!);
+      const timeout=new AbortController();
+      const abort=()=>timeout.abort();
+      const timer=setTimeout(abort,watch?27000:8000);
+      cancel?.addEventListener('abort',abort,{once:true});
+      try {
+      const res=await request(origin+'/api/inbox/unread'+(watch?'?waitMs=20000':''),{...options,signal:timeout.signal});
       if(res.status===401) return {...site,state:'expired'};
       if(!res.ok) return site;
       const data=await res.json();
@@ -73,7 +79,8 @@ export async function readOtherSites(profiles:Profile[], activeId:string, reques
             !Number.isSafeInteger(unreadCount)||unreadCount<1||!['group','direct'].includes(type)) continue;
         items.push({workspaceId,workspaceName,channelId,name,type,unreadCount,latest});
       }
-      return {...site,userId:data.userId,state:'online',partial:!!data.partial,items};
+      return {...site,userId:data.userId,state:'online',partial:!!data.partial,items,watch:data.watch===true};
+      } finally {clearTimeout(timer);cancel?.removeEventListener('abort',abort)}
     } catch {return site;}
   }));
 }
@@ -88,4 +95,32 @@ export async function enterOtherSite(profiles:Profile[],site:Pick<OtherSite,'id'
   const data=await res.json();
   if(!res.ok||data?.principal?.id!==site.userId||data.principal.workspaceId!==workspaceId)throw new Error('Access changed');
   return p;
+}
+
+export function backgroundCount(sites: Array<Pick<OtherSite,'id'|'state'> & {items: Pick<TeamUnread,'unreadCount'>[]}>,activeId:string|null) {
+  return sites.reduce((total,site)=>site.id===activeId || site.state!=='online' ? total :
+    total+site.items.reduce((n,row)=>n+row.unreadCount,0),0);
+}
+
+export async function watchSite(profile:Profile,signal:AbortSignal,update:(site:OtherSite)=>void,request:typeof fetch=fetch) {
+  let wait=false, failures=0, previousUser='';
+  while(!signal.aborted){
+    const start=Date.now();
+    const [site]=await readOtherSites([profile],'',request,wait,signal);
+    if(signal.aborted || !site)return;
+    if(previousUser && site.userId && previousUser!==site.userId){
+      update({...site,state:'expired',items:[]});return;
+    }
+    update(site);
+    if(site.state==='expired')return;
+    if(site.userId)previousUser=site.userId;
+    failures=site.state==='offline'?failures+1:0;
+    const delay=failures?Math.min(60000,2000*2**Math.min(5,failures)):
+      !site.watch?30000:wait?Math.max(0,1000-(Date.now()-start)):0;
+    wait=!!site.watch;
+    if(delay && !signal.aborted)await new Promise<void>(resolve=>{
+      const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve()};
+      const timer=setTimeout(done,delay);signal.addEventListener('abort',done,{once:true});
+    });
+  }
 }

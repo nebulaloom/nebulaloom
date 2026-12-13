@@ -3,6 +3,11 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v1.9.0] - 2026-12-13
+
+- 消息中心支持按站点选择关闭、仅角标或角标加应用内提醒。开启后，即使关闭面板，也会在客户端运行期间更新其他站点未读数。
+- 独立站点分别认证，按事件刷新，旧站降级为定时刷新；重载、退出或切换站点重置提醒。
+
 ## [v1.8.0] - 2026-12-13
 
 - 站点管理员可在设置中确认主机维护者预先批准的升级。默认只读，要求近期备份、插件兼容、同主版本以及人工输入目标版本。

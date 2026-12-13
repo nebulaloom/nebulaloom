@@ -1,3 +1,4 @@
+import {useSiteAlerts} from './lib/useSiteAlerts';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -696,6 +697,8 @@ function AuthenticatedWorkspaceApp() {
     );
   };
 
+  const siteAlerts = useSiteAlerts(!serverGateOpen && !sessionExpiredModal && !bootstrap?.principal?.mustChangePassword
+    ? bootstrap?.principal?.id : undefined, () => showToast(l('其他站点有新消息，请查看消息中心。','New messages on another site. Open Inbox.')));
   const refreshImUnreadTotal = async () => {
     try {
       const res = await invokePluginAction<{ totalUnreadCount?: number }>(
@@ -1257,8 +1260,8 @@ function AuthenticatedWorkspaceApp() {
                   const found = bootstrap?.navItems.find((n) => n.route === baseRoute);
                   return found ? localizeNavLabel(found.id, found.label) : brandName;
                 })();
-    void syncDesktopWindowBadgeAndTitle({ sectionTitle: section, unreadCount: imUnreadTotal });
-  }, [route, bootstrap?.navItems, imUnreadTotal, locale]);
+    void syncDesktopWindowBadgeAndTitle({ sectionTitle: section, unreadCount: imUnreadTotal + siteAlerts.count });
+  }, [route, bootstrap?.navItems, imUnreadTotal, siteAlerts.count, locale]);
 
   const activeServerProfile = getActiveServerProfile();
   const activeServerUrl = getActiveServerUrl();
@@ -1347,6 +1350,7 @@ function AuthenticatedWorkspaceApp() {
     clearInvitation();
     setNotifications([]);
     setNotifOpen(false);
+    siteAlerts.reset();
     const oldToken = getActiveServerToken();
     const logoutUrl = resolveApiUrl('/api/auth/logout');
     const bootstrapUrl = resolveApiUrl('/api/bootstrap');
@@ -1471,7 +1475,7 @@ function AuthenticatedWorkspaceApp() {
   const routeParams = new URLSearchParams(routeQuery ?? '');
   const isCustomRoute = (routePath ?? '').startsWith('/custom/');
   const customPluginId = isCustomRoute ? (routePath ?? '').slice('/custom/'.length) : '';
-  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const unreadNotifCount = notifications.filter((n) => !n.read).length + siteAlerts.count;
 
   const currentNavTitle = (() => {
     if (routePath === '/home') return l('工作台', 'Home');
@@ -3744,7 +3748,7 @@ function AuthenticatedWorkspaceApp() {
           open={notifOpen}
           teamInbox={bootstrap.authMode === 'multi-user' && bootstrap.principal && bootstrap.workspaces?.length > 0 ? (
             <TeamInbox key={`${serverGeneration}:${bootstrap.principal.id}:${bootstrap.principal.workspaceId}`}
-              bootstrap={bootstrap} inCall={Boolean(activeP2pSession || activeTytalkSession)}
+              alerts={siteAlerts} bootstrap={bootstrap} inCall={Boolean(activeP2pSession || activeTytalkSession)}
               enter={(route, workspaceId, siteChanged) => {
                 if (siteChanged) {
                   stopRealtimeSyncEngine();

@@ -6,18 +6,20 @@ import { useI18n } from '../i18n';
 import { notificationTarget, visibleUnread, type TeamUnread } from '../lib/inbox';
 
 interface Props {
+  alerts: ReturnType<typeof import('../lib/useSiteAlerts').useSiteAlerts>;
   bootstrap: BootstrapData;
   inCall: boolean;
   enter: (route: string, newWorkspace?: string, siteChanged?: boolean) => void;
 }
 
-export function TeamInbox({bootstrap, inCall, enter}: Props) {
+export function TeamInbox({bootstrap, inCall, enter, alerts}: Props) {
   const {l} = useI18n();
   const actor = bootstrap.principal!;
   const teams = bootstrap.workspaces;
   const [otherSites,setOtherSites] = useState<OtherSite[]>([]);
   const [includeOthers,setIncludeOthers] = useState(false);
   const activeId=getActiveServerId();
+  const watched = JSON.stringify(alerts.options.filter(p=>p.mode!=='off').map(p=>p.id));
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[]);
   useEffect(()=>{
@@ -25,14 +27,14 @@ export function TeamInbox({bootstrap, inCall, enter}: Props) {
     let live=true;
     let timer:number|undefined;
     async function read(){
-      const results=await readOtherSites(listServerProfiles(),activeId!);
+      const results=await readOtherSites(listServerProfiles().filter(p=>!JSON.parse(watched).includes(p.id)),activeId!);
       if(!live || activeId!==getActiveServerId()) return;
       setOtherSites(results);
       timer=window.setTimeout(read,30000);
     }
     void read();
     return ()=>{live=false;window.clearTimeout(timer)};
-  },[activeId,includeOthers]);
+  },[activeId,includeOthers,watched]);
   const [selection,setSelection] = useState('');
   const [result,setResult] = useState<{ userId: string; items: TeamUnread[]; partial: boolean }>();
   const [failed,setFailed] = useState(false);
@@ -101,7 +103,18 @@ export function TeamInbox({bootstrap, inCall, enter}: Props) {
         <input type="checkbox" checked={includeOthers} disabled={busy} onChange={e=>setIncludeOthers(e.target.checked)}/>
         {l('同时查看其他已登录站点（仅本次打开）','Include other signed-in sites for this view')}
       </label>}
-    {includeOthers && otherSites.map(site=><div key={site.id} className="rounded-lg border border-slate-700 p-2 text-xs space-y-2">
+    {alerts.options.length>0 && <details className="rounded-lg border border-slate-700 p-2 text-xs text-slate-300">
+      <summary className="cursor-pointer">{l('其他站点提醒','Other site alerts')} · {alerts.count}</summary>
+      <p className="my-2 text-slate-400">{l('仅限当前登录期间。面板关闭后仍接收未读数；切换站点、刷新或退出后重置。','While signed in, counts update even with Inbox closed. Resets on reload, switching sites or logout.')}</p>
+      {alerts.options.map(p=><label key={p.id} className="flex items-center justify-between gap-1 py-1">
+        <span className="truncate">{new URL(p.origin).host}</span>
+        <select disabled={busy} className="bg-slate-800 p-2 rounded-lg" value={p.mode} onChange={e=>alerts.setMode(p.id,e.target.value as typeof p.mode)}>
+          <option value="off">{l('关闭','Off')}</option><option value="badge">{l('仅角标','Badge only')}</option>
+          <option value="alert">{l('角标和应用内提示','Badge and in-app alert')}</option>
+        </select>
+      </label>)}
+    </details>}
+    {[...alerts.sites,...(includeOthers?otherSites.filter(s=>!alerts.sites.some(a=>a.id===s.id)):[])].map(site=><div key={site.id} className="rounded-lg border border-slate-700 p-2 text-xs space-y-2">
       <div className="text-indigo-300 break-all">{site.origin}</div>
       <p className="text-slate-400">{site.state==='expired'?l('登录已过期','Session expired'):site.state==='offline'?l('暂不可用或版本过旧','Unavailable or outdated'):site.partial?l('部分团队不可用','Some teams unavailable'):!site.items.length?l('没有未读会话','No unread chats'):''}</p>
       {site.items.map(row=><button type="button" key={JSON.stringify([row.workspaceId,row.channelId])} disabled={busy} onClick={()=>void remote(site,row)} className="flex gap-2 w-full p-2 bg-slate-800 rounded-lg text-left">
