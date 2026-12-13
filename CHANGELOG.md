@@ -3,6 +3,28 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.4.0] - 2026-12-13
+
+- 企业治理基线与合规中心（`/plugins` →「企业治理与生态」）：支持组织级外部协作策略、AI 写操作强制人工授权（HITL）、出站 DLP 脱敏与审计保留策略，提供 SHA-256 哈希链实时完整性校验及零明文合规审计 CSV/JSON 导出。
+- 商业化与开源双许可清晰化：展示个人/非商用免费（PolyForm NC）与插件 SDK（MIT）授权边界，支持站点超管离线激活 Ed25519 签名的企业商业授权令牌（`OL1.xxx`）。
+- 插件生态兼容矩阵与开发者体验：一屏核对所有已装插件的核心版本兼容状态、沙箱模式与权限声明，支持一键导出标准 `@nebulaloom/sdk`（MIT）插件工程脚手架，并提供零 PII、零正文的跨站协作采纳统计。
+
+## [v2.3.0] - 2026-12-13
+
+- 站点生命周期与可视化升级中心（`/settings`，仅站点维护管理员可见）：以五步状态卡片呈现标准发行版/自定义分支保护、备份与恢复演练、插件兼容矩阵、主机维护者双人预授权及秒级回滚能力。
+- 非破坏性隔离恢复演练：在独立内存沙箱中对核心元数据快照执行真实恢复与 SHA-256 校验，留存可审计演练记录，不触碰线上生产库且不泄露宿主机路径。
+- 自部署安装与高可用扩容向导：按 Lite 单机版或 Enterprise HA（PostgreSQL 16 + Redis 7 + S3）一键生成含全新随机密钥的 `.env`、Caddy/Nginx 反向代理配置与平滑迁移清单。
+
+## [v2.2.0] - 2026-12-13
+
+- 项目专属 AI 项目经理与人工授权执行（HITL）：在跨站项目空间内支持一键提炼待办草案、生成项目进度简报及风险阻塞跟进建议，所有写操作须经授权成员人工确认后原子执行，防并发重复建单并校验负责人为当前项目活跃成员。
+- 周期性项目跟进调度：支持配置每 6 小时 / 每日 / 每周巡检节奏，提供「仅生成人工审批草案（HITL）」与「自动发送只读进度简报至项目群」两种模式，严格受项目 `aiPolicy` 边界约束。
+
+## [v2.1.0] - 2026-12-13
+
+- 个人身份双向关联（拒绝仅凭邮箱自动合并）：支持生成 10 分钟一次性关联凭证，经双向控制权证明（本地或跨站 Ed25519 S2S 回调）建立个人账号关联，绝不跨站继承企业内部权限。
+- 个人迁移包与离职/停服后关系恢复：支持导出 Ed25519 签名的个人联系人与离线恢复密钥包（严格排除企业通讯录、组织文档、群聊正文与密钥）；即使离职或原公司服务器永久停服，仍可在新站点离线验签并向原个人好友发出可验证迁移重连通知，由好友核实确认后恢复联系。
+
 ## [v2.0.0] - 2026-12-13
 
 - 全新「跨站项目空间（Cross-Site Project Spaces）」（`/projects`）：无需把外部客户、供应商或合作伙伴拉入公司组织，即可基于统一项目邀请链接与二维码快速共建独立项目空间，支持先核实预览再确认加入与一键免密直达项目。

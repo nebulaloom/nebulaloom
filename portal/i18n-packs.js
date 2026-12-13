@@ -108,16 +108,16 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
   };
 
   function buildBadge(uiLocale, tag) {
-    const v = tag || 'v2.0.0';
+    const v = tag || 'v2.4.0';
     const map = {
-      'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 多组织云站 + 1 分钟自部署 · 15 地区语言`,
-      'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 多組織雲端 + 1 分鐘自部署 · 15 地區語言`,
-      ja: `NebulaLoom ${v} · クロスサイト・プロジェクト空間 · 1 分セルフホスト · 15 言語対応`,
-      ko: `NebulaLoom ${v} · 크로스사이트 프로젝트 공간 · 1분 자체 호스팅 · 15개 언어`,
-      id: `NebulaLoom ${v} · Ruang Proyek Lintas-Situs · Self-Host 1 Menit · 15 Bahasa`,
-      hi: `NebulaLoom ${v} · क्रॉस-साइट प्रोजेक्ट स्पेस · 1-मिनट सेल्फ़-होस्टिंग · 15 भाषाएँ`,
-      ru: `NebulaLoom ${v} · Межсерверные проекты · Self-Host за 1 мин · 15 языков`,
-      en: `NebulaLoom ${v} · Cross-Site Project Spaces · Cloud & 1-Min Self-Hosting · 15 Locales`,
+      'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 个人身份迁移 · AI 项目经理 · 企业治理`,
+      'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 個人身分遷移 · AI 專案經理 · 企業治理`,
+      ja: `NebulaLoom ${v} · クロスサイトプロジェクト · ID 移行 · AI PM · エンタープライズ統制`,
+      ko: `NebulaLoom ${v} · 크로스사이트 프로젝트 · ID 마이그레이션 · AI PM · 엔터프라이즈 거버넌스`,
+      id: `NebulaLoom ${v} · Ruang Proyek Lintas-Situs · Portabilitas ID · AI PM · Tata Kelola`,
+      hi: `NebulaLoom ${v} · क्रॉस-साइट प्रोजेक्ट स्पेस · ID पोर्टेबिलिटी · AI PM · एंटरप्राइज गवर्नेंस`,
+      ru: `NebulaLoom ${v} · Межсерверные проекты · Перенос ID · AI PM · Корпоративный контроль`,
+      en: `NebulaLoom ${v} · Cross-Site Projects · Identity Portability · AI PM · Enterprise Governance`,
     };
     return map[uiLocale] || map.en;
   }

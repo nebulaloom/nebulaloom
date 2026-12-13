@@ -13,7 +13,7 @@
 *一个客户端承载聊天、音视频、知识库、待办、审批、AI 机器人与自动化流程 — 新业务随时以插件扩展，永不过时。*
 
 <p>
-  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v2.0.0-4F46E5?style=flat-square" /></a>
+  <a href="https://github.com/nebulaloom/nebulaloom/releases"><img alt="最新版本" src="https://img.shields.io/badge/release-v2.4.0-4F46E5?style=flat-square" /></a>
   <a href="https://app.nebulaloom.com"><img alt="官方云端" src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E4%BA%91%E7%AB%AF-app.nebulaloom.com-059669?style=flat-square" /></a>
   <a href="./docs/CLIENTS.md"><img alt="支持平台" src="https://img.shields.io/badge/%E5%85%A8%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Win%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-0284C7?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="授权协议" src="https://img.shields.io/badge/%E6%8E%88%E6%9D%83-PolyForm_NC_%2B_MIT_SDK-7C3AED?style=flat-square" /></a>
@@ -30,7 +30,8 @@
 不再在聊天软件、会议工具、文档库、待办看板、审批系统与自动化平台之间来回切换 —— **NebulaLoom** 将全部协同与业务能力收拢进**一个可私有部署的微内核客户端**，所有功能皆为可热插拔的标准插件。
 
 - **一个客户端覆盖全平台** — 提供 macOS / Windows / Linux 桌面端、Android / iOS 移动端及 Web/PWA，支持多组织节点一键切换、多站点实时未读提醒、15 地区语言与多套明暗主题。
-- **v2.0.0 跨站项目空间（Cross-Site Project Spaces）** — 无需把外部客户或合作伙伴拉进公司组织，扫码/发链接先预览再确认加入，一站聚合项目群聊、明确授权文档、待办、会议与严格受限的项目 AI 助手，成员退项或项目归档时权限原子收回。
+- **v2.x 跨站项目空间与 AI 项目经理** — 无需把外部客户或合作伙伴拉进公司组织，扫码/发链接先预览再确认加入，一站聚合项目群聊、明确授权文档、待办、会议与受限边界的 AI 项目经理（支持人工授权建单与周期跟进），成员退项或项目归档时权限原子收回。
+- **v2.1–2.4 个人身份可迁移、自部署运维中心与企业治理** — 双向控制权证明关联多站账号与离线 Ed25519 恢复包（离职或原站停服后仍可验签重连好友，零企业数据外泄），内置 Lite/HA 安装向导、隔离非破坏性恢复演练、合规审计 CSV 导出、离线商业授权与 MIT 标准插件 SDK 工程导出。
 - **开箱即用 14 大官方插件** — 内置群聊/单聊、**零费用 WebRTC P2P 音视频**、TyTalk 高清会议、多格式知识库（Word/Excel/PDF + 模板库）、多维表格、**团队日历**、**智能会议纪要**、**独立邮箱（IMAP/SMTP）**、看板待办、行政审批、**可编程自动化**及 **OpenClaw 机器人桥接**。
 - **零配置起步 → 企业高可用** — 本地一条命令免外部依赖启动（内置 PGlite），团队扩容时无需改代码，仅切换 `.env` 即可升级至 PostgreSQL 16 + Redis 7 + S3/MinIO。
 - **AI 原生与七层纵深安全** — 内置多模型 AI 网关（DeepSeek / OpenAI / Anthropic / Ollama）、自然语言插件工坊与企业级安全沙箱隔离。
@@ -126,7 +127,7 @@ docker compose --profile ha up -d --build
 ```bash
 pnpm install        # 安装工作区依赖
 pnpm build          # 构建核心包、14 个官方插件与统一 Web 客户端
-pnpm test           # 运行 67 个安全、跨站互联、项目空间与端到端测试套件（210 项测试）
+pnpm test           # 运行 71 个安全、跨站项目、身份迁移、AI PM 与企业治理测试套件（214+ 项测试）
 pnpm start          # 启动组织服务器（http://127.0.0.1:3100，内置 PGlite）
 pnpm run hub        # （可选）启动中心开发者平台与插件市场 Hub（http://127.0.0.1:3200）
 ```
