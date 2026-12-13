@@ -28,6 +28,8 @@ export interface StorageBackendDriver {
   get(key: string): Promise<Buffer | null>;
   getRange?(key: string, start: number, end: number): Promise<Buffer | null>;
   delete?(key: string): Promise<void>;
+  /** Real backend health probe (verifies disk R/W for local-fs or bucket reachability for S3) */
+  checkHealth?(): Promise<{ ok: boolean; driver: string; detail?: string }>;
   /** Optional direct presigned GET URL for CDN / Edge offload (only when public S3/COS endpoint is configured) */
   getPresignedGetUrl?(key: string, expiresSec?: number): string | null;
 }
@@ -38,6 +40,9 @@ export const DB_STORAGE_DRIVER: StorageBackendDriver = {
   async put() {},
   async get() {
     return null;
+  },
+  async checkHealth() {
+    return { ok: true, driver: 'db', detail: 'inline_pg_blobs' };
   },
 };
 
@@ -114,6 +119,29 @@ export class LocalFsStorageDriver implements StorageBackendDriver {
   async delete(key: string): Promise<void> {
     const fullPath = this.resolveSafePath(key);
     await unlink(fullPath).catch(() => {});
+  }
+
+  /** Verifies local blob directory exists and supports real write + read-back + delete */
+  async checkHealth(): Promise<{ ok: boolean; driver: string; detail?: string }> {
+    const probeFile = join(this.rootDir, `.nl-ready-probe-${randomUUID().slice(0, 8)}`);
+    const marker = `ready:${Date.now()}`;
+    try {
+      await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
+      await writeFile(probeFile, marker, { mode: 0o600 });
+      const readBack = await readFile(probeFile, 'utf8');
+      await unlink(probeFile);
+      if (readBack !== marker) {
+        return { ok: false, driver: this.driverName, detail: 'probe_readback_mismatch' };
+      }
+      return { ok: true, driver: this.driverName, detail: 'rw_verified' };
+    } catch (err) {
+      await unlink(probeFile).catch(() => {});
+      return {
+        ok: false,
+        driver: this.driverName,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 }
 
@@ -347,6 +375,34 @@ export class S3CompatibleStorageDriver implements StorageBackendDriver {
     await this.fetchFn(req.url, { method: 'DELETE', headers: req.headers }).catch(() => {});
   }
 
+  async checkHealth(): Promise<{ ok: boolean; driver: string; detail?: string }> {
+    try {
+      const target = this.resolveTarget();
+      const { headers } = this.signUrl('GET', target, '');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await this.fetchFn(target.url, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          return { ok: false, driver: this.driverName, detail: `s3_status_${res.status}` };
+        }
+        return { ok: true, driver: this.driverName, detail: `s3_status_${res.status}` };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        driver: this.driverName,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   /** Generates an AWS SigV4 query-string presigned GET URL for direct Edge/COS/R2 offload. */
   buildPresignedGetUrl(
     key: string,
@@ -440,6 +496,23 @@ export class BlobStorageService {
 
   get maxFileSizeBytes(): number {
     return this.maxFileBytes;
+  }
+
+  /** Real storage readiness probe: verifies blob catalog DB table AND underlying fs/S3 backend */
+  async checkHealth(): Promise<{ ok: boolean; driver: string; detail?: string }> {
+    try {
+      await this.db.coreQuery('SELECT 1 FROM core_storage_blobs LIMIT 1');
+    } catch (err) {
+      return {
+        ok: false,
+        driver: this.driverName,
+        detail: `blob_catalog_error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (this.driver?.checkHealth) {
+      return this.driver.checkHealth();
+    }
+    return { ok: true, driver: this.driverName, detail: 'catalog_verified' };
   }
 
   async getEffectiveWorkspaceLimitBytes(

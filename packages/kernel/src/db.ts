@@ -17,6 +17,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_plugin_state\b/i,
   /\bcore_workspace_plugin_states\b/i,
   /\bcore_plugin_bundles\b/i,
+  /\bcore_plugin_schemas\b/i,
   /\bcore_plugin_snapshots\b/i,
   /\bcore_hub_config\b/i,
   /\bcore_model_configs\b/i,
@@ -167,6 +168,15 @@ export class KernelDatabase {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE core_plugin_bundles ADD COLUMN IF NOT EXISTS owner_user_id TEXT;
+
+      CREATE TABLE IF NOT EXISTS core_plugin_schemas (
+        schema_name TEXT PRIMARY KEY,
+        plugin_id TEXT NOT NULL UNIQUE,
+        origin TEXT NOT NULL,
+        protected BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        uninstalled_at TIMESTAMPTZ
+      );
 
       CREATE TABLE IF NOT EXISTS core_studio_drafts (
         draft_id TEXT PRIMARY KEY,
@@ -660,6 +670,263 @@ export class KernelDatabase {
       signedEnvelopeJson: r.signed_envelope_json ?? undefined,
       ownerUserId: r.owner_user_id ?? undefined,
     };
+  }
+
+  /**
+   * Removes persisted plugin bundle, enabled state, workspace overrides, and upgrade snapshots
+   * so an uninstalled plugin NEVER resurrects on restart.
+   * Business data tables inside the plugin's own schema are intentionally PRESERVED by default.
+   */
+  /**
+   * Claims or verifies exclusive 1-to-1 ownership between a normalized PostgreSQL schema name
+   * and an exact plugin ID. Prevents non-injective collisions (e.g. `official-docs` vs `official.docs`
+   * or `acme-foo` vs `acme.foo`) from hijacking or purging another plugin's data.
+   */
+  async claimPluginSchemaOwnership(
+    pluginId: string,
+    origin: string,
+    options?: { allowExistingLegacy?: boolean }
+  ): Promise<{ schemaName: string; protected: boolean }> {
+    const schemaName = sanitizeSchemaName(pluginId);
+    if (!/^plugin_[a-z0-9_]+$/.test(schemaName)) {
+      throw new Error(`Invalid plugin schema identifier "${schemaName}" for "${pluginId}"`);
+    }
+    const isProtected = origin === 'official' || pluginId.startsWith('official.');
+
+    if (!isProtected && !options?.allowExistingLegacy) {
+      // Refuse hijacking an unowned legacy schema on disk that has no ownership row for this pluginId
+      const [unownedLegacy] = await this.coreQuery<{ schema_name: string }>(
+        `SELECT s.schema_name
+         FROM information_schema.schemata s
+         LEFT JOIN core_plugin_schemas own ON own.schema_name = s.schema_name
+         WHERE s.schema_name = $1 AND own.schema_name IS NULL
+         LIMIT 1`,
+        [schemaName]
+      );
+      if (unownedLegacy) {
+        const err = new Error(
+          `Schema ownership conflict: "${schemaName}" already exists on disk without a matching ownership record for "${pluginId}"`
+        );
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+    }
+
+    // Atomic guarded upsert: ONLY inserts if schema_name is unclaimed OR updates if existing owner === pluginId!
+    // Under concurrent colliding claims, PostgreSQL's PRIMARY KEY on schema_name serializes writers and
+    // the WHERE predicate guarantees the colliding loser gets 0 rows back and is deterministically rejected.
+    const [claimed] = await this.coreQuery<{
+      schema_name: string;
+      plugin_id: string;
+      protected: boolean;
+    }>(
+      `INSERT INTO core_plugin_schemas (schema_name, plugin_id, origin, protected, created_at, uninstalled_at)
+       VALUES ($1, $2, $3, $4, NOW(), NULL)
+       ON CONFLICT (schema_name) DO UPDATE SET
+         origin = CASE WHEN core_plugin_schemas.protected THEN core_plugin_schemas.origin ELSE EXCLUDED.origin END,
+         protected = core_plugin_schemas.protected OR EXCLUDED.protected,
+         uninstalled_at = NULL
+       WHERE core_plugin_schemas.plugin_id = EXCLUDED.plugin_id
+       RETURNING schema_name, plugin_id, protected`,
+      [schemaName, pluginId, origin, isProtected]
+    );
+
+    if (!claimed || claimed.plugin_id !== pluginId || claimed.schema_name !== schemaName) {
+      const [holder] = await this.coreQuery<{ plugin_id: string }>(
+        `SELECT plugin_id FROM core_plugin_schemas WHERE schema_name = $1 LIMIT 1`,
+        [schemaName]
+      );
+      const err = new Error(
+        `Schema ownership conflict: "${pluginId}" maps to "${schemaName}" which is already owned by "${holder?.plugin_id ?? 'another plugin'}"`
+      );
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+
+    return { schemaName: claimed.schema_name, protected: Boolean(claimed.protected) };
+  }
+
+  async getPluginSchemaOwnership(pluginId: string): Promise<{
+    schemaName: string;
+    pluginId: string;
+    origin: string;
+    protected: boolean;
+    uninstalledAt: string | null;
+  } | null> {
+    const [row] = await this.coreQuery<{
+      schema_name: string;
+      plugin_id: string;
+      origin: string;
+      protected: boolean;
+      uninstalled_at: string | Date | null;
+    }>(
+      `SELECT schema_name, plugin_id, origin, protected, uninstalled_at
+       FROM core_plugin_schemas WHERE plugin_id = $1 LIMIT 1`,
+      [pluginId]
+    );
+    if (!row) return null;
+    return {
+      schemaName: row.schema_name,
+      pluginId: row.plugin_id,
+      origin: row.origin,
+      protected: Boolean(row.protected),
+      uninstalledAt: row.uninstalled_at
+        ? typeof row.uninstalled_at === 'string'
+          ? row.uninstalled_at
+          : row.uninstalled_at.toISOString()
+        : null,
+    };
+  }
+
+  async markPluginSchemaUninstalled(pluginId: string): Promise<void> {
+    await this.coreQuery(
+      `UPDATE core_plugin_schemas SET uninstalled_at = NOW() WHERE plugin_id = $1`,
+      [pluginId]
+    );
+  }
+
+  async deletePluginInstallation(pluginId: string): Promise<void> {
+    await this.coreQuery('DELETE FROM core_plugin_bundles WHERE plugin_id = $1', [pluginId]);
+    await this.coreQuery('DELETE FROM core_plugin_state WHERE plugin_id = $1', [pluginId]);
+    await this.coreQuery('DELETE FROM core_plugin_snapshots WHERE plugin_id = $1', [pluginId]);
+    await this.coreQuery('DELETE FROM core_workspace_plugin_states WHERE plugin_id = $1', [pluginId]);
+    await this.coreQuery('DELETE FROM core_scheduled_jobs WHERE plugin_id = $1', [pluginId]).catch(() => {});
+  }
+
+  /**
+   * Destructive data purge: drops a plugin's isolated schema ONLY after verifying
+   * an exact, non-protected ownership record in `core_plugin_schemas`.
+   */
+  async dropPluginSchema(pluginId: string): Promise<void> {
+    const schemaName = sanitizeSchemaName(pluginId);
+    if (!/^plugin_[a-z0-9_]+$/.test(schemaName) || pluginId.startsWith('official.')) {
+      const err = new Error(`Refusing to drop protected or unsafe schema for "${pluginId}"`);
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    const ownership = await this.getPluginSchemaOwnership(pluginId);
+    if (
+      !ownership ||
+      ownership.pluginId !== pluginId ||
+      ownership.schemaName !== schemaName ||
+      ownership.protected ||
+      ownership.origin === 'official'
+    ) {
+      const err = new Error(
+        `Refusing destructive schema drop for "${pluginId}": verified non-protected schema ownership record is required`
+      );
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    await this.backend.coreExec(`DROP SCHEMA IF EXISTS "${ownership.schemaName}" CASCADE`);
+    await this.coreQuery(
+      `DELETE FROM core_plugin_schemas WHERE plugin_id = $1 AND schema_name = $2`,
+      [pluginId, ownership.schemaName]
+    );
+  }
+
+  /**
+   * Paginated, privacy-aware schema-level fallback exporter for disabled or uninstalled plugins.
+   * Verifies exact schema ownership, reports exact per-table totalRows/exportedRows/truncated
+   * counts (zero silent truncation), redacts credential columns, and excludes private 1-on-1 DMs.
+   */
+  async dumpPluginSchemaTables(
+    pluginId: string,
+    maxRowsPerTable = 50000
+  ): Promise<{
+    tables: Record<string, unknown[]>;
+    tableStats: Record<string, { totalRows: number; exportedRows: number; truncated: boolean }>;
+    truncated: boolean;
+    excludedTables: string[];
+  }> {
+    const schemaName = sanitizeSchemaName(pluginId);
+    const SENSITIVE_COL_RE = /(password|secret|token_hash|session_token|private_key|refresh_token)/i;
+    const AUTH_EXCLUDED_TABLES = new Set(['sessions', 'oauth_tokens', 'password_resets', 'login_challenges']);
+    const PAGE_SIZE = 2000;
+    const effectiveLimit = maxRowsPerTable <= 0 ? Number.MAX_SAFE_INTEGER : maxRowsPerTable;
+
+    // Single-connection REPEATABLE READ READ ONLY snapshot guarantees consistent count + multi-page ctid ordering
+    // with ZERO duplicates or omissions even when concurrent writers update/insert/delete rows mid-export.
+    return this.backend.withReadOnlySnapshot(async (txQuery) => {
+      const [ownRow] = await txQuery<{ schema_name: string; plugin_id: string }>(
+        `SELECT schema_name, plugin_id FROM core_plugin_schemas WHERE plugin_id = $1 LIMIT 1`,
+        [pluginId]
+      );
+      if (!ownRow || ownRow.plugin_id !== pluginId || ownRow.schema_name !== schemaName) {
+        const err = new Error(`No verified schema ownership record for plugin "${pluginId}"`);
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+
+      const tables = await txQuery<{ table_name: string }>(
+        `SELECT table_name FROM information_schema.tables
+         WHERE table_schema = $1 AND table_type = 'BASE TABLE'
+         ORDER BY table_name ASC`,
+        [schemaName]
+      );
+
+      const out: Record<string, unknown[]> = {};
+      const tableStats: Record<string, { totalRows: number; exportedRows: number; truncated: boolean }> = {};
+      const excludedTables: string[] = [];
+      let anyTruncated = false;
+
+      for (const t of tables) {
+        if (!/^[a-zA-Z0-9_]+$/.test(t.table_name)) continue;
+        if (pluginId === 'official.auth-org' && AUTH_EXCLUDED_TABLES.has(t.table_name)) {
+          excludedTables.push(t.table_name);
+          continue;
+        }
+
+        // Enforce consistent 1-on-1 DM privacy (including read receipts & channel prefs metadata!)
+        // and deterministic total ordering via ctid inside the frozen REPEATABLE READ snapshot
+        let countSql = `SELECT COUNT(*)::text AS cnt FROM "${schemaName}"."${t.table_name}"`;
+        let pageSqlBase = `SELECT * FROM "${schemaName}"."${t.table_name}" ORDER BY ctid ASC`;
+        if (pluginId === 'official.im' && t.table_name === 'channels') {
+          countSql = `SELECT COUNT(*)::text AS cnt FROM "${schemaName}"."channels" WHERE type <> 'direct'`;
+          pageSqlBase = `SELECT * FROM "${schemaName}"."channels" WHERE type <> 'direct' ORDER BY ctid ASC`;
+        } else if (pluginId === 'official.im' && t.table_name === 'messages') {
+          countSql = `SELECT COUNT(*)::text AS cnt FROM "${schemaName}"."messages" m JOIN "${schemaName}"."channels" c ON c.id = m.channel_id WHERE c.type <> 'direct'`;
+          pageSqlBase = `SELECT m.* FROM "${schemaName}"."messages" m JOIN "${schemaName}"."channels" c ON c.id = m.channel_id WHERE c.type <> 'direct' ORDER BY m.ctid ASC`;
+        } else if (pluginId === 'official.im' && t.table_name === 'message_reads') {
+          countSql = `SELECT COUNT(*)::text AS cnt FROM "${schemaName}"."message_reads" r JOIN "${schemaName}"."channels" c ON c.id = r.channel_id WHERE c.type <> 'direct'`;
+          pageSqlBase = `SELECT r.* FROM "${schemaName}"."message_reads" r JOIN "${schemaName}"."channels" c ON c.id = r.channel_id WHERE c.type <> 'direct' ORDER BY r.ctid ASC`;
+        } else if (pluginId === 'official.im' && t.table_name === 'channel_user_prefs') {
+          countSql = `SELECT COUNT(*)::text AS cnt FROM "${schemaName}"."channel_user_prefs" p JOIN "${schemaName}"."channels" c ON c.id = p.channel_id WHERE c.type <> 'direct'`;
+          pageSqlBase = `SELECT p.* FROM "${schemaName}"."channel_user_prefs" p JOIN "${schemaName}"."channels" c ON c.id = p.channel_id WHERE c.type <> 'direct' ORDER BY p.ctid ASC`;
+        }
+
+        const [cntRow] = await txQuery<{ cnt: string }>(countSql);
+        const totalRows = Number(cntRow?.cnt) || 0;
+        const rows: Record<string, unknown>[] = [];
+        let offset = 0;
+
+        while (rows.length < effectiveLimit && offset < totalRows) {
+          const batchSize = Math.min(PAGE_SIZE, effectiveLimit - rows.length);
+          const batch = await txQuery<Record<string, unknown>>(
+            `${pageSqlBase} LIMIT $1 OFFSET $2`,
+            [batchSize, offset]
+          );
+          if (batch.length === 0) break;
+          for (const r of batch) {
+            const clean: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(r)) {
+              if (SENSITIVE_COL_RE.test(k)) continue;
+              clean[k] = v;
+            }
+            rows.push(clean);
+          }
+          offset += batch.length;
+          if (batch.length < batchSize) break;
+        }
+
+        const truncated = rows.length < totalRows;
+        if (truncated) anyTruncated = true;
+        out[t.table_name] = rows;
+        tableStats[t.table_name] = { totalRows, exportedRows: rows.length, truncated };
+      }
+
+      return { tables: out, tableStats, truncated: anyTruncated, excludedTables };
+    });
   }
 
   async saveStudioDraft(row: {

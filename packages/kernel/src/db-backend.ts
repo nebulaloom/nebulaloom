@@ -41,6 +41,19 @@ export interface SqlBackend {
     roleName?: string
   ): Promise<T[]>;
   execInSchema(schemaName: string, sql: string, roleName?: string): Promise<void>;
+  /**
+   * Executes multiple read-only queries inside a single connection/lock
+   * `REPEATABLE READ READ ONLY` transaction snapshot so multi-page exports
+   * are guaranteed duplicate-free and omission-free even under concurrent writes.
+   */
+  withReadOnlySnapshot<T>(
+    fn: (
+      query: <R extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string,
+        params?: unknown[]
+      ) => Promise<R[]>
+    ) => Promise<T>
+  ): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -173,6 +186,32 @@ export class PGliteSqlBackend implements SqlBackend {
       }
     });
   }
+
+  async withReadOnlySnapshot<T>(
+    fn: (
+      query: <R extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string,
+        params?: unknown[]
+      ) => Promise<R[]>
+    ) => Promise<T>
+  ): Promise<T> {
+    return this.serialized(async () => {
+      if (this.closed) throw new Error('Database is closed');
+      await this.pg.exec('SET search_path TO public');
+      await this.pg.exec('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      try {
+        const result = await fn(async <R extends Record<string, unknown>>(sql: string, params: unknown[] = []) => {
+          const res = await this.pg.query<R>(sql, params);
+          return res.rows;
+        });
+        await this.pg.exec('COMMIT');
+        return result;
+      } catch (err) {
+        await this.pg.exec('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    });
+  }
 }
 
 /**
@@ -249,5 +288,32 @@ export class ExternalPostgresSqlBackend implements SqlBackend {
 
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  async withReadOnlySnapshot<T>(
+    fn: (
+      query: <R extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string,
+        params?: unknown[]
+      ) => Promise<R[]>
+    ) => Promise<T>
+  ): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      try {
+        const result = await fn(async <R extends Record<string, unknown>>(sql: string, params: unknown[] = []) => {
+          const res = await client.query<R>(sql, params);
+          return res.rows;
+        });
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
   }
 }

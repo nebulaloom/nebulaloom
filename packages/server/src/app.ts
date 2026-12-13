@@ -846,6 +846,107 @@ export async function createNebulaLoomServer(
     } catch (err) { return handleError(c, err); }
   });
 
+  app.get('/api/live', (c) =>
+    c.json({
+      ok: true,
+      live: true,
+      version: serverVersion,
+      uptimeSec: Math.floor((Date.now() - bootedAt) / 1000),
+    })
+  );
+
+  app.get('/api/ready', async (c) => {
+    const checks: {
+      db: { ok: boolean; error?: string };
+      storage: { ok: boolean; driver: string; detail?: string; error?: string };
+      corePlugins: {
+        ok: boolean;
+        enabledCount: number;
+        requiredPlugins: string[];
+        missingPlugins: string[];
+      };
+      authProvider: {
+        ok: boolean;
+        expectedMode: 'multi-user' | 'any';
+        actualMode: string;
+      };
+    } = {
+      db: { ok: false },
+      storage: { ok: false, driver: kernel.storage.driverName },
+      corePlugins: { ok: false, enabledCount: 0, requiredPlugins: [], missingPlugins: [] },
+      authProvider: { ok: true, expectedMode: 'any', actualMode: kernel.getIdentityProvider().mode },
+    };
+
+    try {
+      await kernel.db.backend.coreQuery('SELECT 1 AS alive');
+      checks.db = { ok: true };
+    } catch (err) {
+      checks.db = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+
+    try {
+      const storageHealth = await kernel.storage.checkHealth();
+      checks.storage = storageHealth.ok
+        ? { ok: true, driver: storageHealth.driver, detail: storageHealth.detail }
+        : {
+            ok: false,
+            driver: storageHealth.driver,
+            error: storageHealth.detail || 'storage_health_check_failed',
+          };
+    } catch (err) {
+      checks.storage = {
+        ok: false,
+        driver: kernel.storage.driverName,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const plugins = kernel.listPlugins();
+    const enabledSet = new Set(plugins.filter((p) => p.status === 'enabled').map((p) => p.manifest.id));
+    const configuredAuthMode = (process.env.NEBULALOOM_AUTH_MODE ?? '').trim().toLowerCase();
+    const baselineRequired = ['official.im', 'official.docs', 'official.tasks'].filter((id) =>
+      defaultAutoEnable.includes(id)
+    );
+    const requiredPlugins = [...baselineRequired];
+    if (
+      (configuredAuthMode === 'team' || defaultAutoEnable.includes('official.auth-org')) &&
+      !requiredPlugins.includes('official.auth-org')
+    ) {
+      requiredPlugins.push('official.auth-org');
+    }
+    const missingPlugins = requiredPlugins.filter((id) => !enabledSet.has(id));
+    checks.corePlugins = {
+      ok: missingPlugins.length === 0 && (requiredPlugins.length > 0 ? enabledSet.size > 0 : true),
+      enabledCount: enabledSet.size,
+      requiredPlugins,
+      missingPlugins,
+    };
+
+    const requiresMultiUserAuth =
+      configuredAuthMode === 'team' || requiredPlugins.includes('official.auth-org');
+    const actualAuthMode = kernel.getIdentityProvider().mode;
+    checks.authProvider = {
+      ok: requiresMultiUserAuth ? actualAuthMode === 'multi-user' : true,
+      expectedMode: requiresMultiUserAuth ? 'multi-user' : 'any',
+      actualMode: actualAuthMode,
+    };
+
+    const ready =
+      checks.db.ok && checks.storage.ok && checks.corePlugins.ok && checks.authProvider.ok;
+    return c.json(
+      {
+        ok: ready,
+        ready,
+        version: serverVersion,
+        instanceFingerprint: kernel.instanceFingerprint,
+        workerSandboxEnabled: kernel.useWorkerThreadsForUntrusted,
+        telemetryEnabled: false,
+        checks,
+      },
+      ready ? 200 : 503
+    );
+  });
+
   app.get('/api/health', (c) =>
     c.json({
       ok: true,
@@ -868,6 +969,9 @@ export async function createNebulaLoomServer(
       ephemeralDriver: kernel.ephemeral.driverName,
       storageDriver: kernel.storage.driverName,
       workerSandboxEnabled: kernel.useWorkerThreadsForUntrusted,
+      telemetryEnabled: false,
+      mandatoryCloudDependencies: [],
+      offlineCapable: true,
       instanceFingerprint: kernel.instanceFingerprint,
       realtimeLatestSeq: kernel.getRealtimeCursor().latestSeq,
       enabledPlugins: kernel
@@ -3363,6 +3467,17 @@ export async function createNebulaLoomServer(
     }
   });
 
+  app.delete('/api/plugins/:id', async (c) => {
+    try {
+      const principal = await requirePrincipal(c);
+      const purgeData = /^(1|true|yes)$/i.test(c.req.query('purgeData') || '');
+      const result = await kernel.uninstallPlugin(c.req.param('id'), principal, { purgeData });
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.post('/api/plugins/:id/license', async (c) => {
     try {
       const principal = await requirePrincipal(c);
@@ -3409,7 +3524,14 @@ export async function createNebulaLoomServer(
   app.get('/api/plugins/:id/export', async (c) => {
     try {
       const principal = await requirePrincipal(c);
-      const exported = await kernel.exportPluginData(c.req.param('id'), principal);
+      const rawMaxRows = c.req.query('maxRows');
+      const maxRowsPerTable =
+        rawMaxRows !== undefined && Number.isFinite(Number(rawMaxRows))
+          ? Math.max(0, Math.floor(Number(rawMaxRows)))
+          : undefined;
+      const exported = await kernel.exportPluginData(c.req.param('id'), principal, {
+        maxRowsPerTable,
+      });
       return c.json(exported);
     } catch (err) {
       return handleError(c, err);

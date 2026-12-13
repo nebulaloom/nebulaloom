@@ -56,7 +56,7 @@ import {
   type SignedPluginEnvelope,
   type SigningKeyPair,
 } from '@nebulaloom/security';
-import { KernelDatabase } from './db.js';
+import { KernelDatabase, sanitizeSchemaName } from './db.js';
 import type { SqlBackend } from './db-backend.js';
 import { PluginScheduler } from './scheduler.js';
 import {
@@ -113,6 +113,7 @@ export interface RegisterPluginOptions {
 interface InternalPluginEntry {
   plugin: NebulaLoomPlugin;
   record: InstalledPluginRecord;
+  runtimeKind: 'native' | 'worker-threads' | 'vm';
   licenseToken?: string;
   db?: PluginDatabase;
   ctx?: PluginContext;
@@ -489,12 +490,12 @@ export class NebulaLoomKernel {
       }
     }
 
-    // 2. Re-load persisted dynamic Studio/Marketplace bundles via VM sandbox
+    // 2. Re-load persisted dynamic Studio/Marketplace bundles using the SAME sandbox runtime factory as install/upgrade
     const bundles = await this.db.loadPluginBundles();
     let restoredBundles = 0;
     for (const b of bundles) {
       try {
-        const plugin = loadSandboxedPluginModule(b.sourceCode, `${b.pluginId}.js`);
+        const { plugin, runtimeKind } = this.createUntrustedPluginRuntime(b.sourceCode, `${b.pluginId}.js`);
         const signedEnvelope = b.signedEnvelopeJson
           ? (JSON.parse(b.signedEnvelopeJson) as SignedPluginEnvelope)
           : undefined;
@@ -503,6 +504,8 @@ export class NebulaLoomKernel {
           signedEnvelope,
           bundleSha256: sha256Hex(b.sourceCode),
           ownerUserId: b.ownerUserId,
+          runtimeKind,
+          allowExistingLegacySchema: true,
         });
         restoredBundles++;
       } catch (err) {
@@ -659,13 +662,47 @@ export class NebulaLoomKernel {
     return missing;
   }
 
+  /** Unified untrusted plugin runtime factory used by install, rehydrate, upgrade & rollback */
+  private createUntrustedPluginRuntime(
+    sourceCode: string,
+    filename: string
+  ): { plugin: NebulaLoomPlugin; runtimeKind: 'worker-threads' | 'vm' } {
+    if (this.useWorkerThreadsForUntrusted) {
+      return {
+        plugin: createWorkerSandboxedPlugin(sourceCode, {
+          onWatchdogKill: (pid, reason) => {
+            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
+          },
+        }),
+        runtimeKind: 'worker-threads',
+      };
+    }
+    return {
+      plugin: loadSandboxedPluginModule(sourceCode, filename),
+      runtimeKind: 'vm',
+    };
+  }
+
+  getPluginRuntimeKind(pluginId: string): 'native' | 'worker-threads' | 'vm' | null {
+    return this.plugins.get(pluginId)?.runtimeKind ?? null;
+  }
+
   async registerPlugin(
     plugin: NebulaLoomPlugin,
-    options: RegisterPluginOptions = {}
+    options: RegisterPluginOptions & {
+      runtimeKind?: 'native' | 'worker-threads' | 'vm';
+      allowExistingLegacySchema?: boolean;
+    } = {}
   ): Promise<{ record: InstalledPluginRecord; permissionDiff: PermissionDiff }> {
     const manifest = PluginManifestSchema.parse(plugin.manifest);
     this.assertCoreVersionCompatible(manifest);
     const existing = this.plugins.get(manifest.id);
+
+    // P0-01: Claim/verify exclusive 1-to-1 plugin schema ownership BEFORE mutating runtime state
+    const effectiveOrigin = options.origin ?? 'local';
+    await this.db.claimPluginSchemaOwnership(manifest.id, effectiveOrigin, {
+      allowExistingLegacy: Boolean(options.allowExistingLegacySchema || existing),
+    });
 
     // Check permission diff on upgrade to prevent silent privilege escalation
     const permissionDiff = computePermissionDiff(
@@ -730,6 +767,7 @@ export class NebulaLoomKernel {
     this.plugins.set(manifest.id, {
       plugin,
       record,
+      runtimeKind: options.runtimeKind ?? (effectiveOrigin === 'official' ? 'native' : 'vm'),
       licenseToken: options.licenseToken,
       disposers: [],
     });
@@ -786,13 +824,7 @@ export class NebulaLoomKernel {
       });
     }
 
-    const plugin = this.useWorkerThreadsForUntrusted
-      ? createWorkerSandboxedPlugin(sourceCode, {
-          onWatchdogKill: (pid, reason) => {
-            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
-          },
-        })
-      : loadSandboxedPluginModule(sourceCode, 'studio-plugin.js');
+    const { plugin, runtimeKind } = this.createUntrustedPluginRuntime(sourceCode, 'studio-plugin.js');
 
     if (isPersonal) {
       const existing = this.plugins.get(plugin.manifest.id);
@@ -833,6 +865,7 @@ export class NebulaLoomKernel {
       grantedPermissions: options?.grantedPermissions,
       grantedHosts: options?.grantedHosts,
       ownerUserId,
+      runtimeKind,
     });
 
     if (options?.signedEnvelope && !result.record.signatureValid) {
@@ -916,13 +949,10 @@ export class NebulaLoomKernel {
       requiredPermission: 'core.plugins.manage',
     });
 
-    const nextPlugin = this.useWorkerThreadsForUntrusted
-      ? createWorkerSandboxedPlugin(sourceCode, {
-          onWatchdogKill: (pid, reason) => {
-            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
-          },
-        })
-      : loadSandboxedPluginModule(sourceCode, 'upgrade-plugin.js');
+    const { plugin: nextPlugin, runtimeKind: nextRuntimeKind } = this.createUntrustedPluginRuntime(
+      sourceCode,
+      'upgrade-plugin.js'
+    );
 
     const nextManifest = PluginManifestSchema.parse(nextPlugin.manifest);
     this.assertCoreVersionCompatible(nextManifest);
@@ -1002,6 +1032,7 @@ export class NebulaLoomKernel {
         licenseToken: options?.licenseToken ?? prevLicenseToken,
         grantedPermissions: [...nextManifest.permissions.request],
         grantedHosts: [...nextManifest.network.allowedHosts],
+        runtimeKind: nextRuntimeKind,
       });
 
       await this.db.savePluginBundle({
@@ -1055,13 +1086,8 @@ export class NebulaLoomKernel {
       if (prevRecordSnapshot) {
         try {
           if (prevBundle) {
-            const restoredPlugin = this.useWorkerThreadsForUntrusted
-              ? createWorkerSandboxedPlugin(prevBundle.sourceCode, {
-                  onWatchdogKill: (pid, reason) => {
-                    void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
-                  },
-                })
-              : loadSandboxedPluginModule(prevBundle.sourceCode, 'rollback-plugin.js');
+            const { plugin: restoredPlugin, runtimeKind: restoredRuntimeKind } =
+              this.createUntrustedPluginRuntime(prevBundle.sourceCode, 'rollback-plugin.js');
             const parsedPrevEnv = prevBundle.signedEnvelopeJson
               ? (JSON.parse(prevBundle.signedEnvelopeJson) as SignedPluginEnvelope)
               : undefined;
@@ -1072,6 +1098,7 @@ export class NebulaLoomKernel {
               licenseToken: prevLicenseToken,
               grantedPermissions: prevRecordSnapshot.grantedPermissions,
               grantedHosts: prevRecordSnapshot.grantedHosts,
+              runtimeKind: restoredRuntimeKind,
             });
             await this.db.savePluginBundle(prevBundle);
           } else if (prevPluginObj) {
@@ -1080,6 +1107,7 @@ export class NebulaLoomKernel {
               licenseToken: prevLicenseToken,
               grantedPermissions: prevRecordSnapshot.grantedPermissions,
               grantedHosts: prevRecordSnapshot.grantedHosts,
+              runtimeKind: existing?.runtimeKind,
             });
           }
           if (wasEnabled) {
@@ -1141,13 +1169,10 @@ export class NebulaLoomKernel {
     const existing = this.plugins.get(pluginId);
     const wasEnabled = existing ? existing.record.status === 'enabled' : true;
 
-    const restoredPlugin = this.useWorkerThreadsForUntrusted
-      ? createWorkerSandboxedPlugin(target.sourceCode, {
-          onWatchdogKill: (pid, reason) => {
-            void this.quarantinePlugin(pid, LOCAL_OWNER_PRINCIPAL, reason).catch(() => {});
-          },
-        })
-      : loadSandboxedPluginModule(target.sourceCode, 'manual-rollback.js');
+    const { plugin: restoredPlugin, runtimeKind: restoredRuntimeKind } = this.createUntrustedPluginRuntime(
+      target.sourceCode,
+      'manual-rollback.js'
+    );
     const parsedEnv = target.signedEnvelopeJson
       ? (JSON.parse(target.signedEnvelopeJson) as SignedPluginEnvelope)
       : undefined;
@@ -1158,6 +1183,7 @@ export class NebulaLoomKernel {
       bundleSha256: sha256Hex(target.sourceCode),
       licenseToken: existing?.licenseToken,
       grantedPermissions: target.grantedPermissions,
+      runtimeKind: restoredRuntimeKind,
       grantedHosts: target.grantedHosts,
     });
 
@@ -1306,6 +1332,17 @@ export class NebulaLoomKernel {
     }
     if (approval?.grantedHosts) {
       entry.record.grantedHosts = [...approval.grantedHosts];
+    }
+
+    // Re-verify exclusive schema ownership (exact pluginId AND exact schemaName!) right before provisioning DB context
+    const expectedSchemaName = sanitizeSchemaName(pluginId);
+    const ownership = await this.db.getPluginSchemaOwnership(pluginId);
+    if (!ownership || ownership.pluginId !== pluginId || ownership.schemaName !== expectedSchemaName) {
+      const err = new Error(
+        `Refusing to enable plugin "${pluginId}": verified schema ownership record missing or mismatched`
+      );
+      err.name = 'PermissionDeniedError';
+      throw err;
     }
 
     // Provision isolated PostgreSQL schema for this plugin
@@ -1505,6 +1542,127 @@ export class NebulaLoomKernel {
       await this.persistEntryState(entry);
     }
     return { ...entry.record };
+  }
+
+  /**
+   * Safe Plugin Uninstall Lifecycle (v2.9.0):
+   * 1. Rejects official built-in plugins (must use disable instead).
+   * 2. Stops & safely tears down runtime, unregistering capabilities, actions, hooks, and search entries.
+   * 3. Deletes persisted bundle, state, snapshots, and workspace overrides so restart NEVER resurrects it.
+   * 4. PRESERVES plugin business data schema by default (`purgeData: false`) so data remains exportable!
+   *    Destructive schema purge requires explicit `purgeData: true` + `core.plugins.manage`.
+   */
+  async uninstallPlugin(
+    pluginId: string,
+    actor: Principal,
+    options?: { purgeData?: boolean; reason?: string }
+  ): Promise<{
+    ok: true;
+    pluginId: string;
+    version: string;
+    dataPreserved: boolean;
+    schemaPurged: boolean;
+  }> {
+    if (pluginId.startsWith('official.')) {
+      const err = new Error('官方内置插件不支持卸载，请使用停用功能');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+
+    const purgeData = Boolean(options?.purgeData);
+    const entry = this.plugins.get(pluginId);
+    if (!entry) {
+      // Allow explicit two-step data cleanup ONLY when verified non-protected ownership exists in core_plugin_schemas
+      if (purgeData) {
+        this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+        const ownership = await this.db.getPluginSchemaOwnership(pluginId);
+        if (!ownership || ownership.protected || ownership.origin === 'official') {
+          const err = new Error(
+            `Refusing data purge for "${pluginId}": no verified non-protected schema ownership record`
+          );
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        await this.db.dropPluginSchema(pluginId);
+        await this.audit.record({
+          workspaceId: actor.workspaceId,
+          actorId: actor.id,
+          actorType: actor.type,
+          pluginId,
+          action: 'plugin.data.purged',
+          decision: 'allow',
+          reason: options?.reason,
+          metadata: { purgeData: true, schemaPurged: true, schemaName: ownership.schemaName },
+        });
+        return {
+          ok: true,
+          pluginId,
+          version: 'uninstalled',
+          dataPreserved: false,
+          schemaPurged: true,
+        };
+      }
+      throw new Error(`Plugin "${pluginId}" not found`);
+    }
+    if (entry.record.origin === 'official') {
+      const err = new Error('官方内置插件不支持卸载，请使用停用功能');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+
+    const isPersonalOwner = Boolean(entry.record.ownerUserId && entry.record.ownerUserId === actor.id);
+    if (!isPersonalOwner || purgeData) {
+      this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
+    }
+
+    const version = entry.record.manifest.version;
+    if (entry.record.status === 'enabled') {
+      if (entry.ctx && entry.plugin.teardown) {
+        await Promise.resolve(entry.plugin.teardown(entry.ctx)).catch(() => {});
+      }
+    }
+    this.runDisposers(entry);
+    this.search.removePluginDocuments(pluginId);
+    this.plugins.delete(pluginId);
+    for (const wsMap of this.workspacePluginStates.values()) {
+      wsMap.delete(pluginId);
+    }
+
+    await this.db.deletePluginInstallation(pluginId);
+    let schemaPurged = false;
+    if (purgeData) {
+      await this.db.dropPluginSchema(pluginId);
+      schemaPurged = true;
+    } else {
+      await this.db.markPluginSchemaUninstalled(pluginId);
+    }
+
+    await this.audit.record({
+      workspaceId: actor.workspaceId,
+      actorId: actor.id,
+      actorType: actor.type,
+      pluginId,
+      action: 'plugin.uninstall',
+      decision: 'allow',
+      reason: options?.reason,
+      metadata: { version, purgeData: schemaPurged, dataPreserved: !schemaPurged },
+    });
+
+    this.broadcastRealtime({
+      topic: 'kernel.plugin.changed',
+      pluginId: 'core',
+      workspaceId: actor.workspaceId,
+      payload: { pluginId, status: 'uninstalled', dataPreserved: !schemaPurged },
+      timestamp: new Date().toISOString(),
+    });
+
+    return {
+      ok: true,
+      pluginId,
+      version,
+      dataPreserved: !schemaPurged,
+      schemaPurged,
+    };
   }
 
   private async ensureInstanceIdentity(): Promise<InstanceIdentityPublic> {
@@ -2302,14 +2460,38 @@ export class NebulaLoomKernel {
 
   async exportPluginData(
     pluginId: string,
-    actor: Principal
-  ): Promise<{ pluginId: string; exportedAt: string; data: Record<string, unknown> }> {
+    actor: Principal,
+    options?: { maxRowsPerTable?: number }
+  ): Promise<{
+    pluginId: string;
+    exportedAt: string;
+    source: 'plugin_exporter' | 'schema_fallback';
+    truncated: boolean;
+    tableStats?: Record<string, { totalRows: number; exportedRows: number; truncated: boolean }>;
+    excludedTables?: string[];
+    data: Record<string, unknown>;
+  }> {
     this.policy.assertAllowed({ principal: actor, requiredPermission: 'core.plugins.manage' });
     const entry = this.plugins.get(pluginId);
-    if (!entry || entry.record.status !== 'enabled' || !entry.ctx) {
-      throw new Error(`Plugin "${pluginId}" must be enabled to export data`);
+    let source: 'plugin_exporter' | 'schema_fallback' = 'plugin_exporter';
+    let truncated = false;
+    let tableStats: Record<string, { totalRows: number; exportedRows: number; truncated: boolean }> | undefined;
+    let excludedTables: string[] | undefined;
+    let data: Record<string, unknown>;
+    if (entry && entry.record.status === 'enabled' && entry.ctx && entry.plugin.exportData) {
+      data = await entry.plugin.exportData(entry.ctx);
+    } else {
+      // Safe-exit fallback: verified-ownership paginated table dump with explicit truncation stats & privacy filters
+      source = 'schema_fallback';
+      const dumped = await this.db.dumpPluginSchemaTables(pluginId, options?.maxRowsPerTable ?? 50000);
+      if (!entry && Object.keys(dumped.tables).length === 0) {
+        throw new Error(`Plugin "${pluginId}" not found and has no preserved data tables`);
+      }
+      truncated = dumped.truncated;
+      tableStats = dumped.tableStats;
+      excludedTables = dumped.excludedTables;
+      data = { tables: dumped.tables };
     }
-    const data = entry.plugin.exportData ? await entry.plugin.exportData(entry.ctx) : {};
     await this.audit.record({
       workspaceId: actor.workspaceId,
       actorId: actor.id,
@@ -2317,8 +2499,17 @@ export class NebulaLoomKernel {
       pluginId,
       action: 'plugin.data.export',
       decision: 'allow',
+      metadata: { source, truncated },
     });
-    return { pluginId, exportedAt: new Date().toISOString(), data };
+    return {
+      pluginId,
+      exportedAt: new Date().toISOString(),
+      source,
+      truncated,
+      ...(tableStats ? { tableStats } : {}),
+      ...(excludedTables && excludedTables.length > 0 ? { excludedTables } : {}),
+      data,
+    };
   }
 
   // ==================== Queries & Realtime ====================

@@ -242,6 +242,7 @@ export async function registerProjectAiPmRoutes(
     ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS execution_token TEXT;
     ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS execution_epoch BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS execution_lease_expires_at TIMESTAMPTZ;
+    ALTER TABLE core_project_ai_proposals ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS idx_core_project_ai_prop_proj ON core_project_ai_proposals (project_id, status, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS core_project_ai_proposal_items (

@@ -84,6 +84,8 @@ const SCOPE_LABELS: Record<ProjectAiResourceScope, { zh: string; en: string }> =
 export function ProjectsView({
   bootstrap,
   initialProjectId,
+  initialTab,
+  autoOpenCreate,
   initialProjectInvite,
   onClearProjectInvite,
   onNavigate,
@@ -91,6 +93,8 @@ export function ProjectsView({
 }: {
   bootstrap: BootstrapData;
   initialProjectId?: string;
+  initialTab?: DetailTab;
+  autoOpenCreate?: boolean;
   initialProjectInvite?: string | null;
   onClearProjectInvite?: () => void;
   onNavigate: (route: string) => void;
@@ -106,10 +110,12 @@ export function ProjectsView({
   const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
   const [detail, setDetail] = useState<ProjectDetailData | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [activeTab, setActiveTab] = useState<DetailTab>('chat');
+  const [activeTab, setActiveTab] = useState<DetailTab>(
+    initialTab && ['chat', 'docs', 'tasks', 'members', 'ai'].includes(initialTab) ? initialTab : 'chat'
+  );
 
   // Create modal
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(Boolean(autoOpenCreate));
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newExtPolicy, setNewExtPolicy] = useState<ProjectExternalPolicy>('open');
@@ -219,6 +225,20 @@ export function ProjectsView({
   }, [loadList]);
 
   useEffect(() => {
+    if (autoOpenCreate) setCreateOpen(true);
+  }, [autoOpenCreate]);
+
+  useEffect(() => {
+    if (initialProjectId) setSelectedId(initialProjectId);
+  }, [initialProjectId]);
+
+  useEffect(() => {
+    if (initialTab && ['chat', 'docs', 'tasks', 'members', 'ai'].includes(initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  useEffect(() => {
     if (selectedId) {
       setAiHistory([]);
       void loadDetail(selectedId);
@@ -269,6 +289,9 @@ export function ProjectsView({
       setStatusFilter('active');
       await loadList();
       setSelectedId(res.project.id);
+      if (autoOpenCreate) {
+        setActiveTab('ai');
+      }
       onToast(l(`项目空间「${res.project.name}」已创建`, `Created project "${res.project.name}"`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');

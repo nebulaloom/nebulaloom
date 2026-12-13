@@ -2763,10 +2763,20 @@ export const imPlugin = definePlugin({
   },
 
   async exportData(ctx) {
+    // Enforce member 1-on-1 DM privacy boundary consistently across ALL export paths
     const [channels, messages] = await Promise.all([
-      ctx.db.query('SELECT * FROM channels ORDER BY created_at ASC'),
-      ctx.db.query('SELECT * FROM messages ORDER BY seq ASC'),
+      ctx.db.query(`SELECT * FROM channels WHERE type <> 'direct' ORDER BY created_at ASC`),
+      ctx.db.query(
+        `SELECT m.* FROM messages m
+         JOIN channels c ON c.id = m.channel_id
+         WHERE c.type <> 'direct'
+         ORDER BY m.seq ASC`
+      ),
     ]);
-    return { channels, messages };
+    return {
+      channels,
+      messages,
+      excluded: ['private_direct_messages'],
+    };
   },
 });

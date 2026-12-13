@@ -867,6 +867,7 @@ export async function executeAndVerifyAiPmProposal(input: {
          execution_result_json = $2,
          verification_status = $3,
          verification_detail = $4,
+         verified_at = CASE WHEN $3 = 'verified' THEN clock_timestamp() ELSE verified_at END,
          execution_lease_expires_at = NULL
      WHERE id = $5 AND execution_token = $6 AND status = 'executing'
        AND (execution_lease_expires_at IS NULL OR execution_lease_expires_at > clock_timestamp())

@@ -110,7 +110,7 @@ async function main() {
     hubUrl: process.env.NEBULALOOM_HUB_URL,
     vaultMasterKey: process.env.NEBULALOOM_VAULT_MASTER_KEY,
     safeMode,
-    useWorkerThreadsForUntrusted: process.env.NEBULALOOM_WORKER_SANDBOX === 'true',
+    useWorkerThreadsForUntrusted: process.env.NEBULALOOM_WORKER_SANDBOX !== 'false',
     webDistDir,
     autoEnablePlugins,
     corsOrigins,
@@ -136,6 +136,7 @@ async function main() {
     `   DB / Bus    : ${bundle.kernel.db.backend.driverName} / ${bundle.kernel.eventBus.driverName} (ephemeral: ${bundle.kernel.ephemeral.driverName})`
   );
   console.log(`   Storage     : ${bundle.kernel.storage.driverName}`);
+  console.log(`   Sandbox     : ${bundle.kernel.useWorkerThreadsForUntrusted ? 'Worker Threads ENABLED' : 'vm (disabled)'}`);
   console.log(`   Safe Mode   : ${safeMode ? 'ENABLED' : 'off'}`);
   console.log(`   Instance ID : ${bundle.kernel.instanceFingerprint}`);
   console.log(`   Data Dir    : ${dataDir}\n`);

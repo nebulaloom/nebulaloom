@@ -1,0 +1,41 @@
+# NebulaLoom Self-Host Lite (Single-Node, Zero External DB/Redis/S3, Zero Telemetry)
+# Official one-command profile for personal or small trusted team self-hosting.
+# For multi-node/HA deployments (PostgreSQL + Redis + SeaweedFS + Caddy), see deploy/cloud-ha/docker-compose.yml.
+services:
+  nebulaloom:
+    image: ${NEBULALOOM_IMAGE:-nebulaloom-app:2.9.0}
+    container_name: ${NEBULALOOM_CONTAINER_NAME:-nebulaloom-lite}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${NEBULALOOM_BIND_HOST:-127.0.0.1}:${NEBULALOOM_PORT:-3100}:3100"
+    env_file:
+      - ./.env
+    environment:
+      PORT: "3100"
+      NEBULALOOM_HOST: "0.0.0.0"
+      # Container listens on internal :3100; host-side port comes from .env NEBULALOOM_PORT via ports mapping above
+      NEBULALOOM_PORT: "3100"
+      NEBULALOOM_DATA_DIR: /data/pgdata
+      NEBULALOOM_BLOB_DIR: /data/blobs
+      NEBULALOOM_STORAGE_DRIVER: local-fs
+      NEBULALOOM_WORKER_SANDBOX: "true"
+      NEBULALOOM_TELEMETRY_ENABLED: "false"
+      NEBULALOOM_CLIENT_UPDATE_DIR: /data/updates
+    volumes:
+      - ./data/pgdata:/data/pgdata
+      - ./data/blobs:/data/blobs
+      - ./updates:/data/updates:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3100/api/ready').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s

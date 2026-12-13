@@ -31,6 +31,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import {
+  apiRequest,
   invokePluginAction,
   listProjectsApi,
   type BootstrapData,
@@ -201,13 +202,44 @@ export function HomeDashboardView({
   const dirtyWhileHiddenRef = useRef(false);
   const hasLoadedOnceRef = useRef(false);
 
+  const dismissStorageKey = `nebulaloom_onboarding_loop_dismissed_v29:${bootstrap.principal?.workspaceId ?? 'ws_default'}:${bootstrap.principal?.id ?? 'anon'}`;
+  const [firstValueLoop, setFirstValueLoop] = useState<{
+    status?: 'ok' | 'unavailable';
+    projectCreated: boolean;
+    aiProposalCreated: boolean;
+    aiProposalApproved: boolean;
+    aiExecutionVerified: boolean;
+    completedSteps: number;
+    totalSteps: number;
+    completed: boolean;
+    targetProjectId?: string | null;
+    nextStep?: 'create_project' | 'generate_ai_proposal' | 'approve_proposal' | 'verify_execution' | 'completed';
+    nextActionRoute?: string;
+    elapsedSeconds?: number | null;
+    withinTenMinutes?: boolean | null;
+  } | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(dismissStorageKey) === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      setOnboardingDismissed(localStorage.getItem(dismissStorageKey) === '1');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, [dismissStorageKey]);
+
   const isEnabled = (pluginId: string) =>
     bootstrap.plugins.some((p) => p.manifest.id === pluginId && p.status === 'enabled');
 
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes, projectsRes] = await Promise.all([
+      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes, projectsRes, loopRes] = await Promise.all([
         isEnabled('official.im')
           ? invokePluginAction<{ channels: ChannelLite[] }>('official.im', 'list_channels').catch(() => null)
           : null,
@@ -227,6 +259,25 @@ export function HomeDashboardView({
           ? invokePluginAction<{ meetings: MeetingLite[] }>('official.rtc-p2p', 'list_meetings').catch(() => null)
           : null,
         listProjectsApi('active').catch(() => null),
+        apiRequest<{
+          ok: boolean;
+          enabled: boolean;
+          loop: {
+            status?: 'ok' | 'unavailable';
+            projectCreated: boolean;
+            aiProposalCreated: boolean;
+            aiProposalApproved: boolean;
+            aiExecutionVerified: boolean;
+            completedSteps: number;
+            totalSteps: number;
+            completed: boolean;
+            targetProjectId?: string | null;
+            nextStep?: 'create_project' | 'generate_ai_proposal' | 'approve_proposal' | 'verify_execution' | 'completed';
+            nextActionRoute?: string;
+            elapsedSeconds?: number | null;
+            withinTenMinutes?: boolean | null;
+          } | null;
+        }>('/api/onboarding/first-value-loop').catch(() => null),
       ]);
 
       const nextChannels = imRes?.result?.channels ?? channels;
@@ -235,6 +286,9 @@ export function HomeDashboardView({
       const nextDocs = docsRes?.result?.docs ?? docs;
       const nextProjects = projectsRes?.projects ?? projects;
       const nextRemoteProjects = projectsRes?.remoteProjects ?? remoteProjects;
+      if (loopRes) {
+        setFirstValueLoop(loopRes.enabled ? loopRes.loop : null);
+      }
       const mergedMeetings: MeetingLite[] = [
         ...(p2pRes?.result?.meetings ?? []),
         ...(rtcRes?.result?.meetings ?? []),
@@ -539,6 +593,71 @@ export function HomeDashboardView({
             </button>
           </div>
         </section>
+
+        {/* Per-User Causal 10-Minute First-Value Closed Loop Guide (Local-Only, Recomputable, Auto-Hides When Done) */}
+        {firstValueLoop &&
+          firstValueLoop.status !== 'unavailable' &&
+          !firstValueLoop.completed &&
+          !onboardingDismissed &&
+          !bootstrap.principal?.isExternal && (
+          <section className="rounded-2xl border border-indigo-500/30 bg-indigo-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 font-semibold text-indigo-200 shrink-0">
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                {l(
+                  `10 分钟体验可信 AI 协作闭环 (${firstValueLoop.completedSteps}/${firstValueLoop.totalSteps})：`,
+                  `10-Min AI Collaboration Loop (${firstValueLoop.completedSteps}/${firstValueLoop.totalSteps}):`
+                )}
+              </span>
+              {[
+                [l('1. 建项目', '1. Create Project'), firstValueLoop.projectCreated],
+                [l('2. AI 提案', '2. AI Proposal'), firstValueLoop.aiProposalCreated],
+                [l('3. 人工审批', '3. Approve'), firstValueLoop.aiProposalApproved],
+                [l('4. 结果核验', '4. Verify'), firstValueLoop.aiExecutionVerified],
+              ].map(([label, done]) => (
+                <span
+                  key={String(label)}
+                  className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                    done
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-700 bg-slate-900/80 text-slate-300'
+                  }`}
+                >
+                  {done ? '✓ ' : ''}
+                  {label}
+                </span>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate(firstValueLoop.nextActionRoute || '/projects?create=1')}
+                className="keep-white inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer"
+              >
+                {firstValueLoop.nextStep === 'create_project'
+                  ? l('创建首个项目', 'Create First Project')
+                  : firstValueLoop.nextStep === 'generate_ai_proposal'
+                    ? l('生成 AI 提案', 'Generate AI Proposal')
+                    : firstValueLoop.nextStep === 'approve_proposal'
+                      ? l('审批并核验', 'Approve Proposal')
+                      : l('查看核验结果', 'View Verification')}{' '}
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnboardingDismissed(true);
+                  try {
+                    localStorage.setItem(dismissStorageKey, '1');
+                  } catch {}
+                }}
+                className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                {l('暂不提示', 'Dismiss')}
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* 2. Content FIRST (Above the Fold): Today's Focus + Recent Docs */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">

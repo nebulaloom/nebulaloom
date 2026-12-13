@@ -24,12 +24,26 @@ interface EnterpriseOverview {
     dlpRedactSecrets: boolean;
     auditRetentionDays: number;
     allowCustomPlugins: boolean;
+    localAnalyticsEnabled?: boolean;
     updatedBy: string;
     updatedAt: string | null;
+  };
+  sovereigntyGuarantees?: {
+    telemetryEnabled: boolean;
+    mandatoryCloudDependencies: string[];
+    licenseExpiryNeverLocksCoreDataExport: boolean;
+    licenseOutageNeverParalyzesCoreOffice: boolean;
+    localAnalyticsEnabled: boolean;
+    metricsRecomputableFromLocalDb: boolean;
+    coreDataExportCoverage?: string[];
+    coreDataExportExclusions?: string[];
   };
   license: {
     tier: string;
     verified: boolean;
+    expired?: boolean;
+    dataExportUnlocked?: boolean;
+    coreOfficeUnlocked?: boolean;
     licensee: string;
     maxSeats: number;
     expiresAt: string | null;
@@ -45,10 +59,35 @@ interface EnterpriseOverview {
     checkedEntries: number;
   };
   adoptionMetrics: {
-    activeProjects: number;
-    externalProjectMembers: number;
-    aiProposalsTotal: number;
-    verifiedIdentityLinks: number;
+    enabled?: boolean;
+    activeProjects: number | null;
+    externalProjectMembers: number | null;
+    aiProposalsTotal: number | null;
+    verifiedIdentityLinks: number | null;
+    workspaceCrossOrgActiveProjects7d?: number | null;
+    weeklyActiveCrossOrgTeams?: number | null;
+    crossOrgMetrics7d?: {
+      status: 'ok' | 'insufficient_data' | 'unavailable';
+      windowDays: number;
+      workspaceCrossOrgActiveProjects7d: number | null;
+      workspaceCrossOrgPartnerOrgs7d: number | null;
+      workspaceIsCrossOrgActive7d: boolean | null;
+      weeklyActiveCrossOrgTeams: number | null;
+      definition: string;
+    } | null;
+    workspaceFeatureAdoption?: {
+      status: 'ok' | 'unavailable';
+      projectsCount: number | null;
+      aiProposalsCount: number | null;
+      approvedProposalsCount: number | null;
+      verifiedProposalsCount: number | null;
+    } | null;
+    firstValueLoop?: {
+      status?: 'ok' | 'unavailable';
+      completedSteps: number;
+      totalSteps: number;
+      completed: boolean;
+    } | null;
     enabledPluginsCount: number;
     customPluginsCount: number;
   };
@@ -83,6 +122,7 @@ export function EnterpriseGovernancePanel({
   const [dlpRedact, setDlpRedact] = useState(true);
   const [retentionDays, setRetentionDays] = useState(180);
   const [allowCustomPlugins, setAllowCustomPlugins] = useState(true);
+  const [localAnalyticsEnabled, setLocalAnalyticsEnabled] = useState(true);
 
   // License activation
   const [licenseToken, setLicenseToken] = useState('');
@@ -100,6 +140,7 @@ export function EnterpriseGovernancePanel({
       setDlpRedact(res.policy.dlpRedactSecrets);
       setRetentionDays(res.policy.auditRetentionDays);
       setAllowCustomPlugins(res.policy.allowCustomPlugins);
+      setLocalAnalyticsEnabled(res.policy.localAnalyticsEnabled !== false);
     } catch {
       setData(null);
     } finally {
@@ -122,6 +163,7 @@ export function EnterpriseGovernancePanel({
           dlpRedactSecrets: dlpRedact,
           auditRetentionDays: retentionDays,
           allowCustomPlugins,
+          localAnalyticsEnabled,
         },
       });
       await loadOverview();
@@ -204,7 +246,16 @@ export function EnterpriseGovernancePanel({
             <BarChart3 className="w-4 h-4 text-indigo-400" />
             {l('企业协作采纳与合规概览（零明文、零 PII 聚合指标）', 'Privacy-Safe Collaboration & Compliance Overview')}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={resolveApiUrl('/api/enterprise/data/export')}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white keep-white"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {l('导出核心业务数据 JSON', 'Export Core Data JSON')}
+            </a>
             <a
               href={resolveApiUrl('/api/enterprise/audit/export?format=csv')}
               target="_blank"
@@ -224,18 +275,40 @@ export function EnterpriseGovernancePanel({
           </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-          {[
-            [l('活跃项目空间', 'Active Projects'), data.adoptionMetrics.activeProjects, 'text-indigo-300'],
-            [l('跨站外部伙伴', 'External Partners'), data.adoptionMetrics.externalProjectMembers, 'text-cyan-300'],
-            [l('AI PM 提案数', 'AI PM Proposals'), data.adoptionMetrics.aiProposalsTotal, 'text-amber-300'],
-            [l('已验证关联身份', 'Linked Identities'), data.adoptionMetrics.verifiedIdentityLinks, 'text-emerald-300'],
-            [l('已启用插件', 'Enabled Plugins'), data.adoptionMetrics.enabledPluginsCount, 'text-white'],
-            [
-              l('审计哈希链', 'Audit Chain'),
-              data.auditChain.valid ? `✓ ${data.auditChain.checkedEntries}` : 'ALERT',
-              data.auditChain.valid ? 'text-emerald-300' : 'text-rose-300',
-            ],
-          ].map(([lbl, val, cls]) => (
+          {(() => {
+            const fmtNum = (v: number | null | undefined) =>
+              data.adoptionMetrics.enabled === false
+                ? l('已关闭', 'Off')
+                : v === null || v === undefined
+                  ? l('不可用', 'N/A')
+                  : v;
+            const crossOrg = data.adoptionMetrics.crossOrgMetrics7d;
+            const crossOrgLabel = data.isServerAdmin
+              ? l('7日跨组织活跃团队', '7d Cross-Org Teams')
+              : l('7日跨组织活跃项目', '7d Cross-Org Projects');
+            const crossOrgVal =
+              data.adoptionMetrics.enabled === false
+                ? l('已关闭', 'Off')
+                : !crossOrg || crossOrg.status === 'unavailable'
+                  ? l('不可用', 'Unavailable')
+                  : crossOrg.status === 'insufficient_data'
+                    ? l('尚无足够数据', 'Insufficient data')
+                    : data.isServerAdmin
+                      ? crossOrg.weeklyActiveCrossOrgTeams
+                      : crossOrg.workspaceCrossOrgActiveProjects7d;
+            return [
+              [l('活跃项目空间', 'Active Projects'), fmtNum(data.adoptionMetrics.activeProjects), 'text-indigo-300'],
+              [l('跨站外部伙伴', 'External Partners'), fmtNum(data.adoptionMetrics.externalProjectMembers), 'text-cyan-300'],
+              [crossOrgLabel, crossOrgVal, crossOrg?.status === 'ok' ? 'text-emerald-300' : 'text-slate-400'],
+              [l('AI PM 提案数', 'AI PM Proposals'), fmtNum(data.adoptionMetrics.aiProposalsTotal), 'text-amber-300'],
+              [l('已启用插件', 'Enabled Plugins'), data.adoptionMetrics.enabledPluginsCount, 'text-white'],
+              [
+                l('审计哈希链', 'Audit Chain'),
+                data.auditChain.valid ? `✓ ${data.auditChain.checkedEntries}` : 'ALERT',
+                data.auditChain.valid ? 'text-emerald-300' : 'text-rose-300',
+              ],
+            ];
+          })().map(([lbl, val, cls]) => (
             <div key={String(lbl)} className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
               <div className="text-[10px] text-slate-500">{lbl}</div>
               <div className={`text-sm font-bold mt-0.5 ${cls}`}>{val}</div>
@@ -276,6 +349,33 @@ export function EnterpriseGovernancePanel({
               <input type="checkbox" checked={allowCustomPlugins} onChange={(e) => setAllowCustomPlugins(e.target.checked)} />
               <span>{l('允许在插件工坊构建并安装组织自定义插件', 'Allow custom workspace plugins from Plugin Studio')}</span>
             </label>
+            <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={localAnalyticsEnabled}
+                onChange={(e) => setLocalAnalyticsEnabled(e.target.checked)}
+              />
+              <span>
+                {l(
+                  '启用纯本地可复算协作指标（零外发遥测，可随时关闭）',
+                  'Enable local-only recomputable collaboration metrics (zero external telemetry, toggleable)'
+                )}
+              </span>
+            </label>
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-[11px] text-emerald-200/90 space-y-1">
+              <div>
+                {l(
+                  '自主可控承诺：默认零遥测、零云端强依赖；即使商业授权到期或授权服务离线，核心办公协作与核心业务数据导出仍保持可用。',
+                  'Sovereignty guarantee: zero telemetry by default, zero mandatory cloud dependencies; license expiry or outage never locks core office or core business data export.'
+                )}
+              </div>
+              <div className="text-[10px] text-emerald-300/75">
+                {l(
+                  '导出覆盖：项目、成员、资源、AI 提案、文档及修订、待办、群聊与审计元数据（不含成员私密单聊及二进制附件，附件请使用维护脚本冷备）。',
+                  'Export covers: projects, members, resources, AI proposals, docs/revisions, tasks, group chats & audit metadata (excludes private 1-on-1 DMs & binary blobs; back up blobs via self-host scripts).'
+                )}
+              </div>
+            </div>
             <div className="flex items-center justify-between gap-2 pt-1">
               <label className="flex items-center gap-2 text-slate-300">
                 <span>{l('审计保留天数：', 'Audit retention (days):')}</span>
@@ -313,10 +413,16 @@ export function EnterpriseGovernancePanel({
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                   data.license.verified
                     ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-indigo-500/20 text-indigo-300'
+                    : data.license.expired
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-indigo-500/20 text-indigo-300'
                 }`}
               >
-                {data.license.verified ? data.license.tier : l('开源非商用免费版', 'Community Free')}
+                {data.license.verified
+                  ? data.license.tier
+                  : data.license.expired
+                    ? l('授权已过期（核心办公与导出未锁死）', 'Expired (Core Office & Export Unlocked)')
+                    : l('开源非商用免费版', 'Community Free')}
               </span>
             </div>
             <div className="text-[11px] text-slate-400">{data.license.openSourceBaseline.coreLicense}</div>

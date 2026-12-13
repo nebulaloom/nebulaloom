@@ -3572,7 +3572,9 @@ function AuthenticatedWorkspaceApp() {
             <ProjectsView
               key={`projects-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}-${bootstrap.principal?.id ?? 'anon'}`}
               bootstrap={bootstrap}
-              initialProjectId={routeParams.get('projectId') ?? undefined}
+              initialProjectId={routeParams.get('projectId') ?? routeParams.get('project') ?? undefined}
+              initialTab={(routeParams.get('tab') as 'chat' | 'docs' | 'tasks' | 'members' | 'ai' | null) ?? undefined}
+              autoOpenCreate={routeParams.get('create') === '1'}
               initialProjectInvite={pendingProjectInvite}
               onClearProjectInvite={clearProjectInvite}
               onNavigate={(r) => navigateTo(r)}

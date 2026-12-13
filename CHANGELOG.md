@@ -3,6 +3,20 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.9.0] - 2026-12-14
+
+- 自部署 Lite 单机一键安装与维护窗口冷备回滚（[deploy/lite/docker-compose.yml](deploy/lite/docker-compose.yml)、[scripts/install-selfhost.sh](scripts/install-selfhost.sh)、[scripts/upgrade-selfhost.sh](scripts/upgrade-selfhost.sh)）：正式交付面向单机团队/个人自托管的 Lite 一键安装器（默认多账号 `team` 模式、零遥测、默认开启 Worker Threads 沙箱、宿主机默认 `127.0.0.1` 绑定、拒绝 `:latest`、支持严格断网 `--offline-tar`）；升级器先停服再对 `data/` 冷备并做 `tar -tzf` 与 SHA-256 校验，升级异常时确认停止故障容器、字节级还原冷备、核验恢复哈希一致并兼容回退 `v2.8.1` 等旧版健康探针，按 `upgraded / rollback_verified / rollback_failed / manual_recovery_required` 诚实落盘回执。
+- 真实就绪探针、默认 Worker 隔离与插件安全退出（[app.ts](packages/server/src/app.ts)、[storage.ts](packages/kernel/src/storage.ts)、[kernel.ts](packages/kernel/src/kernel.ts)、[db.ts](packages/kernel/src/db.ts)）：新增 `/api/live` 与 `/api/ready`（实测数据库连接、存储目录真实写读删 `rw_verified`、必需核心插件与多用户认证提供者，任一异常返回 503）；Worker Threads 沙箱改为 CLI 默认开启并统一贯穿安装、重启恢复、升级与回滚全生命周期；新增 `DELETE /api/plugins/:id` 安全卸载（官方插件禁止卸载，第三方插件默认停止运行、清理注册/状态/定时任务确保重启不复活且保留业务 Schema；显式二次 `?purgeData=true` 需经 `core_plugin_schemas` 原子唯一归属核验）；插件停用或卸载后通过单连接只读 `REPEATABLE READ` 一致性快照分页导出业务表并如实报告 `tableStats/truncated`。
+- 数据主权导出与全路径私聊隐私边界（[enterprise-governance.ts](packages/server/src/enterprise-governance.ts)、[EnterpriseGovernancePanel.tsx](apps/web/src/components/EnterpriseGovernancePanel.tsx)）：新增 `GET /api/enterprise/data/export` 工作空间核心业务数据导出，即便商业授权过期或离线也永不锁死核心办公与核心业务数据导出；全路径统一排除成员 1 对 1 私密单聊正文及关联元数据（`message_reads`、`channel_user_prefs`），表探测或计数异常直接返回 500 绝不静默伪装空数据，并在返回体与 UI 中诚实列明 `coverage.included / failed / truncated / excluded`。
+- 单用户因果首用引导闭环与诚实跨组织指标（[HomeDashboardView.tsx](apps/web/src/views/HomeDashboardView.tsx)、[ProjectsView.tsx](apps/web/src/views/ProjectsView.tsx)）：`/api/onboarding/first-value-loop` 升级为严格按用户+项目+提案时间因果与真实 `verified_at` 复算，工作台引导条按缺失步骤直达新建项目弹窗或项目 AI 标签并按 `workspaceId:userId` 隔离隐藏；北极星指标 `crossOrgMetrics7d` 联合项目资源、AI 提案与群聊消息，要求 7 天内同一非示例项目存在双方不同域名人类真实协作，工作空间与站点级统计分离且无数据时诚实显示「尚无足够数据」。
+- **已知边界说明（Lite-Only 诚实披露）**：
+  1. 一键安装与冷备升级脚本当前仅正式支持 **Lite 单机版**（PGlite + 本地文件系统）；HA 集群请独立参考 `deploy/cloud-ha/docker-compose.yml`，TLS/反向代理与公网防火墙由部署方配置。
+  2. 已在单台 Linux Docker 环境完成真实 Lite 安装、重启持久化、`v2.8.1` 故障回滚及升级实测，尚未完成三台全新云主机重复交付或完全断网物理机实测。
+  3. 升级回滚仅覆盖单机维护窗口内的 `data/` 冷备，不支持零停机升级或 PITR/异地容灾，部署方需另行妥善备份 `.env` 与密钥材料。
+  4. 核心业务 JSON 导出不含成员私密单聊、会话密钥与二进制附件（Lite 附件随 `data/blobs` 冷备），暂不承诺 JSON 一键整站无损还原。
+  5. 10 分钟引导闭环已完成真实 Chromium 端到端验证，尚未开展 10 名外部新人独立盲测，亦不对外宣称具体激活率。
+  6. Worker Threads 沙箱用于插件故障隔离与资源治理，不等价于独立操作系统容器或虚拟机级安全边界。
+
 ## [v2.8.1] - 2026-12-14
 
 - AI 项目经理执行一致性与零窗口原子围栏（[project-ai-pm-executor.ts](packages/server/src/project-ai-pm-executor.ts)）：引入逐项持久化账本 `core_project_ai_proposal_items` 与 `executing / partial / failed` 状态机，审批抢占时持久化不可变执行计划与 `execution_epoch` 租约；新增 `/resume` 断点恢复与 `/approve` 共享同一执行/逐项实时授权/精确核验引擎；在任务插件隔离 Schema 内实现基于 PostgreSQL 实时壁钟 `clock_timestamp()` 与单调代际 `task_fence_epochs` 的单语句原子写入围栏，彻底消除失租/锁等待跨期重复写入。
