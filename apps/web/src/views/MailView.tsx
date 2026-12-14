@@ -1,19 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   Calendar,
   CheckSquare,
+  Eye,
   FileEdit,
   FileText,
+  Forward,
   Inbox,
   Link2,
   Loader2,
   Mail,
+  MailOpen,
   MessageSquare,
   PenSquare,
   Plus,
   RefreshCw,
   Reply,
+  ReplyAll,
+  RotateCcw,
   Search,
   Send,
   Settings,
@@ -24,7 +30,10 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData } from '../api';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useI18n } from '../i18n';
+import { sanitizeMailHtml, type SafeHtmlNode } from '../lib/mail-html-sanitizer';
 
 interface MailAccount {
   id: string;
@@ -186,12 +195,52 @@ const EXTRA_DOMAIN_SETTINGS: Record<
   'aliyun.com': { imapHost: 'imap.aliyun.com', imapPort: 993, smtpHost: 'smtp.aliyun.com', smtpPort: 465 },
 };
 
+function renderSafeMailNodes(
+  nodes: SafeHtmlNode[],
+  l: (zh: string, en: string) => string,
+  prefix = 'n'
+): React.ReactNode {
+  return nodes.map((node, idx) => {
+    const key = `${prefix}-${idx}`;
+    if (node.type === 'text') return node.text;
+    if (node.type === 'blocked_image') {
+      return (
+        <span
+          key={key}
+          className="inline-flex items-center gap-1 mx-1 px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 align-middle"
+        >
+          {l('已拦截外部图片', 'Blocked external image')}
+          {node.alt ? `: ${node.alt}` : ''}
+        </span>
+      );
+    }
+    const { tag, attrs, children } = node;
+    const props: Record<string, unknown> = { key, ...attrs };
+    if (tag === 'a') props.className = 'text-indigo-400 underline break-all hover:text-indigo-300';
+    if (tag === 'img') props.className = 'max-w-full h-auto rounded-lg my-2 border border-slate-800';
+    if (tag === 'blockquote') props.className = 'border-l-2 border-slate-700 pl-3 my-2 text-slate-400';
+    if (tag === 'pre' || tag === 'code') props.className = 'bg-slate-950/80 px-1.5 py-0.5 rounded font-mono text-xs overflow-x-auto';
+    if (tag === 'table') props.className = 'w-full border-collapse my-2 text-xs';
+    if (tag === 'th' || tag === 'td') props.className = 'border border-slate-800 px-2 py-1 text-left';
+    if (tag === 'ul') props.className = 'list-disc pl-5 my-1.5 space-y-0.5';
+    if (tag === 'ol') props.className = 'list-decimal pl-5 my-1.5 space-y-0.5';
+    if (tag === 'p' || tag === 'div') props.className = 'my-1';
+    if (tag === 'hr') props.className = 'my-3 border-slate-800';
+    if (tag === 'br' || tag === 'hr' || tag === 'img') {
+      return React.createElement(tag, props);
+    }
+    return React.createElement(tag, props, renderSafeMailNodes(children, l, key));
+  });
+}
+
 export function MailView({
+  initialMessageId,
   bootstrap,
   realtimeTick,
   onNavigate,
   onToast,
 }: {
+  initialMessageId?: string;
   bootstrap: BootstrapData;
   realtimeTick: number;
   onNavigate: (route: string) => void;
@@ -208,6 +257,9 @@ export function MailView({
   const [activeAccountId, setActiveAccountId] = useState<string>('');
   const [folder, setFolder] = useState<FolderView>('inbox');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 220);
+  const loadSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [counts, setCounts] = useState<MailCounts>({
     inboxUnread: 0,
@@ -227,8 +279,19 @@ export function MailView({
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [summarizing, setSummarizing] = useState(false);
   const [converting, setConverting] = useState<string | null>(null);
+  const [bodyViewMode, setBodyViewMode] = useState<'html' | 'text'>('html');
+  const [allowedRemoteImageMsgId, setAllowedRemoteImageMsgId] = useState<string | null>(null);
+  const allowRemoteImages = Boolean(selectedMsg && allowedRemoteImageMsgId === selectedMsg.id);
+
+  // Share-to-chat picker modal + ConfirmDialog state
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareChannelId, setShareChannelId] = useState('');
+  const [confirmPermanentDelete, setConfirmPermanentDelete] = useState<MailMessage | null>(null);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<MailAccount | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeMode, setComposeMode] = useState<'new' | 'reply' | 'reply_all' | 'forward' | 'draft'>('new');
   const [composeAccountId, setComposeAccountId] = useState('');
   const [composeTo, setComposeTo] = useState('');
   const [composeCc, setComposeCc] = useState('');
@@ -282,10 +345,11 @@ export function MailView({
     }
   };
 
-  const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
+  const [channels, setChannels] = useState<Array<{ id: string; name: string; type?: 'direct' | 'group' }>>([]);
 
-  const loadMessages = async () => {
-    setLoading(true);
+  const loadMessages = async (opts?: { silent?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    if (!opts?.silent) setLoading(true);
     try {
       const res = await invokePluginAction<{
         messages: MailMessage[];
@@ -294,8 +358,9 @@ export function MailView({
       }>('official.mail', 'list_messages', {
         folder,
         accountId: activeAccountId || undefined,
-        search: search.trim() || undefined,
+        search: debouncedSearch.trim() || undefined,
       });
+      if (seq !== loadSeqRef.current) return;
       setMessages(res.result.messages ?? []);
       setAccounts(res.result.accounts ?? []);
       if (res.result.counts) setCounts(res.result.counts);
@@ -303,36 +368,80 @@ export function MailView({
         setComposeAccountId(res.result.accounts[0].id);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error');
+      if (seq === loadSeqRef.current) {
+        onToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadMessages();
-  }, [folder, activeAccountId, search, realtimeTick]);
+    void loadMessages({ silent: messages.length > 0 });
+  }, [folder, activeAccountId, debouncedSearch, realtimeTick]);
 
   useEffect(() => {
-    void invokePluginAction<{ channels: Array<{ id: string; name: string }> }>(
+    void invokePluginAction<{ channels: Array<{ id: string; name: string; type?: 'direct' | 'group' }> }>(
       'official.im',
       'list_channels'
     )
-      .then((res) => setChannels(res.result.channels ?? []))
+      .then((res) => {
+        const list = res.result.channels ?? [];
+        setChannels(list);
+        if (!shareChannelId && list[0]) setShareChannelId(list[0].id);
+      })
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!initialMessageId) return;
+    void invokePluginAction<{ message: MailMessage; links?: LinkedEntity[] }>(
+      'official.mail',
+      'get_message',
+      { messageId: initialMessageId, markRead: true }
+    )
+      .then((res) => {
+        setSelectedId(res.result.message.id);
+        setSelectedMsg(res.result.message);
+        setSelectedLinks(res.result.links ?? []);
+        setAllowedRemoteImageMsgId(null);
+        setBodyViewMode(res.result.message.htmlBody ? 'html' : 'text');
+      })
+      .catch(() => {});
+  }, [initialMessageId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (shareModalOpen) setShareModalOpen(false);
+      else if (composeOpen) setComposeOpen(false);
+      else if (acctModalOpen) setAcctModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shareModalOpen, composeOpen, acctModalOpen]);
+
+  const sanitizedHtml = useMemo(() => {
+    if (!selectedMsg?.htmlBody) return null;
+    return sanitizeMailHtml(selectedMsg.htmlBody, { allowRemoteImages });
+  }, [selectedMsg?.id, selectedMsg?.htmlBody, allowRemoteImages]);
+
   const openMessage = async (msg: MailMessage) => {
+    const seq = ++detailSeqRef.current;
     setSelectedId(msg.id);
     setSelectedMsg(msg);
     setAiSummary(null);
+    setAllowedRemoteImageMsgId((prev) => (prev === msg.id ? prev : null));
+    setBodyViewMode(msg.htmlBody ? 'html' : 'text');
     try {
       const res = await invokePluginAction<{
         message: MailMessage;
         links?: LinkedEntity[];
       }>('official.mail', 'get_message', { messageId: msg.id, markRead: true });
+      if (detailSeqRef.current !== seq) return;
       setSelectedMsg(res.result.message);
       setSelectedLinks(res.result.links ?? []);
+      setBodyViewMode(res.result.message.htmlBody ? 'html' : 'text');
       if (!msg.isRead) {
         setMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, isRead: true } : m))
@@ -340,7 +449,9 @@ export function MailView({
         setCounts((c) => ({ ...c, inboxUnread: Math.max(0, c.inboxUnread - 1) }));
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error');
+      if (detailSeqRef.current === seq) {
+        onToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     }
   };
 
@@ -377,6 +488,69 @@ export function MailView({
       if (selectedMsg?.id === msg.id) setSelectedMsg(res.result.message);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleToggleRead = async (msg: MailMessage, nextRead: boolean) => {
+    try {
+      const res = await invokePluginAction<{ message: MailMessage }>(
+        'official.mail',
+        'update_message_flags',
+        { messageId: msg.id, isRead: nextRead }
+      );
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? res.result.message : m)));
+      if (selectedMsg?.id === msg.id) setSelectedMsg(res.result.message);
+      setCounts((c) => ({
+        ...c,
+        inboxUnread:
+          msg.folder === 'inbox'
+            ? Math.max(0, c.inboxUnread + (nextRead ? -1 : 1))
+            : c.inboxUnread,
+      }));
+      onToast(nextRead ? l('已标为已读', 'Marked as read') : l('已标为未读', 'Marked as unread'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handlePermanentDelete = async () => {
+    if (!confirmPermanentDelete) return;
+    setDeletingBusy(true);
+    try {
+      await invokePluginAction('official.mail', 'delete_message', {
+        messageId: confirmPermanentDelete.id,
+        permanent: true,
+      });
+      if (selectedId === confirmPermanentDelete.id) {
+        setSelectedId(null);
+        setSelectedMsg(null);
+      }
+      setConfirmPermanentDelete(null);
+      await loadMessages();
+      onToast(l('已彻底删除邮件', 'Email permanently deleted'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!confirmDeleteAccount) return;
+    setDeletingBusy(true);
+    try {
+      await invokePluginAction('official.mail', 'delete_account', {
+        accountId: confirmDeleteAccount.id,
+      });
+      if (activeAccountId === confirmDeleteAccount.id) setActiveAccountId('');
+      if (composeAccountId === confirmDeleteAccount.id) setComposeAccountId('');
+      setConfirmDeleteAccount(null);
+      await loadMessages();
+      onToast(l('已移除外部邮箱账号', 'Mail account removed'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -420,7 +594,7 @@ export function MailView({
     }
   };
 
-  const handleConvert = async (kind: 'task' | 'doc' | 'event' | 'chat') => {
+  const handleConvert = async (kind: 'task' | 'doc' | 'event' | 'chat', explicitChannelId?: string) => {
     if (!selectedMsg) return;
     setConverting(kind);
     try {
@@ -434,11 +608,23 @@ export function MailView({
         await invokePluginAction('official.mail', 'convert_to_event', { messageId: selectedMsg.id });
         onToast(l('已创建关联团队日程', 'Created calendar event'));
       } else {
+        const targetId = explicitChannelId || shareChannelId;
+        if (!targetId) {
+          onToast(l('请先选择目标会话', 'Please choose a target chat'), 'error');
+          return;
+        }
         await invokePluginAction('official.mail', 'share_to_chat', {
           messageId: selectedMsg.id,
-          channelId: channels[0]?.id || 'chn_general',
+          channelId: targetId,
         });
-        onToast(l('已发送交互式邮件卡片至群聊', 'Shared email card to chat'));
+        setShareModalOpen(false);
+        const targetCh = channels.find((c) => c.id === targetId);
+        onToast(
+          l(
+            `已发送邮件卡片至「${targetCh ? localizeText(targetCh.name) : targetId}」`,
+            `Shared email card to "${targetCh ? localizeText(targetCh.name) : targetId}"`
+          )
+        );
       }
       await openMessage(selectedMsg);
     } catch (err) {
@@ -448,10 +634,28 @@ export function MailView({
     }
   };
 
-  const openCompose = (mode: 'new' | 'reply' | 'draft', msg?: MailMessage) => {
-    if (mode === 'reply' && msg) {
+  const openCompose = (mode: 'new' | 'reply' | 'reply_all' | 'forward' | 'draft', msg?: MailMessage) => {
+    setComposeMode(mode);
+    const myAddrs = new Set(accounts.map((a) => a.emailAddress.toLowerCase()));
+    if ((mode === 'reply' || mode === 'reply_all') && msg) {
       setComposeTo(msg.fromAddress);
-      setComposeCc('');
+      if (mode === 'reply_all') {
+        const extraRecipients = Array.from(
+          new Set(
+            [...msg.to, ...msg.cc]
+              .map((s) => s.trim())
+              .filter(
+                (s) =>
+                  Boolean(s) &&
+                  s.toLowerCase() !== msg.fromAddress.toLowerCase() &&
+                  !myAddrs.has(s.toLowerCase())
+              )
+          )
+        );
+        setComposeCc(extraRecipients.join(', '));
+      } else {
+        setComposeCc('');
+      }
       setComposeSubject(msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`);
       setComposeBody(
         `\n\n${l(
@@ -460,6 +664,18 @@ export function MailView({
         )}\n${msg.textBody}`
       );
       setComposeReplyToId(msg.id);
+      setComposeDraftId(null);
+    } else if (mode === 'forward' && msg) {
+      setComposeTo('');
+      setComposeCc('');
+      setComposeSubject(msg.subject.startsWith('Fwd:') ? msg.subject : `Fwd: ${msg.subject}`);
+      setComposeBody(
+        `\n\n${l(
+          `--- 转发邮件 ---\n发件人: ${localizeText(msg.fromName)} <${msg.fromAddress}>\n时间: ${new Date(msg.sentAt).toLocaleString()}\n主题: ${msg.subject}`,
+          `--- Forwarded message ---\nFrom: ${localizeText(msg.fromName)} <${msg.fromAddress}>\nDate: ${new Date(msg.sentAt).toLocaleString()}\nSubject: ${msg.subject}`
+        )}\n\n${msg.textBody}`
+      );
+      setComposeReplyToId(null);
       setComposeDraftId(null);
     } else if (mode === 'draft' && msg) {
       setComposeTo(msg.to.join(', '));
@@ -680,6 +896,25 @@ export function MailView({
           })}
         </nav>
 
+        {/* Mobile/Tablet compact account selector */}
+        {accounts.length > 1 && (
+          <div className="lg:hidden px-3 pb-2 border-b border-slate-800/80 flex items-center gap-2">
+            <select
+              aria-label={l('切换邮箱账号', 'Switch mail account')}
+              value={activeAccountId}
+              onChange={(e) => setActiveAccountId(e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+            >
+              <option value="">{l('全部邮箱收件', 'All Accounts')}</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.emailAddress} ({a.provider === 'imap_smtp' ? 'IMAP' : l('内邮', 'Org')})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div className="hidden lg:block mt-auto p-3 border-t border-slate-800/80 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-slate-500">
             <span>{l('已接入邮箱', 'Accounts')} ({accounts.length})</span>
@@ -841,6 +1076,22 @@ export function MailView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => openCompose('reply_all', selectedMsg)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    title={l('回复全部', 'Reply All')}
+                  >
+                    <ReplyAll className="w-3.5 h-3.5" /> {l('回复全部', 'Reply All')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCompose('forward', selectedMsg)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    title={l('转发', 'Forward')}
+                  >
+                    <Forward className="w-3.5 h-3.5" /> {l('转发', 'Forward')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleAiSummarize()}
                     disabled={summarizing}
                     className="px-2.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-xs text-violet-200 inline-flex items-center gap-1 cursor-pointer"
@@ -850,20 +1101,50 @@ export function MailView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleMoveFolder(selectedMsg, 'archive')}
+                    onClick={() => void handleToggleRead(selectedMsg, !selectedMsg.isRead)}
                     className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                    title={l('归档', 'Archive')}
+                    title={selectedMsg.isRead ? l('标为未读', 'Mark unread') : l('标为已读', 'Mark read')}
                   >
-                    <Archive className="w-3.5 h-3.5" />
+                    <MailOpen className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleMoveFolder(selectedMsg, 'trash')}
-                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-slate-300 hover:text-rose-300 cursor-pointer"
-                    title={l('移至回收站', 'Delete')}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {selectedMsg.folder === 'archive' || selectedMsg.folder === 'trash' ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleMoveFolder(selectedMsg, 'inbox')}
+                      className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                      title={l('还原至收件箱', 'Restore to inbox')}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> {l('还原', 'Restore')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleMoveFolder(selectedMsg, 'archive')}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      title={l('归档', 'Archive')}
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {selectedMsg.folder === 'trash' ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmPermanentDelete(selectedMsg)}
+                      className="px-2 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-xs text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+                      title={l('彻底删除', 'Delete permanently')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> {l('彻底删除', 'Delete Forever')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleMoveFolder(selectedMsg, 'trash')}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-slate-300 hover:text-rose-300 cursor-pointer"
+                      title={l('移至回收站', 'Move to trash')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -913,7 +1194,10 @@ export function MailView({
                 <button
                   type="button"
                   disabled={converting !== null}
-                  onClick={() => void handleConvert('chat')}
+                  onClick={() => {
+                    if (!shareChannelId && channels[0]) setShareChannelId(channels[0].id);
+                    setShareModalOpen(true);
+                  }}
                   className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <MessageSquare className="w-3.5 h-3.5" /> {l('分享到群聊', 'Share to Chat')}
@@ -932,9 +1216,58 @@ export function MailView({
               </div>
             )}
 
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/50 p-5 text-sm text-slate-200 whitespace-pre-wrap leading-relaxed select-text">
-              {selectedMsg.textBody}
-            </div>
+            {selectedMsg.htmlBody && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBodyViewMode('html')}
+                    className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                      bodyViewMode === 'html' ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {l('富文本视图', 'Rich HTML')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBodyViewMode('text')}
+                    className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                      bodyViewMode === 'text' ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {l('纯文本', 'Plain Text')}
+                  </button>
+                </div>
+                {bodyViewMode === 'html' && sanitizedHtml && sanitizedHtml.blockedImagesCount > 0 && !allowRemoteImages && (
+                  <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-950/30 text-amber-200">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                    <span>
+                      {l(
+                        `已默认拦截 ${sanitizedHtml.blockedImagesCount} 张远程图片（防追踪像素）`,
+                        `Blocked ${sanitizedHtml.blockedImagesCount} external image(s) for privacy`
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => selectedMsg && setAllowedRemoteImageMsgId(selectedMsg.id)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 font-medium cursor-pointer"
+                    >
+                      <Eye className="w-3 h-3" /> {l('显示外部图片', 'Show images')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedMsg.htmlBody && bodyViewMode === 'html' && sanitizedHtml ? (
+              <div className="rounded-2xl border border-slate-800/80 bg-slate-900/50 p-5 text-sm text-slate-200 leading-relaxed select-text break-words overflow-x-auto">
+                {renderSafeMailNodes(sanitizedHtml.nodes, l)}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-slate-800/80 bg-slate-900/50 p-5 text-sm text-slate-200 whitespace-pre-wrap leading-relaxed select-text">
+                {selectedMsg.textBody}
+              </div>
+            )}
 
             {selectedLinks.length > 0 && (
               <div className="space-y-2">
@@ -978,7 +1311,13 @@ export function MailView({
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
               <div className="text-sm font-bold text-white inline-flex items-center gap-2">
                 <PenSquare className="w-4 h-4 text-indigo-400" />
-                {composeReplyToId ? l('回复邮件', 'Reply') : l('撰写新邮件', 'Compose Mail')}
+                {composeMode === 'reply_all'
+                  ? l('回复全部', 'Reply All')
+                  : composeMode === 'reply'
+                    ? l('回复邮件', 'Reply')
+                    : composeMode === 'forward'
+                      ? l('转发邮件', 'Forward Mail')
+                      : l('撰写新邮件', 'Compose Mail')}
               </div>
               <button
                 type="button"
@@ -1156,14 +1495,26 @@ export function MailView({
                         <div className="text-[11px] text-rose-400 mt-0.5">{a.lastError}</div>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleTestAccount(a.id)}
-                      disabled={testingAcctId === a.id}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 shrink-0 cursor-pointer"
-                    >
-                      {testingAcctId === a.id ? l('测试中...', 'Testing...') : l('测试连通性', 'Test')}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleTestAccount(a.id)}
+                        disabled={testingAcctId === a.id}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                      >
+                        {testingAcctId === a.id ? l('测试中...', 'Testing...') : l('测试连通性', 'Test')}
+                      </button>
+                      {a.provider === 'imap_smtp' && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteAccount(a)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-slate-400 hover:text-rose-300 cursor-pointer"
+                          title={l('移除邮箱账号', 'Remove account')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1290,6 +1641,122 @@ export function MailView({
           </div>
         </div>
       )}
+
+      {/* Explicit Share-to-Chat Picker Modal */}
+      {shareModalOpen && selectedMsg && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShareModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div className="text-sm font-bold text-white inline-flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-emerald-400" />
+                {l('分享邮件到会话', 'Share Email to Chat')}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                {l(
+                  '注意：将仅发送此邮件的主题、发件人与正文摘要卡片至所选会话（不包含原附件）。请确认目标会话成员范围符合保密要求。',
+                  'Notice: Only the subject, sender, and snippet card will be shared to the selected conversation (original attachments are not included). Verify the audience before sharing.'
+                )}
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1.5">
+                  {l('选择目标群聊或私聊', 'Select target conversation')}
+                </label>
+                {channels.length === 0 ? (
+                  <div className="text-slate-500 py-3">{l('暂无可用会话', 'No conversations available')}</div>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {channels.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => setShareChannelId(ch.id)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition cursor-pointer ${
+                          shareChannelId === ch.id
+                            ? 'border-indigo-500 bg-indigo-600/20 text-white'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <span className="font-medium truncate">{localizeText(ch.name)}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                          {ch.type === 'direct' ? l('单聊', 'DM') : l('群聊', 'Group')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-800 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+              >
+                {l('取消', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={!shareChannelId || converting === 'chat'}
+                onClick={() => void handleConvert('chat', shareChannelId)}
+                className="keep-white px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              >
+                {converting === 'chat' ? l('发送中...', 'Sharing...') : l('确认发送卡片', 'Confirm Share')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(confirmPermanentDelete)}
+        title={l('彻底删除这封邮件？', 'Permanently delete this email?')}
+        description={
+          confirmPermanentDelete
+            ? l(
+                `邮件「${confirmPermanentDelete.subject}」将从回收站永久移除，无法恢复。`,
+                `"${confirmPermanentDelete.subject}" will be permanently removed and cannot be recovered.`
+              )
+            : ''
+        }
+        confirmLabel={l('彻底删除', 'Delete Forever')}
+        tone="danger"
+        busy={deletingBusy}
+        onCancel={() => setConfirmPermanentDelete(null)}
+        onConfirm={() => void handlePermanentDelete()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteAccount)}
+        title={l('移除该外部邮箱账号？', 'Remove external mail account?')}
+        description={
+          confirmDeleteAccount
+            ? l(
+                `将断开「${confirmDeleteAccount.emailAddress}」的 IMAP/SMTP 凭证绑定。`,
+                `Disconnect IMAP/SMTP credentials for "${confirmDeleteAccount.emailAddress}".`
+              )
+            : ''
+        }
+        confirmLabel={l('确认移除', 'Remove')}
+        tone="danger"
+        busy={deletingBusy}
+        onCancel={() => setConfirmDeleteAccount(null)}
+        onConfirm={() => void handleDeleteAccount()}
+      />
     </div>
   );
 }

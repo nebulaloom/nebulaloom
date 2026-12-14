@@ -1,6 +1,6 @@
 import React from 'react';
 import { tl, localizeSystemText } from '../i18n';
-import { AlertCircle, Check, CheckCheck, Clock, Copy, Loader2, RefreshCw, Reply, Trash2, Undo2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, Copy, Loader2, MoreHorizontal, RefreshCw, Reply, Trash2, Undo2 } from 'lucide-react';
 import type { InteractiveCard } from '../api';
 import {
   describeMessageDelivery,
@@ -92,7 +92,7 @@ export interface ImMessageRowActions {
   onDiscardMessage?: (msg: ImMessageItem) => void;
 }
 
-const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉'];
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '👀'];
 
 const AVATAR_GRADIENTS = [
   'from-indigo-500 to-violet-600',
@@ -312,6 +312,26 @@ export const ImMessageRow = React.memo(function ImMessageRow({
                   </button>
                 )}
               </div>
+
+              {/* Mobile / Touch Action Trigger (opens full context menu) */}
+              {!msg.pending && (
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    actionsRef.current.onOpenContextMenu(
+                      e,
+                      msg,
+                      msg.type === 'card' ? msg.card?.header.title ?? cleanText : cleanText,
+                      canRecall,
+                      isSelf
+                    )
+                  }
+                  aria-label={l('更多消息操作', 'More message actions')}
+                  className="sm:hidden inline-flex items-center justify-center p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800/80 cursor-pointer shrink-0"
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Content: Card OR Text/Media Bubble */}

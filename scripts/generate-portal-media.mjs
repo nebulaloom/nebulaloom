@@ -50,6 +50,41 @@ const AUTO_PLUGINS = [
   'official.federation',
 ];
 
+const INTRO_DURATION = 3.4;
+const SCENE_DURATION = 5.2;
+const OUTRO_DURATION = 3.6;
+const FADE_DURATION = 0.4;
+const VIDEO_FPS = 30;
+const SCENE_KEYS = ['workbench', 'im', 'docs', 'meetings-qr', 'openclaw', 'studio'];
+
+function buildTimelineManifest() {
+  const chapters = [];
+  let cursor = INTRO_DURATION - FADE_DURATION;
+  for (let i = 0; i < SCENE_KEYS.length; i++) {
+    const start = Number(cursor.toFixed(2));
+    const end = Number((start + SCENE_DURATION).toFixed(2));
+    chapters.push({
+      key: SCENE_KEYS[i],
+      num: String(i + 1).padStart(2, '0'),
+      start,
+      zoomStart: Number((start + 0.8).toFixed(2)),
+      zoomPeak: Number((start + 1.9).toFixed(2)),
+      end,
+    });
+    cursor = start + SCENE_DURATION - FADE_DURATION;
+  }
+  const outroStart = Number(cursor.toFixed(2));
+  const totalDuration = Number((outroStart + OUTRO_DURATION).toFixed(2));
+  return {
+    fps: VIDEO_FPS,
+    fade: FADE_DURATION,
+    totalDuration,
+    intro: { start: 0, end: INTRO_DURATION },
+    chapters,
+    outro: { start: outroStart, end: totalDuration },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Localized Demo Data & Cinema Captions for all 8 Showcase Locales
 // ---------------------------------------------------------------------------
@@ -74,23 +109,34 @@ const LOCALE_CONFIG = {
 - **零代码 AI 插件工坊**：业务成员直接用自然语言生成可运行的组织应用并本机实测安装。
 
 ## 2. 线上节点 SLA 指标
-- **ap-hongkong**：PostgreSQL 16 + SeaweedFS S3 + Redis 7.4（✅ 运行中）
-- **global-edge**：Cloudflare HTTP/3 + TLS 1.3 + WebSocket（✅ 运行中）
+| 集群区域 | 核心组件 | 健康状态 |
+| :--- | :--- | :---: |
+| **ap-hongkong** | PostgreSQL 16 + SeaweedFS S3 + Redis 7.4 | ✅ 99.98% |
+| **global-edge** | Cloudflare HTTP/3 + TLS 1.3 + WebSocket | ✅ 18ms |
 
-> 所有单聊与外部跨组织群均强制展示身份边界提示，保障数据 100% 自主可控。`,
+\`\`\`mermaid
+flowchart LR
+  A["私有自建站"] -->|"Ed25519 联邦"| B["Nebula Hub"]
+  B --> C["官方多组织云"]
+  C --> D["零代码 AI 插件"]
+\`\`\`
+
+> [!TIP]
+> 所有单聊与外部跨组织群均强制隐私隔离与边界提示，保障数据 100% 自主可控。`,
     taskTitle: '完成 15 语言官网实机演示视频与香港节点压测',
+    calendarTitle: 'Q3 全球化版本发布评审会',
     meetingTitle: 'Q3 产品架构评审与全球发布同步会',
     botName: 'OpenClaw 研发协同助手',
     botDesc: '连接本机 OpenClaw Agent，自动总结周报、排查日志并在群内响应 @协作。',
     studioPrompt:
       '帮我创建一个「全球客户跟进与签约台账」插件：支持按区域与负责人筛选、看板流转阶段，成单后自动发送喜报互动卡片到全员群聊，并汇总本月预计营收。',
     scenes: [
-      { key: 'workbench', num: '01', title: '可定制工作台与导航栏', desc: '全项自由拖拽排序 · 0ms 热缓存直达 · 统一待办与审批总览' },
-      { key: 'im', num: '02', title: '团队消息与 A2UI 交互卡片', desc: '单聊群聊与已读回执 · 群内一键审批 · 跨成员隐私严格隔离' },
-      { key: 'docs', num: '03', title: '多格式协同知识库与真公式表格', desc: '文档即目录树 · Word / Univer Excel / PDF 批注与版本回滚' },
-      { key: 'meetings-qr', num: '04', title: '高清会议与 Chrome 扫码免登录入会', desc: '免费 P2P + TyTalk 云会议 · 离线二维码分享 · 浏览器扫码即入' },
-      { key: 'openclaw', num: '05', title: '多主体 OpenClaw 智能体与细粒度权限', desc: '成员各自接入专属 Agent · 私有/共享/全员分级与单聊白名单' },
-      { key: 'studio', num: '06', title: '零代码 AI 插件工坊', desc: '自然语言生成完整插件 · 连本机真实数据验收 · 一键热安装即用' },
+      { key: 'workbench', num: '01', title: '可定制工作台与导航栏', desc: '全项自由拖拽排序 · 0ms 热缓存直达 · 统一待办、日程与审批总览', spotlight: '0ms 热缓存 · 未读 / 日程 / ⌘K 一屏直达' },
+      { key: 'im', num: '02', title: '团队消息与 A2UI 交互卡片', desc: '置顶公告与全库搜消息 · 群内一键审批 · 跨成员单聊隐私严格隔离', spotlight: '群内 A2UI 交互审批卡片 · 一键同意或驳回' },
+      { key: 'docs', num: '03', title: '多格式协同知识库与富媒体排版', desc: '斜杠命令与历史 Diff · Mermaid 流程图 / 表格 / Word / Univer Excel / PDF', spotlight: 'Mermaid 架构图 · 表格与高亮块实时渲染' },
+      { key: 'meetings-qr', num: '04', title: '高清会议与 Chrome 扫码免登录入会', desc: '免费 P2P + TyTalk 云会议 · 离线二维码分享 · 浏览器扫码即入', spotlight: '离线高清二维码 · Chrome 扫码免登录直入' },
+      { key: 'openclaw', num: '05', title: '多主体 OpenClaw 智能体与细粒度权限', desc: '成员各自接入专属 Agent · 私有/共享/全员分级与单聊白名单', spotlight: '实时在线 · 多主体共享与单聊分级权限' },
+      { key: 'studio', num: '06', title: '零代码 AI 插件工坊', desc: '自然语言生成完整插件 · 连本机真实数据验收 · 一键热安装即用', spotlight: '一句话描述需求 · 连本机真实数据实测安装' },
     ],
     outroTitle: '10 秒云端建组织，或 1 分钟 Docker 私有自部署',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -126,12 +172,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       '幫我建立一個「全球客戶商機與簽約台帳」外掛：支援依區域與負責人篩選、看板階段流轉，成單後自動傳送互動賀報卡片到全員群組。',
     scenes: [
-      { key: 'workbench', num: '01', title: '可自訂工作台與側邊導覽列', desc: '全項目自由拖曳排序 · 0ms 快取直達 · 一屏總覽待辦與簽核' },
-      { key: 'im', num: '02', title: '團隊訊息與 A2UI 互動卡片', desc: '私訊群組與已讀回執 · 群內即時簽核 · 跨成員隱私嚴格隔離' },
-      { key: 'docs', num: '03', title: '多格式協同知識庫與真公式試算表', desc: '文件即目錄樹 · Word / Univer Excel / PDF 批註與版本回溯' },
-      { key: 'meetings-qr', num: '04', title: '高畫質會議與 Chrome 掃碼免登入入會', desc: '免費 P2P + TyTalk 雲端會議 · 離線 QR 碼分享 · 瀏覽器掃碼即入' },
-      { key: 'openclaw', num: '05', title: '多主體 OpenClaw 智慧體與權限控管', desc: '成員各自接入專屬 Agent · 私有／共享分級與私訊白名單' },
-      { key: 'studio', num: '06', title: '零程式碼 AI 外掛工坊', desc: '自然語言生成完整外掛 · 本機真實資料驗收 · 一鍵熱安裝即用' },
+      { key: 'workbench', num: '01', title: '可自訂工作台與側邊導覽列', desc: '全項目自由拖曳排序 · 0ms 快取直達 · 一屏總覽待辦與簽核', spotlight: '0ms 快取直達 · 訊息 / 行事曆 / 簽核一屏總覽' },
+      { key: 'im', num: '02', title: '團隊訊息與 A2UI 互動卡片', desc: '私訊群組與已讀回執 · 群內即時簽核 · 跨成員隱私嚴格隔離', spotlight: '群內 A2UI 互動簽核卡片 · 一鍵核准或駁回' },
+      { key: 'docs', num: '03', title: '多格式協同知識庫與真公式試算表', desc: '文件即目錄樹 · Word / Univer Excel / PDF 批註與版本回溯', spotlight: '協同知識文件 · 表格與版本對比即時呈現' },
+      { key: 'meetings-qr', num: '04', title: '高畫質會議與 Chrome 掃碼免登入入會', desc: '免費 P2P + TyTalk 雲端會議 · 離線 QR 碼分享 · 瀏覽器掃碼即入', spotlight: '離線高清 QR 碼 · Chrome 掃碼免登入即入' },
+      { key: 'openclaw', num: '05', title: '多主體 OpenClaw 智慧體與權限控管', desc: '成員各自接入專屬 Agent · 私有／共享分級與私訊白名單', spotlight: '即時連線 · 多主體共享與私訊權限控管' },
+      { key: 'studio', num: '06', title: '零程式碼 AI 外掛工坊', desc: '自然語言生成完整外掛 · 本機真實資料驗收 · 一鍵熱安裝即用', spotlight: '自然語言生成外掛 · 連動本機真實資料實測' },
     ],
     outroTitle: '10 秒雲端建立組織，或 1 分鐘 Docker 私有自部署',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -167,12 +213,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       '「グローバル商談・契約トラッカー」プラグインを作成してください。担当者別フィルタとステージボードを備え、成約時にチームチャットへ通知カードを送ります。',
     scenes: [
-      { key: 'workbench', num: '01', title: 'カスタマイズ自在なホームとサイドバー', desc: 'ドラッグ並び替え・ピン留め · 0ms キャッシュ描画 · 未読と承認を一望' },
-      { key: 'im', num: '02', title: 'チームメッセージ＆ A2UI 対話カード', desc: 'DM / グループ・既読確認 · チャット内で即時承認 · 厳格なプライバシー分離' },
-      { key: 'docs', num: '03', title: '多形式ナレッジドキュメント＆ Excel', desc: '階層ツリー管理 · Word / Univer 数式シート / PDF 注釈・版管理' },
-      { key: 'meetings-qr', num: '04', title: 'HD ビデオ会議＆ QR コード即参加', desc: '無料 P2P ＋ TyTalk 会議 · オフライン QR 生成 · Chrome でログイン不要参加' },
-      { key: 'openclaw', num: '05', title: 'マルチオーナー OpenClaw エージェント', desc: '各自の AI Bot を接続 · 非公開/共有スコープと 5 段階 DM 権限管理' },
-      { key: 'studio', num: '06', title: 'ノーコード AI プラグインスタジオ', desc: '自然言語で業務アプリ生成 · 実データ連携テスト · ワンクリック導入' },
+      { key: 'workbench', num: '01', title: 'カスタマイズ自在なホームとサイドバー', desc: 'ドラッグ並び替え・ピン留め · 0ms キャッシュ描画 · 未読と承認を一望', spotlight: '0ms 高速描画 · 未読・予定・タスクを一括管理' },
+      { key: 'im', num: '02', title: 'チームメッセージ＆ A2UI 対話カード', desc: 'DM / グループ・既読確認 · チャット内で即時承認 · 厳格なプライバシー分離', spotlight: 'チャット内 A2UI 承認カード · ワンクリック決裁' },
+      { key: 'docs', num: '03', title: '多形式ナレッジドキュメント＆ Excel', desc: '階層ツリー管理 · Word / Univer 数式シート / PDF 注釈・版管理', spotlight: 'リッチ Markdown · 差分比較・表組をライブ描画' },
+      { key: 'meetings-qr', num: '04', title: 'HD ビデオ会議＆ QR コード即参加', desc: '無料 P2P ＋ TyTalk 会議 · オフライン QR 生成 · Chrome でログイン不要参加', spotlight: 'オフライン QR · Chrome ゲスト即時参加' },
+      { key: 'openclaw', num: '05', title: 'マルチオーナー OpenClaw エージェント', desc: '各自の AI Bot を接続 · 非公開/共有スコープと 5 段階 DM 権限管理', spotlight: 'リアルタイム稼働 · 柔軟な共有と DM 権限制御' },
+      { key: 'studio', num: '06', title: 'ノーコード AI プラグインスタジオ', desc: '自然言語で業務アプリ生成 · 実データ連携テスト · ワンクリック導入', spotlight: '自然言語から即生成 · 実データ検証＆導入' },
     ],
     outroTitle: 'クラウドで 10 秒開始、または 1 分で自社 Docker 構築',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -208,12 +254,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       '글로벌 고객 영업 파이프라인 플러그인을 만들어 주세요. 담당자 지정, 단계별 보드 뷰, 계약 성사 시 팀 채팅으로 알림 카드를 자동 전송합니다.',
     scenes: [
-      { key: 'workbench', num: '01', title: '맞춤형 홈 및 사이드바 내비게이션', desc: '드래그 정렬 및 핀 고정 · 0ms 캐시 로드 · 미확인 메시지와 결재 한눈에' },
-      { key: 'im', num: '02', title: '팀 메시징 및 A2UI 인터랙티브 카드', desc: '1:1 및 그룹 채팅 · 읽음 확인 · 채팅 내 즉시 결재 · 철저한 프라이버시 격리' },
-      { key: 'docs', num: '03', title: '멀티 포맷 협업 문서 및 Excel 시트', desc: '계층 문서 트리 · Word / Univer 수식 시트 / PDF 주석 및 버전 복원' },
-      { key: 'meetings-qr', num: '04', title: 'HD 화상 회의 및 Chrome QR 즉시 참여', desc: '무료 WebRTC P2P + TyTalk · 오프라인 QR 코드 · 로그인 없이 브라우저 입장' },
-      { key: 'openclaw', num: '05', title: '멀티 오너 OpenClaw 에이전트 제어', desc: '구성원별 전용 AI 연결 · 비공개/공유 범위 및 5단계 1:1 권한 정책' },
-      { key: 'studio', num: '06', title: '노코드 AI 플러그인 스튜디오', desc: '자연어로 앱 자동 생성 · 실제 워크스페이스 데이터 테스트 · 원클릭 설치' },
+      { key: 'workbench', num: '01', title: '맞춤형 홈 및 사이드바 내비게이션', desc: '드래그 정렬 및 핀 고정 · 0ms 캐시 로드 · 미확인 메시지와 결재 한눈에', spotlight: '0ms 즉시 로드 · 일정·메시지·결재 통합 홈' },
+      { key: 'im', num: '02', title: '팀 메시징 및 A2UI 인터랙티브 카드', desc: '1:1 및 그룹 채팅 · 읽음 확인 · 채팅 내 즉시 결재 · 철저한 프라이버시 격리', spotlight: '채팅 내 A2UI 결재 카드 · 원클릭 승인/반려' },
+      { key: 'docs', num: '03', title: '멀티 포맷 협업 문서 및 Excel 시트', desc: '계층 문서 트리 · Word / Univer 수식 시트 / PDF 주석 및 버전 복원', spotlight: '협업 문서 · 버전 비교 및 슬래시 블록 편집' },
+      { key: 'meetings-qr', num: '04', title: 'HD 화상 회의 및 Chrome QR 즉시 참여', desc: '무료 WebRTC P2P + TyTalk · 오프라인 QR 코드 · 로그인 없이 브라우저 입장', spotlight: '오프라인 QR 코드 · 로그인 없이 Chrome 즉시 입장' },
+      { key: 'openclaw', num: '05', title: '멀티 오너 OpenClaw 에이전트 제어', desc: '구성원별 전용 AI 연결 · 비공개/공유 범위 및 5단계 1:1 권한 정책', spotlight: '실시간 연결 · 개인/공유 및 5단계 DM 권한' },
+      { key: 'studio', num: '06', title: '노코드 AI 플러그인 스튜디오', desc: '자연어로 앱 자동 생성 · 실제 워크스페이스 데이터 테스트 · 원클릭 설치', spotlight: '자연어로 앱 생성 · 실제 로컬 데이터 즉시 검증' },
     ],
     outroTitle: '클라우드 10초 시작 또는 1분 Docker 자체 호스팅',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -249,12 +295,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       'Buatkan plugin Pelacak Penawaran Klien dengan pemilihan rekan tim, papan tahapan transaksi, dan pengiriman kartu ringkasan otomatis ke obrolan grup.',
     scenes: [
-      { key: 'workbench', num: '01', title: 'Beranda & Navigasi yang Dapat Disesuaikan', desc: 'Atur urutan & sematkan aplikasi · Muat ulang 0ms · Ringkasan pesan & tugas' },
-      { key: 'im', num: '02', title: 'Obrolan Tim & Kartu Interaktif A2UI', desc: 'Pesan pribadi & grup · Tanda baca · Persetujuan langsung di ruang obrolan' },
-      { key: 'docs', num: '03', title: 'Dokumen Kolaboratif, Excel & PDF', desc: 'Struktur pohon dokumen · Word / Univer Excel rumus nyata / Anotasi PDF' },
-      { key: 'meetings-qr', num: '04', title: 'Rapat HD & Gabung QR Chrome Tanpa Login', desc: 'P2P Gratis + TyTalk Cloud · QR Code offline · Tamu langsung gabung lewat browser' },
-      { key: 'openclaw', num: '05', title: 'Kontrol Agen OpenClaw Multi-Pemilik', desc: 'Banyak bot per anggota · Privasi pribadi/bersama · 5 tingkat izin DM' },
-      { key: 'studio', num: '06', title: 'Studio Plugin AI Tanpa Kode', desc: 'Buat modul kerja dari teks alami · Uji data lokal nyata · Instal 1 klik' },
+      { key: 'workbench', num: '01', title: 'Beranda & Navigasi yang Dapat Disesuaikan', desc: 'Atur urutan & sematkan aplikasi · Muat ulang 0ms · Ringkasan pesan & tugas', spotlight: 'Cache 0ms · Pesan, Jadwal & Tugas dalam 1 Layar' },
+      { key: 'im', num: '02', title: 'Obrolan Tim & Kartu Interaktif A2UI', desc: 'Pesan pribadi & grup · Tanda baca · Persetujuan langsung di ruang obrolan', spotlight: 'Kartu Persetujuan A2UI · Setujui 1 Klik di Chat' },
+      { key: 'docs', num: '03', title: 'Dokumen Kolaboratif, Excel & PDF', desc: 'Struktur pohon dokumen · Word / Univer Excel rumus nyata / Anotasi PDF', spotlight: 'Dokumen Kolaboratif · Tabel & Diff Versi Langsung' },
+      { key: 'meetings-qr', num: '04', title: 'Rapat HD & Gabung QR Chrome Tanpa Login', desc: 'P2P Gratis + TyTalk Cloud · QR Code offline · Tamu langsung gabung lewat browser', spotlight: 'Kode QR Offline · Gabung di Chrome Tanpa Login' },
+      { key: 'openclaw', num: '05', title: 'Kontrol Agen OpenClaw Multi-Pemilik', desc: 'Banyak bot per anggota · Privasi pribadi/bersama · 5 tingkat izin DM', spotlight: 'Agen Online · Berbagi Fleksibel & Kebijakan DM' },
+      { key: 'studio', num: '06', title: 'Studio Plugin AI Tanpa Kode', desc: 'Buat modul kerja dari teks alami · Uji data lokal nyata · Instal 1 klik', spotlight: 'Bangun dengan Teks Alami · Uji Data Tim Nyata' },
     ],
     outroTitle: 'Mulai di Cloud dalam 10 Detik, atau Self-Host Docker 1 Menit',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -290,12 +336,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       'एक ग्राहक डील व कोटेशन ट्रैकर प्लगइन बनाएँ जिसमें टीम सदस्य असाइनमेंट, बोर्ड स्टेज और डील पूरी होने पर ग्रुप चैट में ऑटोमैटिक कार्ड नोटिफ़िकेशन हो।',
     scenes: [
-      { key: 'workbench', num: '01', title: 'कस्टमाइज़ेबल होम और साइडबार नेविगेशन', desc: 'ऐप्स को ड्रैग व पिन करें · 0ms तेज़ रीलोड · संदेश, कार्य व स्वीकृतियाँ एक जगह' },
-      { key: 'im', num: '02', title: 'टीम संदेश और इंटरैक्टिव A2UI कार्ड्स', desc: 'DM व ग्रुप चैट · रीड रिसीट्स · चैट के भीतर तुरंत स्वीकृति · सख्त निजता' },
-      { key: 'docs', num: '03', title: 'सहयोगी दस्तावेज़, Excel और PDF', desc: 'नेस्टेड डॉक ट्री · Word / Univer फ़ॉर्मूला Excel / PDF टिप्पणियाँ व इतिहास' },
-      { key: 'meetings-qr', num: '04', title: 'HD मीटिंग्स और Chrome QR तुरंत जॉइन', desc: 'मुफ़्त P2P + TyTalk क्लाउड · ऑफ़लाइन QR कोड · बिना लॉगिन ब्राउज़र से जुड़ें' },
-      { key: 'openclaw', num: '05', title: 'मल्टी-ओनर OpenClaw AI एजेंट नियंत्रण', desc: 'हर सदस्य के निजी या साझा बॉट · 5-स्तरीय DM अनुमतियाँ व सुरक्षित लॉग' },
-      { key: 'studio', num: '06', title: 'ज़ीरो-कोड AI प्लगइन स्टूडियो', desc: 'सामान्य भाषा से प्लगइन बनाएँ · लाइव लोकल डेटा जाँच · 1-क्लिक इंस्टॉल' },
+      { key: 'workbench', num: '01', title: 'कस्टमाइज़ेबल होम और साइडबार नेविगेशन', desc: 'ऐप्स को ड्रैग व पिन करें · 0ms तेज़ रीलोड · संदेश, कार्य व स्वीकृतियाँ एक जगह', spotlight: '0ms हॉट कैश · चैट, कैलेंडर और कार्य एक स्क्रीन में' },
+      { key: 'im', num: '02', title: 'टीम संदेश और इंटरैक्टिव A2UI कार्ड्स', desc: 'DM व ग्रुप चैट · रीड रिसीट्स · चैट के भीतर तुरंत स्वीकृति · सख्त निजता', spotlight: 'A2UI इंटरैक्टिव कार्ड · चैट में 1-क्लिक स्वीकृति' },
+      { key: 'docs', num: '03', title: 'सहयोगी दस्तावेज़, Excel और PDF', desc: 'नेस्टेड डॉक ट्री · Word / Univer फ़ॉर्मूला Excel / PDF टिप्पणियाँ व इतिहास', spotlight: 'रिच Markdown दस्तावेज़ · वर्ज़न तुलना और ब्लॉक मेनू' },
+      { key: 'meetings-qr', num: '04', title: 'HD मीटिंग्स और Chrome QR तुरंत जॉइन', desc: 'मुफ़्त P2P + TyTalk क्लाउड · ऑफ़लाइन QR कोड · बिना लॉगिन ब्राउज़र से जुड़ें', spotlight: 'ऑफ़लाइन QR कोड · बिना लॉगिन Chrome से जुड़ें' },
+      { key: 'openclaw', num: '05', title: 'मल्टी-ओनर OpenClaw AI एजेंट नियंत्रण', desc: 'हर सदस्य के निजी या साझा बॉट · 5-स्तरीय DM अनुमतियाँ व सुरक्षित लॉग', spotlight: 'लाइव OpenClaw एजेंट · सख्त शेयरिंग और DM नियंत्रण' },
+      { key: 'studio', num: '06', title: 'ज़ीरो-कोड AI प्लगइन स्टूडियो', desc: 'सामान्य भाषा से प्लगइन बनाएँ · लाइव लोकल डेटा जाँच · 1-क्लिक इंस्टॉल', spotlight: 'सामान्य भाषा में बनाएँ · लाइव डेटा पर तुरंत जाँचें' },
     ],
     outroTitle: '10 सेकंड में क्लाउड वर्कस्पेस, या 1 मिनट में Docker सेल्फ़-होस्ट',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -331,12 +377,12 @@ const LOCALE_CONFIG = {
     studioPrompt:
       'Создай плагин учёта сделок и контрактов с выбором ответственного, доской этапов и автоматической отправкой карточки победы в общий чат команды.',
     scenes: [
-      { key: 'workbench', num: '01', title: 'Настраиваемая главная и боковое меню', desc: 'Перетаскивание и закрепление модулей · 0ms кеш · Сводка задач и согласований' },
-      { key: 'im', num: '02', title: 'Командный чат и интерактивные A2UI-карточки', desc: 'Личные и групповые чаты · Статусы прочтения · Согласования прямо в чате' },
-      { key: 'docs', num: '03', title: 'Совместные документы, Excel и PDF', desc: 'Дерево документов · Word / Univer Excel с формулами / Аннотации PDF' },
-      { key: 'meetings-qr', num: '04', title: 'HD-встречи и гостевой вход по QR в Chrome', desc: 'Бесплатный P2P + TyTalk Cloud · Офлайн QR-код · Вход в браузере без логина' },
-      { key: 'openclaw', num: '05', title: 'Мульти-владельческие агенты OpenClaw', desc: 'Личные и общие ИИ-боты · 5 уровней доступа к ЛС · Логи без утечки текста' },
-      { key: 'studio', num: '06', title: 'ИИ-студия плагинов без кода', desc: 'Создание модулей текстом · Проверка на реальных данных · Установка в 1 клик' },
+      { key: 'workbench', num: '01', title: 'Настраиваемая главная и боковое меню', desc: 'Перетаскивание и закрепление модулей · 0ms кеш · Сводка задач и согласований', spotlight: '0ms кеш · Чаты, календарь и задачи на 1 экране' },
+      { key: 'im', num: '02', title: 'Командный чат и интерактивные A2UI-карточки', desc: 'Личные и групповые чаты · Статусы прочтения · Согласования прямо в чате', spotlight: 'A2UI-карточка в чате · Согласование в 1 клик' },
+      { key: 'docs', num: '03', title: 'Совместные документы, Excel и PDF', desc: 'Дерево документов · Word / Univer Excel с формулами / Аннотации PDF', spotlight: 'База знаний · Сравнение версий и слеш-блоки' },
+      { key: 'meetings-qr', num: '04', title: 'HD-встречи и гостевой вход по QR в Chrome', desc: 'Бесплатный P2P + TyTalk Cloud · Офлайн QR-код · Вход в браузере без логина', spotlight: 'Офлайн QR-код · Гостевой вход в Chrome без логина' },
+      { key: 'openclaw', num: '05', title: 'Мульти-владельческие агенты OpenClaw', desc: 'Личные и общие ИИ-боты · 5 уровней доступа к ЛС · Логи без утечки текста', spotlight: 'Онлайн-агент · Гибкий доступ и правила ЛС' },
+      { key: 'studio', num: '06', title: 'ИИ-студия плагинов без кода', desc: 'Создание модулей текстом · Проверка на реальных данных · Установка в 1 клик', spotlight: 'Промпт на языке бизнеса · Тест на живых данных' },
     ],
     outroTitle: 'Облако за 10 секунд или свой Docker-сервер за 1 минуту',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -361,23 +407,34 @@ const LOCALE_CONFIG = {
 - **Zero-Code AI Plugin Studio**: Describe internal apps in plain language, test against live workspace data, and install in 1 click.
 
 ## 2. Production Cluster SLA
-- **ap-hongkong**: PostgreSQL 16 + SeaweedFS S3 + Redis 7.4 (✅ Healthy)
-- **global-edge**: Cloudflare HTTP/3 + TLS 1.3 + WebSocket (✅ Healthy)
+| Cluster Region | Core Infrastructure | Health |
+| :--- | :--- | :---: |
+| **ap-hongkong** | PostgreSQL 16 + SeaweedFS S3 + Redis 7.4 | ✅ 99.98% |
+| **global-edge** | Cloudflare HTTP/3 + TLS 1.3 + WebSocket | ✅ 18ms |
 
+\`\`\`mermaid
+flowchart LR
+  A["Self-Hosted Site"] -->|"Ed25519 Federation"| B["Nebula Hub"]
+  B --> C["Multi-Org Cloud"]
+  C --> D["Zero-Code Studio"]
+\`\`\`
+
+> [!TIP]
 > External conversations and shared docs enforce clear boundary badges with 1-click access revocation.`,
     taskTitle: 'Ship 15-locale portal demo videos and verify HK cluster load test',
+    calendarTitle: 'Q3 Global Release Readiness Review',
     meetingTitle: 'Q3 Architecture Review & Global Release Sync',
     botName: 'OpenClaw Engineering Agent',
     botDesc: 'Bridged to local OpenClaw agent for weekly digests, log triage, and group @mention workflows.',
     studioPrompt:
       'Build a Global Deal & Contract Tracker plugin with teammate assignment, board stages, live revenue totals, and automatic deal-won summary cards posted to team chat.',
     scenes: [
-      { key: 'workbench', num: '01', title: 'Customizable Home & Sidebar Navigation', desc: 'Drag-reorder & pin any module · 0ms hot cache · Unified inbox, tasks & approvals' },
-      { key: 'im', num: '02', title: 'Team Messaging & Interactive A2UI Cards', desc: 'DMs, groups & read receipts · Approve requests inline · Strict private DM isolation' },
-      { key: 'docs', num: '03', title: 'Collaborative Docs, Univer Excel & PDF', desc: 'Nested doc-as-folder tree · Word (.docx), live formulas & version history' },
-      { key: 'meetings-qr', num: '04', title: 'HD Meetings & Zero-Login Chrome QR Join', desc: 'Free WebRTC P2P + TyTalk Cloud · Offline QR code · Instant browser guest join' },
-      { key: 'openclaw', num: '05', title: 'Multi-Owner OpenClaw AI Agents & ACLs', desc: 'Multiple bots per member · Private/Shared scopes · 5-tier DM policy & redacted logs' },
-      { key: 'studio', num: '06', title: 'Zero-Code AI Plugin Studio', desc: 'Generate plugins in plain English · Test with live local data · 1-click install' },
+      { key: 'workbench', num: '01', title: 'Customizable Home & Sidebar Navigation', desc: 'Drag-reorder & pin any module · 0ms hot cache · Unified inbox, schedule & tasks', spotlight: '0ms Hot Cache · Inbox, Schedule & ⌘K in 1 View' },
+      { key: 'im', num: '02', title: 'Team Messaging & Interactive A2UI Cards', desc: 'Pinned announcements & search · Approve requests inline · Strict private DM isolation', spotlight: 'Inline A2UI Approval Card · 1-Click Approve' },
+      { key: 'docs', num: '03', title: 'Collaborative Docs, Diagrams & Excel', desc: 'Slash commands & Revision Diff · Mermaid diagrams, tables, Word, Univer Excel & PDF', spotlight: 'Live Mermaid Diagram · Tables & Callouts' },
+      { key: 'meetings-qr', num: '04', title: 'HD Meetings & Zero-Login Chrome QR Join', desc: 'Free WebRTC P2P + TyTalk Cloud · Offline QR code · Instant browser guest join', spotlight: 'Offline QR Code · Zero-Login Chrome Guest Join' },
+      { key: 'openclaw', num: '05', title: 'Multi-Owner OpenClaw AI Agents & ACLs', desc: 'Multiple bots per member · Private/Shared scopes · 5-tier DM policy & redacted logs', spotlight: 'Live Online Agent · Multi-Owner Sharing & ACLs' },
+      { key: 'studio', num: '06', title: 'Zero-Code AI Plugin Studio', desc: 'Generate plugins in plain English · Test with live local data · 1-click install', spotlight: 'Describe in Plain English · Test on Live Data' },
     ],
     outroTitle: 'Start on Cloud in 10s — or Self-Host with Docker in 1 Min',
     outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
@@ -549,7 +606,7 @@ function formatVttTime(sec) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
-function writeSubtitleFile(locale) {
+function writeSubtitleFile(locale, timeline) {
   const outDir = resolve(PORTAL_DIR, 'videos');
   mkdirSync(outDir, { recursive: true });
   let lines;
@@ -564,18 +621,14 @@ function writeSubtitleFile(locale) {
     lines = EXTRA_SUBTITLES[locale] || EXTRA_SUBTITLES.es;
   }
 
-  // Matches exact 8-slide xfade timeline:
-  // Slide durations: [3.6, 4.6, 4.6, 4.6, 4.6, 4.6, 4.6, 3.8], transition = 0.45s
-  // Slide start offsets: 0, 3.15, 7.30, 11.45, 15.60, 19.75, 23.90, 28.05 -> end 31.85s
+  // Derived strictly from shared single-source timeline manifest (zero drift!)
   const cues = [
-    [0.15, 3.1],
-    [3.25, 7.2],
-    [7.4, 11.35],
-    [11.55, 15.5],
-    [15.7, 19.65],
-    [19.85, 23.8],
-    [24.0, 27.95],
-    [28.15, 31.7],
+    [0.15, Math.max(0.5, timeline.intro.end - timeline.fade - 0.08)],
+    ...timeline.chapters.map((ch) => [
+      Number((ch.start + 0.12).toFixed(2)),
+      Number((ch.end - timeline.fade - 0.08).toFixed(2)),
+    ]),
+    [Number((timeline.outro.start + 0.12).toFixed(2)), Number((timeline.outro.end - 0.12).toFixed(2))],
   ];
 
   let vtt = 'WEBVTT\n\n';
@@ -637,15 +690,50 @@ async function seedLocaleServer(locale) {
   const mayaToken = (await loginMaya.json()).session.token;
   const mayaId = u1.user?.id || u1.id;
 
-  // 3. IM messages + inline interactive A2UI approval card
+  // 3. IM messages + pinned announcement + extra groups + inline interactive A2UI approval card
   const channelsRes = await invokeAs(baseUrl, adminToken, 'official.im', 'list_channels');
   const generalChannel = (channelsRes.channels || [])[0];
   const channelId = generalChannel?.id || 'chn_general';
 
-  await invokeAs(baseUrl, adminToken, 'official.im', 'send_message', {
+  // Seed 2 extra realistic team groups so Workbench Recent Chats looks lively & populated
+  const grp1 = await invokeAs(baseUrl, adminToken, 'official.im', 'create_group', {
+    name: locale === 'zh-CN' ? '产品与设计评审' : locale === 'zh-TW' ? '產品與設計評審' : locale === 'ja' ? 'プロダクト設計レビュー' : locale === 'ko' ? '제품 및 디자인 리뷰' : 'Product & Design Review',
+    memberIds: mayaId ? [mayaId] : [],
+  }).catch(() => null);
+  if (grp1?.channel?.id) {
+    await invokeAs(baseUrl, mayaToken, 'official.im', 'send_message', {
+      channelId: grp1.channel.id,
+      text: cfg.taskTitle,
+    }).catch(() => {});
+  }
+  const grp2 = await invokeAs(baseUrl, adminToken, 'official.im', 'create_group', {
+    name: locale === 'zh-CN' ? '全球节点运维' : locale === 'zh-TW' ? '全球節點維運' : locale === 'ja' ? 'グローバル運用' : locale === 'ko' ? '글로벌 노드 운영' : 'Global Cloud Ops',
+    memberIds: mayaId ? [mayaId] : [],
+  }).catch(() => null);
+  if (grp2?.channel?.id) {
+    await invokeAs(baseUrl, adminToken, 'official.im', 'send_message', {
+      channelId: grp2.channel.id,
+      text: 'ap-hongkong · PostgreSQL 16 + SeaweedFS S3 + Redis 7.4 ✅ 99.98%',
+    }).catch(() => {});
+  }
+
+  // Seed 1 active collaborative project so Workbench My Projects shows active work
+  await fetch(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({ name: cfg.meetingTitle, description: cfg.approvalReason }),
+  }).catch(() => {});
+
+  const sentM1 = await invokeAs(baseUrl, adminToken, 'official.im', 'send_message', {
     channelId,
     text: cfg.chatMsg1,
   });
+  if (sentM1?.message?.id) {
+    await invokeAs(baseUrl, adminToken, 'official.im', 'pin_message', {
+      channelId,
+      messageId: sentM1.message.id,
+    }).catch(() => {});
+  }
   await invokeAs(baseUrl, mayaToken, 'official.im', 'send_message', {
     channelId,
     text: cfg.chatMsg2,
@@ -674,12 +762,19 @@ async function seedLocaleServer(locale) {
     changeSummary: 'Initial launch blueprint',
   });
 
-  // 5. Task on board
+  // 5. Task on board + Today's Calendar Event
   await invokeAs(baseUrl, adminToken, 'official.tasks', 'create_task', {
     title: cfg.taskTitle,
-    priority: 'p1',
+    priority: 'high',
     status: 'in_progress',
     assigneeId: mayaId,
+  }).catch(() => {});
+  const now = new Date();
+  await invokeAs(baseUrl, adminToken, 'official.calendar', 'create_event', {
+    title: cfg.calendarTitle || cfg.meetingTitle,
+    startAt: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14, 0, 0).toISOString(),
+    endAt: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 15, 0, 0).toISOString(),
+    location: 'Cloud Room A',
   }).catch(() => {});
 
   // 6. Active Free WebRTC P2P Meeting (with real offline QR shareToken)
@@ -688,7 +783,7 @@ async function seedLocaleServer(locale) {
     callType: 'video',
   });
 
-  // 7. Connected Multi-Owner OpenClaw Bot + live WebSocket stream
+  // 7. Connected Multi-Owner OpenClaw Bot + add to general group + live WebSocket stream
   const createdBot = await invokeAs(baseUrl, adminToken, 'official.openclaw', 'create_bot', {
     name: cfg.botName,
     handle: 'openclaw-eng',
@@ -698,6 +793,12 @@ async function seedLocaleServer(locale) {
     sharedUserIds: mayaId ? [mayaId] : [],
     dmPolicy: 'shared',
   });
+  if (createdBot?.bot?.id) {
+    await invokeAs(baseUrl, adminToken, 'official.im', 'add_members', {
+      channelId,
+      memberIds: [createdBot.bot.id],
+    }).catch(() => {});
+  }
   const botToken = createdBot.botToken;
   let botWs = null;
   if (botToken) {
@@ -819,7 +920,7 @@ function buildIntroSlideHtml(cfg, workbenchDataUrl) {
   </body></html>`;
 }
 
-function buildSceneSlideHtml(cfg, scene, screenshotDataUrl) {
+function buildSceneChromeHtml(cfg, scene) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -832,11 +933,10 @@ function buildSceneSlideHtml(cfg, scene, screenshotDataUrl) {
     }
     .stage {
       width: 1472px; height: 920px; border-radius: 18px; padding: 2px;
-      background: linear-gradient(135deg, rgba(129,140,248,0.6), rgba(56,189,248,0.32), rgba(148,163,184,0.18));
+      background: linear-gradient(135deg, rgba(129,140,248,0.68), rgba(56,189,248,0.36), rgba(148,163,184,0.2));
       box-shadow: 0 36px 80px -24px rgba(2,6,23,0.95);
     }
     .stage-inner { width: 100%; height: 100%; border-radius: 16px; overflow: hidden; background: #020617; }
-    .stage-inner img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .caption {
       width: 1472px; display: flex; align-items: center; justify-content: space-between; gap: 24px;
       padding: 16px 28px; border-radius: 16px;
@@ -856,7 +956,7 @@ function buildSceneSlideHtml(cfg, scene, screenshotDataUrl) {
       border: 1px solid rgba(56,189,248,0.3);
     }
   </style></head><body>
-    <div class="stage"><div class="stage-inner"><img src="${screenshotDataUrl}" /></div></div>
+    <div class="stage"><div class="stage-inner"></div></div>
     <div class="caption">
       <div class="cap-left">
         <div class="num">${escapeHtml(scene.num)} / 06</div>
@@ -868,6 +968,216 @@ function buildSceneSlideHtml(cfg, scene, screenshotDataUrl) {
       <div class="brand-pill">${escapeHtml(cfg.brand)}</div>
     </div>
   </body></html>`;
+}
+
+function buildSceneCalloutHtml(scene, anchorCorner = 'top-right') {
+  const posCss =
+    anchorCorner === 'bottom-right'
+      ? 'right: 238px; bottom: 150px;'
+      : anchorCorner === 'top-left'
+        ? 'left: 244px; top: 44px;'
+        : anchorCorner === 'top-right-mid'
+          ? 'right: 238px; top: 82px;'
+          : 'right: 238px; top: 42px;';
+  const label = scene.spotlight || scene.title;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 1920px; height: 1080px; overflow: hidden; background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "PingFang TC", "Hiragino Sans", "Apple SD Gothic Neo", "Kohinoor Devanagari", "Helvetica Neue", sans-serif;
+    }
+    .badge {
+      position: absolute; ${posCss}
+      display: inline-flex; align-items: center; gap: 9px;
+      padding: 9px 16px; border-radius: 999px;
+      background: linear-gradient(135deg, rgba(15,23,42,0.94), rgba(30,27,75,0.92));
+      border: 1.5px solid rgba(125,211,252,0.75);
+      box-shadow: 0 18px 40px -10px rgba(2,6,23,0.92), 0 0 24px rgba(99,102,241,0.42);
+      color: #f8fafc; font-size: 18px; font-weight: 750; letter-spacing: -0.01em;
+      max-width: 680px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .spark {
+      width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #6366f1, #38bdf8);
+      color: #fff; font-size: 13px; font-weight: 900;
+      box-shadow: 0 0 12px rgba(56,189,248,0.8);
+    }
+    .tag-num {
+      font-family: ui-monospace, monospace; font-size: 14px; font-weight: 800;
+      color: #7dd3fc; padding: 2px 7px; border-radius: 6px;
+      background: rgba(56,189,248,0.16); border: 1px solid rgba(56,189,248,0.35);
+    }
+  </style></head><body>
+    <div class="badge">
+      <span class="spark">✦</span>
+      <span class="tag-num">${escapeHtml(scene.num)}</span>
+      <span>${escapeHtml(label)}</span>
+    </div>
+  </body></html>`;
+}
+
+const FALLBACK_FOCALS = {
+  workbench: { x: 0.56, y: 0.25, w: 0.34, h: 0.44, zoomScale: 1.66, calloutCorner: 'top-left' },
+  im: { x: 0.42, y: 0.40, w: 0.38, h: 0.34, zoomScale: 1.78, calloutCorner: 'top-right' },
+  docs: { x: 0.34, y: 0.32, w: 0.52, h: 0.46, zoomScale: 1.42, calloutCorner: 'top-right' },
+  'meetings-qr': { x: 0.33, y: 0.14, w: 0.34, h: 0.70, zoomScale: 1.32, calloutCorner: 'top-right' },
+  openclaw: { x: 0.15, y: 0.18, w: 0.38, h: 0.30, zoomScale: 1.74, calloutCorner: 'top-right' },
+  studio: { x: 0.21, y: 0.24, w: 0.62, h: 0.25, zoomScale: 1.24, calloutCorner: 'top-right-mid' },
+};
+
+async function measureSpotlightBox(page, key, cfg) {
+  const fb = FALLBACK_FOCALS[key] || { x: 0.25, y: 0.25, w: 0.45, h: 0.4, zoomScale: 1.65, calloutCorner: 'top-right' };
+  try {
+    const measured = await page.evaluate(
+      ({ sceneKey, approvalTitle, botName }) => {
+        const VW = window.innerWidth || 1440;
+        const VH = window.innerHeight || 900;
+        const normalizeRect = (left, top, right, bottom) => {
+          const rawW = right - left;
+          const rawH = bottom - top;
+          if (rawW < 100 || rawH < 70) return null;
+          if (bottom < 0 || top > VH || right < 0 || left > VW) return null;
+          const clLeft = Math.max(8, left);
+          const clTop = Math.max(8, top);
+          const clRight = Math.min(VW - 8, right);
+          const clBottom = Math.min(VH - 8, bottom);
+          let w = (clRight - clLeft) / VW;
+          let h = (clBottom - clTop) / VH;
+          const cx = (clLeft + clRight) / (2 * VW);
+          const cy = (clTop + clBottom) / (2 * VH);
+          // Expand symmetrically around the true center (never lopsided to the right!)
+          w = Math.max(0.20, Math.min(0.72, w));
+          h = Math.max(0.18, Math.min(0.76, h));
+          const x = Math.max(0.02, Math.min(0.98 - w, cx - w / 2));
+          const y = Math.max(0.03, Math.min(0.97 - h, cy - h / 2));
+          return { x, y, w, h };
+        };
+        const toNorm = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return normalizeRect(r.left, r.top, r.right, r.bottom);
+        };
+
+        if (sceneKey === 'workbench') {
+          // Focus on the rich right-hand Live Meetings + Today's Schedule stack (or top command/KPI strip)
+          const rightCol = document.querySelector('div.lg\\:col-span-5');
+          if (rightCol) {
+            const cards = Array.from(rightCol.children).filter((c) => c.getBoundingClientRect().height > 40);
+            if (cards.length >= 2) {
+              const r1 = cards[0].getBoundingClientRect();
+              const r2 = cards[1].getBoundingClientRect();
+              return normalizeRect(
+                Math.min(r1.left, r2.left),
+                Math.min(r1.top, r2.top),
+                Math.max(r1.right, r2.right),
+                Math.max(r1.bottom, r2.bottom)
+              );
+            }
+            return toNorm(rightCol);
+          }
+          return null;
+        }
+        if (sceneKey === 'im') {
+          // Find the innermost A2UI approval card (and clamp strictly ABOVE the sticky composer!)
+          const candidates = Array.from(document.querySelectorAll('div')).filter((el) => {
+            if (!el.textContent || !el.textContent.includes(approvalTitle)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 240 && r.width < 600 && r.height > 120 && r.height < 420;
+          });
+          // Prefer the smallest (most specific) bounding card containing the approval title
+          candidates.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return ra.width * ra.height - rb.width * rb.height;
+          });
+          const card = candidates[0];
+          if (!card) return null;
+          const r = card.getBoundingClientRect();
+          const composer = document.querySelector('textarea')?.closest('div[class*="border-t"]');
+          const maxBottom = composer ? composer.getBoundingClientRect().top - 10 : VH - 90;
+          return normalizeRect(r.left, r.top, r.right, Math.min(r.bottom, maxBottom));
+        }
+        if (sceneKey === 'docs') {
+          // Union box from SLA table through the ENTIRE rendered Mermaid SVG diagram container
+          const tbl = document.querySelector('.nebulaloom-doc-editor table');
+          const mermaid = document.querySelector('.doc-mermaid-block');
+          if (tbl && mermaid) {
+            const rt = tbl.getBoundingClientRect();
+            const rm = mermaid.getBoundingClientRect();
+            if (rm.height > 80) {
+              return normalizeRect(
+                Math.min(rt.left, rm.left),
+                Math.min(rt.top, rm.top),
+                Math.max(rt.right, rm.right),
+                Math.max(rt.bottom, rm.bottom)
+              );
+            }
+          }
+          if (mermaid) return toNorm(mermaid);
+          if (tbl) return toNorm(tbl);
+          return null;
+        }
+        if (sceneKey === 'meetings-qr') {
+          // Strictly center around the full QR Share Modal dialog (symmetric!)
+          const qrImg = document.querySelector('img[src^="data:image/png"]');
+          if (!qrImg) return null;
+          let node = qrImg.parentElement;
+          let modal = null;
+          while (node && node !== document.body) {
+            const r = node.getBoundingClientRect();
+            if (r.width >= 340 && r.width <= 640 && r.height >= 360 && r.height <= 760) {
+              modal = node;
+            }
+            node = node.parentElement;
+          }
+          return toNorm(modal || qrImg);
+        }
+        if (sceneKey === 'openclaw') {
+          // Match the FULL outer bot card including its bottom action button row (DM / Sharing / Guide)
+          const candidates = Array.from(document.querySelectorAll('div')).filter((el) => {
+            if (!el.textContent || !el.textContent.includes(botName)) return false;
+            if (el.querySelectorAll('button').length < 3) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 340 && r.width < 920 && r.height > 200 && r.height < 520;
+          });
+          candidates.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return ra.width * ra.height - rb.width * rb.height;
+          });
+          return toNorm(candidates[0]);
+        }
+        if (sceneKey === 'studio') {
+          // Hug tightly around the prompt composer card (exclude blueprint heading below!)
+          const ta = document.querySelector('textarea');
+          if (!ta) return null;
+          let node = ta.parentElement;
+          let card = null;
+          while (node && node !== document.body) {
+            const r = node.getBoundingClientRect();
+            if (r.width >= 500 && r.width <= 1100 && r.height >= 140 && r.height <= 310) {
+              card = node;
+            }
+            node = node.parentElement;
+          }
+          return toNorm(card || ta);
+        }
+        return null;
+      },
+      { sceneKey: key, approvalTitle: cfg.approvalTitle, botName: cfg.botName }
+    );
+    if (measured) {
+      // Auto-select tasteful zoom factor so EVERY focal box gets >=12% breathing room on all 4 sides!
+      const maxZoomByW = 0.78 / measured.w;
+      const maxZoomByH = 0.78 / measured.h;
+      const autoZoom = Math.max(1.22, Math.min(1.82, Math.min(maxZoomByW, maxZoomByH, fb.zoomScale)));
+      return { ...measured, zoomScale: Number(autoZoom.toFixed(2)), calloutCorner: fb.calloutCorner || 'top-right' };
+    }
+  } catch {
+    // fall back cleanly
+  }
+  return fb;
 }
 
 function buildOutroSlideHtml(cfg) {
@@ -960,12 +1270,14 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
 
     const page = await context.newPage();
 
-    // Helper: capture PNG -> crisp 1920x1200 WebP + keep PNG for 1080p video composition
+    // Helper: capture PNG -> crisp 1920x1200 WebP + keep 2x Retina PNG + calibrate real DOM spotlight rect
     const rawPngs = {};
+    const sceneFocals = {};
     async function captureView(key) {
-      await page.waitForTimeout(900);
+      await page.waitForTimeout(950);
       const pngPath = join(workTmp, `${key}.png`);
       await page.screenshot({ path: pngPath, type: 'png' });
+      sceneFocals[key] = await measureSpotlightBox(page, key, cfg);
       const webpPath = resolve(screensDir, `${key}.webp`);
       await runCmd('cwebp', [
         '-quiet',
@@ -977,40 +1289,78 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
       ]);
       rawPngs[key] = pngPath;
       const kb = (statSync(webpPath).size / 1024).toFixed(1);
-      console.log(`  ✓ [${locale}] screens/${locale}/${key}.webp (${kb} KB)`);
+      const f = sceneFocals[key];
+      console.log(`  ✓ [${locale}] screens/${locale}/${key}.webp (${kb} KB) | focal=(${f.x.toFixed(2)},${f.y.toFixed(2)},${f.w.toFixed(2)}×${f.h.toFixed(2)} @ ${f.zoomScale}x)`);
     }
 
-    // 1. Workbench (/home)
+    // 1. Workbench (/home) — dismiss onboarding 0/4 banner so full populated dashboard shines cleanly
     await page.goto(`${env.baseUrl}/?lang=${encodeURIComponent(locale)}`, { waitUntil: 'networkidle' });
     await page.waitForSelector('h1', { timeout: 15000 }).catch(() => {});
+    await page.evaluate(() => {
+      const dismissBtns = Array.from(document.querySelectorAll('button')).filter((b) =>
+        /暂不提示|Dismiss|暫不提示|非表示|닫기|Tutup|छोड़ें|Скрыть/i.test(b.textContent || '')
+      );
+      dismissBtns[0]?.click();
+    }).catch(() => {});
+    await page.waitForTimeout(250);
     await captureView('workbench');
 
-    // 2. Team Messaging & A2UI Approval Card (/im)
+    // 2. Team Messaging & A2UI Approval Card (/im) — scroll messages cleanly to bottom above composer!
     await page.goto(`${env.baseUrl}/im?lang=${encodeURIComponent(locale)}`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(700);
-    // Ensure first channel is selected so messages & A2UI approval card show cleanly
     const firstChannelBtn = page.locator('button').filter({ hasText: /Lobby|大厅|大廳|ロビー|로비|Lobi|लॉबी|зал/i }).first();
     if ((await firstChannelBtn.count()) > 0) {
       await firstChannelBtn.click().catch(() => {});
     }
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      // Scroll every scrollable chat stream container cleanly to the very bottom with breathing pad
+      for (const el of Array.from(document.querySelectorAll('div'))) {
+        const st = getComputedStyle(el);
+        if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 20 && el.clientWidth > 420) {
+          el.style.paddingBottom = '36px';
+          el.scrollTop = el.scrollHeight + 200;
+        }
+      }
+    }).catch(() => {});
+    await page.waitForTimeout(250);
     await captureView('im');
 
-    // 3. Collaborative Docs (/docs?doc=<docId>)
+    // 3. Collaborative Docs (/docs?doc=<docId>) — wait for Mermaid SVG & scroll SLA table + Mermaid into crisp center
     await page.goto(`${env.baseUrl}/docs?doc=${encodeURIComponent(env.docId)}&lang=${encodeURIComponent(locale)}`, {
       waitUntil: 'networkidle',
     });
-    await page.waitForTimeout(800);
+    await page.waitForSelector('.doc-mermaid-block svg', { timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      const m = document.querySelector('.doc-mermaid-block');
+      if (m) m.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }).catch(() => {});
+    await page.waitForTimeout(300);
     await captureView('docs');
 
-    // 4. HD Meetings + Chrome QR Share Modal (/rtc-p2p)
+    // 4. HD Meetings + Chrome QR Share Modal (/rtc-p2p) — replace local 127.0.0.1 preview URL with production domain
     await page.goto(`${env.baseUrl}/rtc-p2p?lang=${encodeURIComponent(locale)}`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(700);
-    // Click the QR share button on our active seeded meeting to open MeetingShareModal
     const qrBtn = page.locator('button:has(svg.lucide-qr-code)').first();
     if ((await qrBtn.count()) > 0) {
       await qrBtn.click().catch(() => {});
       await page.waitForSelector('img[src^="data:image/png"]', { timeout: 5000 }).catch(() => {});
       await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = walker.nextNode())) {
+          if (n.nodeValue && /https?:\/\/127\.0\.0\.1:\d+/.test(n.nodeValue)) {
+            n.nodeValue = n.nodeValue.replace(/https?:\/\/127\.0\.0\.1:\d+/g, 'https://app.nebulaloom.com');
+          }
+        }
+        for (const inp of Array.from(document.querySelectorAll('input'))) {
+          if (/https?:\/\/127\.0\.0\.1:\d+/.test(inp.value || '')) {
+            inp.value = inp.value.replace(/https?:\/\/127\.0\.0\.1:\d+/g, 'https://app.nebulaloom.com');
+          }
+        }
+      }).catch(() => {});
     }
     await captureView('meetings-qr');
 
@@ -1019,16 +1369,25 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
     await page.waitForTimeout(700);
     await captureView('openclaw');
 
-    // 6. Zero-Code AI Plugin Studio (/studio)
+    // 6. Zero-Code AI Plugin Studio (/studio) — replace "(mock-demo)" engine display label for clean marketing preview
     await page.goto(`${env.baseUrl}/studio?lang=${encodeURIComponent(locale)}`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(700);
     const studioTextarea = page.locator('textarea').first();
     if ((await studioTextarea.count()) > 0) {
       await studioTextarea.fill(cfg.studioPrompt).catch(() => {});
     }
+    await page.evaluate(({ isZh }) => {
+      for (const opt of Array.from(document.querySelectorAll('select option'))) {
+        if (/mock-demo|演示 Harness/i.test(opt.textContent || '')) {
+          opt.textContent = isZh
+            ? '星织内置 AI 插件引擎 · 实时编译联调'
+            : 'NebulaLoom Built-in AI Studio Engine (Live Test)';
+        }
+      }
+    }, { isZh: locale === 'zh-CN' || locale === 'zh-TW' }).catch(() => {});
     await captureView('studio');
 
-    // 7. Render 1920x1080 Cinema Slides & Encode Localized MP4 + Poster
+    // 7. Render 1920x1080 Cinema Chrome + Transparent CoreText Callouts & Subpixel Zoom-Spotlight MP4
     if (!skipVideo) {
       const slidePage = await browser.newPage({
         viewport: { width: 1920, height: 1080 },
@@ -1038,12 +1397,10 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
         const fsMod = await import('node:fs');
         const toDataUrl = (p) => `data:image/png;base64,${fsMod.readFileSync(p).toString('base64')}`;
 
-        const slidePaths = [];
-        // Slide 0: Intro + Poster
+        // Intro + Poster
         await slidePage.setContent(buildIntroSlideHtml(cfg, toDataUrl(rawPngs.workbench)), { waitUntil: 'load' });
         const introPng = join(workTmp, 'slide-0.png');
         await slidePage.screenshot({ path: introPng, type: 'png' });
-        slidePaths.push(introPng);
 
         const posterPath = resolve(videosDir, `poster-${locale}.webp`);
         await runCmd('cwebp', [
@@ -1054,77 +1411,62 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
           '-o', posterPath,
         ]);
 
-        // Slides 1..6: Six real UI showcase scenes
+        // Scenes 1..6: steady chrome backdrop + independent CoreText RGBA spotlight callout
+        const sceneSpecs = [];
         for (let i = 0; i < cfg.scenes.length; i++) {
           const sc = cfg.scenes[i];
-          await slidePage.setContent(buildSceneSlideHtml(cfg, sc, toDataUrl(rawPngs[sc.key])), { waitUntil: 'load' });
-          const scPng = join(workTmp, `slide-${i + 1}.png`);
-          await slidePage.screenshot({ path: scPng, type: 'png' });
-          slidePaths.push(scPng);
+          const focal = sceneFocals[sc.key] || FALLBACK_FOCALS[sc.key];
+          await slidePage.setContent(buildSceneChromeHtml(cfg, sc), { waitUntil: 'load' });
+          const chromePng = join(workTmp, `chrome-${i + 1}.png`);
+          await slidePage.screenshot({ path: chromePng, type: 'png' });
+
+          await slidePage.setContent(buildSceneCalloutHtml(sc, focal.calloutCorner || 'top-right'), { waitUntil: 'load' });
+          const calloutPng = join(workTmp, `callout-${i + 1}.png`);
+          await slidePage.screenshot({ path: calloutPng, type: 'png', omitBackground: true });
+
+          sceneSpecs.push({
+            key: sc.key,
+            duration: SCENE_DURATION,
+            chromeImage: chromePng,
+            screenshotImage: rawPngs[sc.key],
+            calloutImage: calloutPng,
+            focal: { x: focal.x, y: focal.y, w: focal.w, h: focal.h },
+            zoomScale: focal.zoomScale,
+          });
         }
 
-        // Slide 7: Closing CTA card
+        // Outro CTA card
         await slidePage.setContent(buildOutroSlideHtml(cfg), { waitUntil: 'load' });
         const outroPng = join(workTmp, 'slide-7.png');
         await slidePage.screenshot({ path: outroPng, type: 'png' });
-        slidePaths.push(outroPng);
-
-        // FFmpeg xfade composition + gentle ambient harmonic chord audio track
-        const durations = [3.6, 4.6, 4.6, 4.6, 4.6, 4.6, 4.6, 3.8];
-        const fade = 0.45;
-        const totalDuration = durations.reduce((a, b) => a + b, 0) - fade * (durations.length - 1);
-
-        const inputs = [];
-        for (let i = 0; i < slidePaths.length; i++) {
-          inputs.push('-loop', '1', '-t', String(durations[i]), '-framerate', '30', '-i', slidePaths[i]);
-        }
-        // Subtle ambient chord pad (C-maj9 warm pad at gentle volume)
-        inputs.push(
-          '-f', 'lavfi',
-          '-t', totalDuration.toFixed(2),
-          '-i',
-          'aevalsrc=0.045*(sin(2*PI*261.63*t)+0.7*sin(2*PI*329.63*t)+0.5*sin(2*PI*392.00*t)+0.35*sin(2*PI*493.88*t)+0.25*sin(2*PI*587.33*t))*(0.85+0.15*sin(2*PI*0.2*t)):s=44100:c=stereo'
-        );
-
-        const filterParts = [];
-        for (let i = 0; i < slidePaths.length; i++) {
-          filterParts.push(`[${i}:v]format=yuv420p,fps=30,setpts=PTS-STARTPTS[v${i}]`);
-        }
-        let prev = 'v0';
-        let offset = durations[0] - fade;
-        for (let i = 1; i < slidePaths.length; i++) {
-          const out = i === slidePaths.length - 1 ? 'vout' : `xf${i}`;
-          filterParts.push(
-            `[${prev}][v${i}]xfade=transition=fade:duration=${fade}:offset=${offset.toFixed(2)}[${out}]`
-          );
-          prev = out;
-          offset += durations[i] - fade;
-        }
-        filterParts.push(
-          `[${slidePaths.length}:a]afade=t=in:st=0:d=1.2,afade=t=out:st=${(totalDuration - 1.5).toFixed(2)}:d=1.5[aout]`
-        );
 
         const mp4Path = resolve(videosDir, `demo-${locale}.mp4`);
-        await runCmd('ffmpeg', [
-          '-y',
-          ...inputs,
-          '-filter_complex', filterParts.join(';'),
-          '-map', '[vout]',
-          '-map', '[aout]',
-          '-c:v', 'libx264',
-          '-preset', 'medium',
-          '-crf', '24',
-          '-pix_fmt', 'yuv420p',
-          '-profile:v', 'main',
-          '-c:a', 'aac',
-          '-b:a', '96k',
-          '-movflags', '+faststart',
-          mp4Path,
-        ]);
+        const planPath = join(workTmp, 'render-plan.json');
+        writeFileSync(
+          planPath,
+          JSON.stringify(
+            {
+              fps: VIDEO_FPS,
+              width: 1920,
+              height: 1080,
+              stage: { x: 226, y: 28, w: 1468, h: 916, radius: 16 },
+              fade: FADE_DURATION,
+              outputMp4: mp4Path,
+              intro: { image: introPng, duration: INTRO_DURATION },
+              outro: { image: outroPng, duration: OUTRO_DURATION },
+              scenes: sceneSpecs,
+            },
+            null,
+            2
+          ),
+          'utf8'
+        );
+
+        await runCmd('python3', [resolve(ROOT, 'scripts/render-zoom-demo.py'), planPath]);
 
         const mp4Mb = (statSync(mp4Path).size / (1024 * 1024)).toFixed(2);
         const posterKb = (statSync(posterPath).size / 1024).toFixed(1);
-        console.log(`  ✓ [${locale}] videos/demo-${locale}.mp4 (${mp4Mb} MB) + poster-${locale}.webp (${posterKb} KB)`);
+        console.log(`  ✓ [${locale}] videos/demo-${locale}.mp4 (${mp4Mb} MB, subpixel zoom-spotlight) + poster-${locale}.webp (${posterKb} KB)`);
       } finally {
         await slidePage.close();
       }
@@ -1142,6 +1484,7 @@ async function processShowcaseLocale(browser, locale, { skipVideo }) {
 async function main() {
   const args = process.argv.slice(2);
   const skipVideo = args.includes('--skip-video');
+  const skipShared = args.includes('--no-shared-files');
   const locArg = args.find((a) => a.startsWith('--locales='));
   const targetLocales = locArg
     ? locArg
@@ -1155,11 +1498,17 @@ async function main() {
     throw new Error(`apps/web/dist not found — run "pnpm --filter @nebulaloom/web build" first.`);
   }
 
-  // Always write all 15 WebVTT subtitle tracks
-  for (const loc of ALL_SUBTITLE_LOCALES) {
-    writeSubtitleFile(loc);
+  // Write shared single-source timeline.json + all 15 synced WebVTT subtitle tracks
+  if (!skipShared) {
+    const timeline = buildTimelineManifest();
+    const videosDir = resolve(PORTAL_DIR, 'videos');
+    mkdirSync(videosDir, { recursive: true });
+    writeFileSync(resolve(videosDir, 'timeline.json'), JSON.stringify(timeline, null, 2) + '\n', 'utf8');
+    for (const loc of ALL_SUBTITLE_LOCALES) {
+      writeSubtitleFile(loc, timeline);
+    }
+    console.log(`✓ Generated portal/videos/timeline.json (${timeline.totalDuration}s) + ${ALL_SUBTITLE_LOCALES.length} synced WebVTT subtitle tracks`);
   }
-  console.log(`✓ Generated ${ALL_SUBTITLE_LOCALES.length} localized WebVTT subtitle tracks in portal/videos/subs-*.vtt`);
 
   const pw = await loadPlaywrightCore();
   const chromium = pw.chromium || pw.default?.chromium;

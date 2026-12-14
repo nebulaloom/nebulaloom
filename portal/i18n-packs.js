@@ -108,7 +108,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
   };
 
   function buildBadge(uiLocale, tag) {
-    const v = tag || 'v2.9.2';
+    const v = tag || 'v2.10.0';
     const map = {
       'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 个人身份迁移 · AI 项目经理 · 企业治理`,
       'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 個人身分遷移 · AI 專案經理 · 企業治理`,
@@ -140,7 +140,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: '路径 3 · 扩展无限业务', h3: 'AI 插件工坊 & Hub 市场', p: '用自然语言生成可运行的完整业务模块并连本机真数据实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。', btn: '浏览 hub.nebulaloom.com →' },
       ],
       cinema: {
-        barTitle: '星织 NebulaLoom 1080p 实机演示 · 32 秒速览六大核心场景',
+        barTitle: '星织 NebulaLoom 1080p 局部聚光放大演示 · 35 秒速览六大核心场景',
         play: '播放', pause: '暂停', unmute: '开启配乐', mute: '静音', ccOn: '字幕: 开', ccOff: '字幕: 关', fullscreen: '全屏', downloadMp4: '下载 MP4',
       },
       metrics: [
@@ -202,7 +202,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: '路徑 3 · 擴展無限業務', h3: 'AI 外掛工坊 & Hub 市集', p: '以自然語言生成完整業務模組並於本機真實資料實測，或從 Hub 一鍵安裝 Ed25519 簽章生態外掛。', btn: '瀏覽 hub.nebulaloom.com →' },
       ],
       cinema: {
-        barTitle: '星織 NebulaLoom 1080p 實機展示 · 32 秒速覽六大核心場景',
+        barTitle: '星織 NebulaLoom 1080p 局部聚光放大展示 · 35 秒速覽六大核心場景',
         play: '播放', pause: '暫停', unmute: '開啟配樂', mute: '靜音', ccOn: '字幕: 開', ccOff: '字幕: 關', fullscreen: '全螢幕', downloadMp4: '下載 MP4',
       },
       metrics: [
@@ -264,7 +264,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: 'ルート 3 · 無限の業務拡張', h3: 'AI プラグインスタジオ & Hub', p: '自然言語で業務アプリを生成しローカル実データで即時検証、または Ed25519 署名済みプラグインを Hub から導入。', btn: 'hub.nebulaloom.com を探索 →' },
       ],
       cinema: {
-        barTitle: 'NebulaLoom 1080p 実機デモ · 32 秒でわかる 6 つの主要ワークフロー',
+        barTitle: 'NebulaLoom 1080p ズームスポットライト実機デモ · 35 秒でわかる 6 つのワークフロー',
         play: '再生', pause: '一時停止', unmute: '音声オン', mute: 'ミュート', ccOn: '字幕: オン', ccOff: '字幕: オフ', fullscreen: '全画面', downloadMp4: 'MP4 保存',
       },
       metrics: [
@@ -326,7 +326,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: '경로 3 · 무한한 업무 확장', h3: 'AI 플러그인 스튜디오 & Hub', p: '자연어로 팀 전용 업무 앱을 생성해 실제 데이터로 검증하거나, Ed25519 서명된 플러그인을 Hub에서 원클릭 설치하세요.', btn: 'hub.nebulaloom.com 둘러보기 →' },
       ],
       cinema: {
-        barTitle: 'NebulaLoom 1080p 실기 데모 · 32초 만에 보는 6대 핵심 워크플로',
+        barTitle: 'NebulaLoom 1080p 줌 스포트라이트 데모 · 35초 만에 보는 6대 핵심 워크플로',
         play: '재생', pause: '일시정지', unmute: '소리 켜기', mute: '음소거', ccOn: '자막: 켜짐', ccOff: '자막: 꺼짐', fullscreen: '전체 화면', downloadMp4: 'MP4 다운로드',
       },
       metrics: [
@@ -388,7 +388,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: 'JALUR 3 · EKOSISTEM TERBUKA', h3: 'Studio Plugin AI & Hub', p: 'Jelaskan alat bisnis dalam bahasa alami, uji dengan data nyata, atau pasang plugin bertanda tangan Ed25519 dari Hub.', btn: 'Jelajahi Plugin Hub →' },
       ],
       cinema: {
-        barTitle: 'Demo Langsung 1080p NebulaLoom · Ringkasan 32 Detik 6 Alur Kerja',
+        barTitle: 'Demo Zoom Spotlight 1080p NebulaLoom · Ringkasan 35 Detik 6 Alur Kerja',
         play: 'Putar', pause: 'Jeda', unmute: 'Suara', mute: 'Bisukan', ccOn: 'Teks: Aktif', ccOff: 'Teks: Mati', fullscreen: 'Layar Penuh', downloadMp4: 'Unduh MP4',
       },
       metrics: [
@@ -450,7 +450,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: 'मार्ग 3 · असीमित विस्तार', h3: 'AI प्लगइन स्टूडियो व Hub', p: 'सामान्य भाषा में कस्टम बिज़नेस ऐप बनाएँ और लाइव डेटा पर जाँचें, या Hub से Ed25519-हस्ताक्षरित प्लगइन इंस्टॉल करें।', btn: 'Plugin Hub देखें →' },
       ],
       cinema: {
-        barTitle: 'NebulaLoom 1080p लाइव उत्पाद डेमो · 32 सेकंड में 6 प्रमुख वर्कफ़्लो',
+        barTitle: 'NebulaLoom 1080p ज़ूम स्पॉटलाइट डेमो · 35 सेकंड में 6 प्रमुख वर्कफ़्लो',
         play: 'चलाएँ', pause: 'रोकें', unmute: 'ध्वनि चालू', mute: 'म्यूट', ccOn: 'सबटाइटल: चालू', ccOff: 'सबटाइटल: बंद', fullscreen: 'फ़ुलस्क्रीन', downloadMp4: 'MP4 डाउनलोड',
       },
       metrics: [
@@ -512,7 +512,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: 'ПУТЬ 3 · ОТКРЫТАЯ ЭКОСИСТЕМА', h3: 'ИИ-студия плагинов и Hub', p: 'Опишите бизнес-модуль обычным текстом, проверьте на реальных данных или установите подписанные плагины из Hub.', btn: 'Открыть Plugin Hub →' },
       ],
       cinema: {
-        barTitle: 'NebulaLoom 1080p Живое Демо · Обзор 6 ключевых сценариев за 32 сек',
+        barTitle: 'NebulaLoom 1080p Зум-Демо · Обзор 6 ключевых сценариев за 35 сек',
         play: 'Играть', pause: 'Пауза', unmute: 'Звук', mute: 'Без звука', ccOn: 'Субтитры: Вкл', ccOff: 'Субтитры: Выкл', fullscreen: 'На весь экран', downloadMp4: 'Скачать MP4',
       },
       metrics: [
@@ -574,7 +574,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         { tag: 'PATH 3 · OPEN ECOSYSTEM', h3: 'AI Plugin Studio & Hub', p: 'Describe any custom business tool in plain language, test it on live workspace data, or install Ed25519-signed plugins from Hub.', btn: 'Explore Plugin Hub →' },
       ],
       cinema: {
-        barTitle: 'NebulaLoom 1080p Live Product Walkthrough · 32s Overview of 6 Core Workflows',
+        barTitle: 'NebulaLoom 1080p Zoom-Spotlight Walkthrough · 35s Overview of 6 Core Workflows',
         play: 'Play', pause: 'Pause', unmute: 'Unmute', mute: 'Mute', ccOn: 'Captions: On', ccOff: 'Captions: Off', fullscreen: 'Fullscreen', downloadMp4: 'Download MP4',
       },
       metrics: [

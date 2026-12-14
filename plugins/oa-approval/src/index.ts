@@ -6,6 +6,14 @@ import {
 } from '@nebulaloom/protocol';
 import { definePlugin } from '@nebulaloom/sdk';
 
+interface ApprovalAttachment {
+  blobId?: string;
+  name: string;
+  url: string;
+  size?: number;
+  mimeType?: string;
+}
+
 interface ApprovalRow extends Record<string, unknown> {
   id: string;
   workspace_id: string;
@@ -13,15 +21,122 @@ interface ApprovalRow extends Record<string, unknown> {
   title: string;
   amount: number;
   reason: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
   applicant_id: string;
   applicant_name: string;
   decided_by: string | null;
   decision_comment: string | null;
   channel_id: string | null;
   card_id: string | null;
+  attachments_json?: string | null;
+  metadata_json?: string | null;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+interface StorageCapabilityLike {
+  getObjectMeta(blobId: string): Promise<{
+    id: string;
+    workspaceId: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    uploadedBy?: string | null;
+    accessScope?: 'workspace' | 'private';
+  } | null>;
+  setAccessScope?(blobId: string, scope: 'workspace' | 'private'): Promise<void>;
+  signDownloadToken?(blobId: string): string;
+}
+
+const CANONICAL_STORAGE_FILE_RE = /^\/api\/storage\/files\/([A-Za-z0-9_-]{6,64})(?:\?sig=[A-Za-z0-9._-]+)?$/;
+
+async function validateAndCanonicalizeAttachments(
+  raw: unknown,
+  principal: { id: string; workspaceId: string; permissions: string[] },
+  storage: StorageCapabilityLike | null | undefined
+): Promise<ApprovalAttachment[]> {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error('审批附件格式无效');
+  if (raw.length > 5) throw new Error('单个审批单最多附加 5 个文件');
+  const out: ApprovalAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') throw new Error('审批附件项格式无效');
+    const obj = item as Record<string, unknown>;
+    const rawUrl = String(obj.url ?? '').trim();
+    const rawBlobId = obj.blobId ? String(obj.blobId).trim() : '';
+    const name = String(obj.name ?? '').trim().slice(0, 160);
+    // Reject percent-encoding, traversal, backslashes, control chars, or non-canonical route structures
+    if (
+      !rawUrl ||
+      rawUrl.includes('%') ||
+      rawUrl.includes('..') ||
+      rawUrl.includes('\\') ||
+      /[\u0000-\u001F\u007F#]/.test(rawUrl)
+    ) {
+      throw new Error('审批附件路径不合法，仅允许本站受控存储文件');
+    }
+    const match = CANONICAL_STORAGE_FILE_RE.exec(rawUrl);
+    if (!match) {
+      throw new Error('审批附件路径不符合存储规范，仅允许 /api/storage/files/<blobId>');
+    }
+    const parsedBlobId = match[1]!;
+    if (rawBlobId && rawBlobId !== parsedBlobId) {
+      throw new Error('审批附件 blobId 与文件路径不一致');
+    }
+    if (!storage) {
+      throw new Error('对象存储能力未启用，无法校验审批附件');
+    }
+    const meta = await storage.getObjectMeta(parsedBlobId);
+    if (!meta) {
+      throw new Error('审批附件不存在或已过期，请重新上传');
+    }
+    if (meta.workspaceId !== principal.workspaceId) {
+      const err = new Error('无权引用其他工作空间的存储文件作为审批附件');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    if ((!meta.uploadedBy || meta.uploadedBy !== principal.id) && !principal.permissions.includes('*')) {
+      const err = new Error('仅允许附加本人上传的文件作为审批附件');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    }
+    // Upgrade approval attachment to strictly 'private' scope so unauthorized same-workspace coworkers get 403 on unsigned GET!
+    if (storage.setAccessScope) {
+      await storage.setAccessScope(meta.id, 'private');
+    }
+    out.push({
+      blobId: meta.id,
+      name: name || meta.filename.slice(0, 160),
+      url: `/api/storage/files/${meta.id}`,
+      size: meta.sizeBytes,
+      mimeType: meta.mimeType,
+    });
+  }
+  return out;
+}
+
+function sanitizeApprovalMetadata(raw: unknown): Record<string, string | number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const allowedKeys = ['leaveType', 'startDate', 'endDate', 'days', 'costCenter'];
+  const out: Record<string, string | number> = {};
+  for (const key of allowedKeys) {
+    const val = (raw as Record<string, unknown>)[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = val;
+    } else if (typeof val === 'string' && val.trim()) {
+      out[key] = val.trim().slice(0, 80);
+    }
+  }
+  return out;
 }
 
 function buildApprovalCard(row: ApprovalRow): InteractiveCard {
@@ -29,18 +144,42 @@ function buildApprovalCard(row: ApprovalRow): InteractiveCard {
     pending: { label: '待审批', tone: 'warning' as const, badge: '审批中' },
     approved: { label: `已同意（审批人：${row.decided_by ?? '-'}）`, tone: 'success' as const, badge: '已通过' },
     rejected: { label: `已驳回（审批人：${row.decided_by ?? '-'}）`, tone: 'danger' as const, badge: '已驳回' },
+    withdrawn: { label: `申请人已撤回`, tone: 'neutral' as const, badge: '已撤回' },
   };
-  const meta = statusMap[row.status];
+  const meta = statusMap[row.status] ?? statusMap.pending;
+  const extra = parseJsonSafe<Record<string, string | number>>(row.metadata_json, {});
+  const fieldItems: Array<{ label: string; value: string }> = [
+    { label: '单号', value: row.id },
+    { label: '类型', value: row.type === 'expense' ? '报销 / 采购' : row.type === 'leave' ? '请假' : row.type === 'general' ? '通用事项' : row.type },
+    { label: '申请人', value: row.applicant_name },
+  ];
+  if (row.type === 'leave' && (extra.startDate || extra.days)) {
+    const leaveLabelMap: Record<string, string> = {
+      annual: '年假',
+      sick: '病假',
+      personal: '事假',
+      comp: '调休',
+      marriage: '婚假',
+      maternity: '产假',
+    };
+    const rawLeave = extra.leaveType ? String(extra.leaveType) : '';
+    const leaveLabel = leaveLabelMap[rawLeave] ?? rawLeave;
+    const range = [extra.startDate, extra.endDate].filter(Boolean).join(' ~ ');
+    fieldItems.push({
+      label: '请假时长',
+      value: [leaveLabel, range, extra.days ? `${extra.days} 天` : ''].filter(Boolean).join(' · '),
+    });
+  } else {
+    fieldItems.push({
+      label: '涉及金额',
+      value: row.amount > 0 ? `¥ ${row.amount.toLocaleString()}` : '无金额',
+    });
+  }
 
   const blocks: InteractiveCard['blocks'] = [
     {
       type: 'fields',
-      items: [
-        { label: '单号', value: row.id },
-        { label: '类型', value: row.type === 'expense' ? '报销 / 采购' : row.type === 'leave' ? '请假' : row.type },
-        { label: '申请人', value: row.applicant_name },
-        { label: '涉及金额', value: row.amount > 0 ? `¥ ${row.amount.toLocaleString()}` : '无金额' },
-      ],
+      items: fieldItems,
     },
     { type: 'text', content: `申请事由：${row.reason || '无'}`, muted: true },
     { type: 'divider' },
@@ -228,23 +367,43 @@ export const oaApprovalPlugin = definePlugin({
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE approvals ADD COLUMN IF NOT EXISTS attachments_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE approvals ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}';
+      CREATE INDEX IF NOT EXISTS idx_approvals_ws_status ON approvals(workspace_id, status, created_at DESC);
     `);
 
-    const serializeRow = (r: ApprovalRow) => ({
-      id: r.id,
-      type: r.type,
-      title: r.title,
-      amount: Number(r.amount),
-      reason: r.reason,
-      status: r.status,
-      applicantId: r.applicant_id,
-      applicantName: r.applicant_name,
-      decidedBy: r.decided_by ?? undefined,
-      decisionComment: r.decision_comment ?? undefined,
-      channelId: r.channel_id ?? undefined,
-      cardId: r.card_id ?? undefined,
-      createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
-    });
+    const serializeRow = (r: ApprovalRow) => {
+      const storageCap = ctx.capabilities.get<StorageCapabilityLike>('cap:storage/v1');
+      const rawAtts = parseJsonSafe<ApprovalAttachment[]>(r.attachments_json, []);
+      const signedAtts = rawAtts.map((att) => {
+        if (att.blobId && storageCap?.signDownloadToken) {
+          const sig = storageCap.signDownloadToken(att.blobId);
+          return {
+            ...att,
+            url: `/api/storage/files/${encodeURIComponent(att.blobId)}?sig=${encodeURIComponent(sig)}`,
+          };
+        }
+        return att;
+      });
+      return {
+        id: r.id,
+        type: r.type,
+        title: r.title,
+        amount: Number(r.amount),
+        reason: r.reason,
+        status: r.status,
+        applicantId: r.applicant_id,
+        applicantName: r.applicant_name,
+        decidedBy: r.decided_by ?? undefined,
+        decisionComment: r.decision_comment ?? undefined,
+        channelId: r.channel_id ?? undefined,
+        cardId: r.card_id ?? undefined,
+        attachments: signedAtts,
+        metadata: parseJsonSafe<Record<string, string | number>>(r.metadata_json, {}),
+        createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+        updatedAt: typeof r.updated_at === 'string' ? r.updated_at : r.updated_at.toISOString(),
+      };
+    };
 
     ctx.actions.register('list_approvals', async (_payload, { principal }) => {
       ctx.security.assertPermission(principal, 'oa.approval.read');
@@ -281,23 +440,28 @@ export const oaApprovalPlugin = definePlugin({
             ? String(payload.channelId)
             : defaultChannel;
       const cardId = `card_${id}`;
+      const storageCap = ctx.capabilities.get<StorageCapabilityLike>('cap:storage/v1');
+      const attachments = await validateAndCanonicalizeAttachments(payload.attachments, principal, storageCap);
+      const metadata = sanitizeApprovalMetadata(payload.metadata);
 
       const rows = await ctx.db.query<ApprovalRow>(
         `INSERT INTO approvals
-         (id, workspace_id, type, title, amount, reason, status, applicant_id, applicant_name, channel_id, card_id)
-         VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10)
+         (id, workspace_id, type, title, amount, reason, status, applicant_id, applicant_name, channel_id, card_id, attachments_json, metadata_json)
+         VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11,$12)
          RETURNING *`,
         [
           id,
           principal.workspaceId,
           type,
           title,
-          Number.isFinite(amount) ? amount : 0,
+          Number.isFinite(amount) ? Math.max(0, amount) : 0,
           reason,
           principal.id,
           principal.displayName,
           channelId,
           cardId,
+          JSON.stringify(attachments),
+          JSON.stringify(metadata),
         ]
       );
       const created = rows[0]!;
@@ -431,19 +595,24 @@ export const oaApprovalPlugin = definePlugin({
       const updatedRows = await ctx.db.query<ApprovalRow>(
         `UPDATE approvals
          SET status = $1, decided_by = $2, decision_comment = $3, updated_at = NOW()
-         WHERE id = $4
+         WHERE id = $4 AND workspace_id = $5 AND status = 'pending'
          RETURNING *`,
-        [decision, principal.displayName, hookResult.comment || comment, approvalId]
+        [decision, principal.displayName, hookResult.comment || comment, approvalId, principal.workspaceId]
       );
-      const updated = updatedRows[0]!;
+      const updated = updatedRows[0];
+      if (!updated) {
+        throw new Error(`审批单 "${approvalId}" 已被处理或已被申请人撤回，请刷新后查看`);
+      }
 
-      // Live-update the A2UI Interactive Card in the IM chat group!
+      // Live-update the A2UI Interactive Card in the IM chat group (idempotent best-effort)
       const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
       if (messaging && updated.card_id) {
-        await messaging.updateInteractiveCard({
-          cardId: updated.card_id,
-          card: buildApprovalCard(updated),
-        });
+        await messaging
+          .updateInteractiveCard({
+            cardId: updated.card_id,
+            card: buildApprovalCard(updated),
+          })
+          .catch(() => {});
       }
 
       await ctx.security.audit({
@@ -452,6 +621,57 @@ export const oaApprovalPlugin = definePlugin({
         resource: approvalId,
         decision: 'allow',
         metadata: { decision, amount: updated.amount },
+      });
+
+      ctx.events.publish('oa.approval.updated', serializeRow(updated));
+      return { approval: serializeRow(updated) };
+    });
+
+    ctx.actions.register('withdraw_approval', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'oa.approval.create');
+      const approvalId = String(payload.approvalId ?? '').trim();
+      const reason = String(payload.reason ?? '').trim().slice(0, 500);
+      if (!approvalId) throw new Error('缺少审批单 ID');
+
+      // Atomic conditional update: ONLY the applicant can withdraw while still pending
+      const updatedRows = await ctx.db.query<ApprovalRow>(
+        `UPDATE approvals
+         SET status = 'withdrawn', decided_by = $1, decision_comment = $2, updated_at = NOW()
+         WHERE id = $3 AND workspace_id = $4 AND applicant_id = $5 AND status = 'pending'
+         RETURNING *`,
+        [principal.displayName, reason || '申请人主动撤回', approvalId, principal.workspaceId, principal.id]
+      );
+      const updated = updatedRows[0];
+      if (!updated) {
+        const [check] = await ctx.db.query<ApprovalRow>(
+          'SELECT id, applicant_id, status FROM approvals WHERE id = $1 AND workspace_id = $2',
+          [approvalId, principal.workspaceId]
+        );
+        if (!check) throw new Error(`未找到审批单 "${approvalId}"`);
+        if (check.applicant_id !== principal.id) {
+          const err = new Error('仅申请人本人可撤回该审批单');
+          err.name = 'PermissionDeniedError';
+          throw err;
+        }
+        throw new Error(`审批单当前状态为「${check.status}」，仅待审批状态可撤回`);
+      }
+
+      const messaging = ctx.capabilities.get<MessagingCapabilityV1>('cap:messaging/v1');
+      if (messaging && updated.card_id) {
+        await messaging
+          .updateInteractiveCard({
+            cardId: updated.card_id,
+            card: buildApprovalCard(updated),
+          })
+          .catch(() => {});
+      }
+
+      await ctx.security.audit({
+        principal,
+        action: 'oa.approval.withdraw',
+        resource: approvalId,
+        decision: 'allow',
+        metadata: { reason: updated.decision_comment },
       });
 
       ctx.events.publish('oa.approval.updated', serializeRow(updated));

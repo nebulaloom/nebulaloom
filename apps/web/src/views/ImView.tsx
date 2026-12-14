@@ -23,7 +23,10 @@ import {
   MessageSquarePlus,
   Mic,
   Paperclip,
+  Pencil,
   Phone,
+  Pin,
+  PinOff,
   Reply,
   Search,
   Send,
@@ -51,6 +54,7 @@ import {
   type SlotContribution,
 } from '../api';
 import { getActiveServerUrl } from '../lib/server-connection';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   classifySendFailure,
   enqueueOutboxEntry,
@@ -133,8 +137,11 @@ interface Channel {
   memberIds: string[];
   peerUser?: CandidateUser;
   unreadCount?: number;
+  unreadMentionCount?: number;
   muted?: boolean;
   mutedUntil?: string | null;
+  pinned?: boolean;
+  pinnedMessageId?: string | null;
   isExternal?: boolean;
   scope?: 'workspace' | 'external';
   hostDomain?: string;
@@ -483,6 +490,18 @@ export function ImView({
   // Dialogs & drawers
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showMembersPanel, setShowMembersPanel] = useState(false);
+  const [unreadOnlyFilter, setUnreadOnlyFilter] = useState(false);
+  const [pinnedMessage, setPinnedMessage] = useState<Message | null>(null);
+  const [loadingChannelMsgs, setLoadingChannelMsgs] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const debouncedChatSearch = useDebouncedValue(chatSearchQuery, 220);
+  const [chatSearchResults, setChatSearchResults] = useState<Message[]>([]);
+  const [chatSearching, setChatSearching] = useState(false);
+  const chatSearchReqRef = useRef(0);
+  const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState(false);
+  const [groupNameDraft, setGroupNameDraft] = useState('');
   const [groupName, setGroupName] = useState('');
   const [selectedNewMembers, setSelectedNewMembers] = useState<string[]>([]);
   const [showQuickApproval, setShowQuickApproval] = useState(false);
@@ -621,11 +640,30 @@ export function ImView({
   };
 
   useEffect(() => {
-    if (!contextMenu && !readDetailPopover) return;
     const onKey = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f' && activeChannelIdRef.current) {
+        ev.preventDefault();
+        setChatSearchOpen(true);
+        window.setTimeout(() => chatSearchInputRef.current?.focus(), 0);
+        return;
+      }
       if (ev.key === 'Escape') {
         setContextMenu(null);
         setReadDetailPopover(null);
+        if (chatSearchOpen) {
+          setChatSearchOpen(false);
+          setChatSearchQuery('');
+          setChatSearchResults([]);
+        } else if (forwardTarget) {
+          setForwardTarget(null);
+        } else if (showMembersPanel) {
+          setShowMembersPanel(false);
+          setEditingGroupName(false);
+        } else if (showEmojiPicker) {
+          setShowEmojiPicker(false);
+        } else if (replyTarget) {
+          setReplyTarget(null);
+        }
       }
     };
     const onResize = () => {
@@ -638,12 +676,45 @@ export function ImView({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
     };
-  }, [contextMenu, readDetailPopover]);
+  }, [contextMenu, readDetailPopover, chatSearchOpen, forwardTarget, showMembersPanel, showEmojiPicker, replyTarget]);
 
   useEffect(() => {
     setContextMenu(null);
     setReadDetailPopover(null);
+    setChatSearchOpen(false);
+    setChatSearchQuery('');
+    setChatSearchResults([]);
+    setPinnedMessage(null);
+    setEditingGroupName(false);
   }, [activeChannelId]);
+
+  useEffect(() => {
+    const chId = activeChannelId;
+    const q = debouncedChatSearch.trim();
+    if (!chatSearchOpen || !chId || !q) {
+      setChatSearchResults([]);
+      setChatSearching(false);
+      return;
+    }
+    const reqId = ++chatSearchReqRef.current;
+    setChatSearching(true);
+    void invokePluginAction<{ messages: Message[] }>('official.im', 'search_messages', {
+      channelId: chId,
+      query: q,
+      limit: 30,
+    })
+      .then((res) => {
+        if (chatSearchReqRef.current !== reqId) return;
+        setChatSearchResults(res.result.messages ?? []);
+      })
+      .catch(() => {
+        if (chatSearchReqRef.current !== reqId) return;
+        setChatSearchResults([]);
+      })
+      .finally(() => {
+        if (chatSearchReqRef.current === reqId) setChatSearching(false);
+      });
+  }, [chatSearchOpen, activeChannelId, debouncedChatSearch]);
 
   // Periodically prune stale bot thinking indicators (safety net against unexpected disconnects)
   useEffect(() => {
@@ -702,17 +773,46 @@ export function ImView({
     });
   };
 
-  const scrollToMessage = (targetMsgId: string) => {
+  const highlightAndScrollMsg = (targetMsgId: string) => {
     const node = document.getElementById(`im-msg-${targetMsgId}`);
-    if (!node) {
-      onToast(l('原消息不在当前已加载列表中', 'Original message is outside loaded range'));
-      return;
-    }
+    if (!node) return false;
     node.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setHighlightedMsgId(targetMsgId);
     window.setTimeout(() => {
       setHighlightedMsgId((cur) => (cur === targetMsgId ? null : cur));
     }, 1800);
+    return true;
+  };
+
+  const jumpToMessageAroundSeq = async (targetMsgId: string, targetSeq?: number) => {
+    if (highlightAndScrollMsg(targetMsgId)) return;
+    const chId = activeChannelIdRef.current;
+    if (!chId || !targetSeq) {
+      onToast(l('原消息不在当前已加载列表中，可向上翻页加载历史消息', 'Original message is outside loaded range'));
+      return;
+    }
+    try {
+      const res = await invokePluginAction<{ messages: Message[]; hasMore?: boolean }>(
+        'official.im',
+        'list_messages',
+        { channelId: chId, aroundSeq: targetSeq, limit: 60 }
+      );
+      if (activeChannelIdRef.current !== chId) return;
+      setMessages(res.result.messages ?? []);
+      setHasMoreHistory(Boolean(res.result.hasMore));
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          highlightAndScrollMsg(targetMsgId);
+        }, 50);
+      });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : l('跳转历史消息失败', 'Failed to jump to message'), 'error');
+    }
+  };
+
+  const scrollToMessage = (targetMsgId: string) => {
+    const found = messages.find((m) => m.id === targetMsgId);
+    void jumpToMessageAroundSeq(targetMsgId, found?.seq);
   };
 
   const handleForwardMessage = async (target: {
@@ -1085,9 +1185,12 @@ export function ImView({
         pendingForChannel.length > 0 ? [...cached.messages, ...pendingForChannel] : cached.messages
       );
       setHasMoreHistory(cached.hasMore);
+      setLoadingChannelMsgs(false);
       if (forceScrollBottom || isNearBottomRef.current) {
         window.requestAnimationFrame(() => scrollToBottom(false));
       }
+    } else if (activeChannelIdRef.current === channelId) {
+      setLoadingChannelMsgs(true);
     }
 
     // 2. Incremental delta sync (`afterSeq` + `updatedSince`) when cached, or bounded initial window (`limit: 80`)
@@ -1096,6 +1199,7 @@ export function ImView({
       const res = await invokePluginAction<{
         messages: Message[];
         updatedMessages?: Message[];
+        pinnedMessage?: Message | null;
         serverNow?: string;
         imSettings?: ImSettingsState;
         hasMore?: boolean;
@@ -1130,6 +1234,11 @@ export function ImView({
       }
 
       if (activeChannelIdRef.current !== channelId) return;
+
+      if (res.result.pinnedMessage !== undefined) {
+        setPinnedMessage(res.result.pinnedMessage ?? null);
+      }
+      setLoadingChannelMsgs(false);
 
       const pendingForChannel = Array.from(pendingMessagesRef.current.values()).filter(
         (m) => m.channelId === channelId
@@ -1932,6 +2041,67 @@ export function ImView({
     }
   };
 
+  const handleToggleChannelPin = async (ch: Channel) => {
+    const nextPinned = !ch.pinned;
+    try {
+      await invokePluginAction('official.im', 'set_channel_pin', {
+        channelId: ch.id,
+        pinned: nextPinned,
+      });
+      setChannels((prev) => {
+        const updated = prev
+          .map((c) => (c.id === ch.id ? { ...c, pinned: nextPinned } : c))
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            const ta = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
+            const tb = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
+            return tb - ta;
+          });
+        writeHotCache('im:channels', updated, currentUserId);
+        return updated;
+      });
+      onToast(nextPinned ? l('已置顶该会话', 'Conversation pinned') : l('已取消会话置顶', 'Conversation unpinned'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handlePinMessage = async (messageId: string | null) => {
+    const chId = activeChannelIdRef.current;
+    if (!chId) return;
+    try {
+      await invokePluginAction('official.im', 'pin_message', { channelId: chId, messageId });
+      if (!messageId) {
+        setPinnedMessage(null);
+        onToast(l('已取消置顶公告', 'Pinned message cleared'));
+      } else {
+        const found = messages.find((m) => m.id === messageId) ?? null;
+        if (found) setPinnedMessage(found);
+        onToast(l('已置顶该消息为群公告', 'Message pinned to top of chat'));
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleRenameGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeChannel || !groupNameDraft.trim()) return;
+    try {
+      await invokePluginAction('official.im', 'rename_channel', {
+        channelId: activeChannel.id,
+        name: groupNameDraft.trim(),
+      });
+      setChannels((prev) =>
+        prev.map((c) => (c.id === activeChannel.id ? { ...c, name: groupNameDraft.trim() } : c))
+      );
+      setEditingGroupName(false);
+      onToast(l('群聊名称已更新', 'Group renamed'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (sendingRef.current || uploading) return;
@@ -2569,6 +2739,9 @@ export function ImView({
       if (sidebarTab === 'direct' && ch.type !== 'direct') return false;
       if (sidebarTab === 'group' && ch.type !== 'group') return false;
       if (sidebarTab === 'external' && !ch.isExternal) return false;
+      if (unreadOnlyFilter && (unreadByChannel[ch.id] ?? ch.unreadCount ?? 0) === 0 && !(ch.unreadMentionCount ?? 0)) {
+        return false;
+      }
       if (!q) return true;
       return (
         ch.name.toLowerCase().includes(q) ||
@@ -2740,6 +2913,25 @@ export function ImView({
               </button>
             ))}
           </div>
+
+          {sidebarTab !== 'contacts' && (
+            <div className="flex items-center justify-between text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setUnreadOnlyFilter((v) => !v)}
+                className={`px-2 py-0.5 rounded-md border transition cursor-pointer ${
+                  unreadOnlyFilter
+                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-200 font-medium'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {l('仅看未读 / @我', 'Unread / @Me')}
+              </button>
+              <span className="text-slate-500 font-mono">
+                {filteredChannels.length}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* New Group Inline Creator */}
@@ -3118,6 +3310,7 @@ export function ImView({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
                         <span className="inline-flex items-center gap-1 min-w-0">
+                          {ch.pinned && <Pin className="w-2.5 h-2.5 text-indigo-400 shrink-0" />}
                           <span className="text-xs font-semibold text-slate-100 truncate">
                             {localizeText(ch.name)}
                           </span>
@@ -3146,6 +3339,11 @@ export function ImView({
                         >
                           {ch.peerUser?.isBot ? 'OpenClaw' : ch.type === 'direct' ? l('私聊', 'DM') : l('群', 'Grp')}
                         </span>
+                        {(ch.unreadMentionCount ?? 0) > 0 && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-rose-500/25 text-rose-300 font-bold shrink-0">
+                            {l('有人@我', '@Me')}
+                          </span>
+                        )}
                         {chThinkingBots.length > 0 ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-cyan-400 font-medium truncate">
                             <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
@@ -3334,27 +3532,65 @@ export function ImView({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {activeChannel && (
-              <button
-                type="button"
-                onClick={() => void handleToggleChannelMute(activeChannel)}
-                title={
-                  activeChannel.muted
-                    ? l('已免打扰（点击恢复消息提醒）', 'Muted — click to unmute notifications')
-                    : l('开启会话免打扰（多端同步）', 'Mute channel notifications across devices')
-                }
-                aria-label={activeChannel.muted ? l('取消免打扰', 'Unmute channel') : l('会话免打扰', 'Mute channel')}
-                className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                  activeChannel.muted
-                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
-                    : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
-                }`}
-              >
-                {activeChannel.muted ? (
-                  <BellOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Bell className="w-3.5 h-3.5" />
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatSearchOpen((v) => {
+                      const next = !v;
+                      if (next) window.setTimeout(() => chatSearchInputRef.current?.focus(), 0);
+                      return next;
+                    });
+                  }}
+                  title={l('搜索本会话历史消息 (⌘F)', 'Search in channel (⌘F)')}
+                  aria-label={l('搜索本会话历史消息', 'Search in channel')}
+                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                    chatSearchOpen
+                      ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-200'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleChannelPin(activeChannel)}
+                  title={
+                    activeChannel.pinned
+                      ? l('取消置顶该会话', 'Unpin conversation')
+                      : l('置顶该会话到列表顶部', 'Pin conversation to top')
+                  }
+                  aria-label={activeChannel.pinned ? l('取消置顶', 'Unpin') : l('置顶会话', 'Pin')}
+                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                    activeChannel.pinned
+                      ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                  }`}
+                >
+                  {activeChannel.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleChannelMute(activeChannel)}
+                  title={
+                    activeChannel.muted
+                      ? l('已免打扰（点击恢复消息提醒）', 'Muted — click to unmute notifications')
+                      : l('开启会话免打扰（多端同步）', 'Mute channel notifications across devices')
+                  }
+                  aria-label={activeChannel.muted ? l('取消免打扰', 'Unmute channel') : l('会话免打扰', 'Mute channel')}
+                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                    activeChannel.muted
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                  }`}
+                >
+                  {activeChannel.muted ? (
+                    <BellOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </>
             )}
             {anyRtcEnabled && activeChannel && !activeChannel.peerUser?.isBot && (
               <>
@@ -3434,17 +3670,137 @@ export function ImView({
           </div>
         </div>
 
+        {/* In-Channel Search Drawer (Cmd/Ctrl+F) */}
+        {chatSearchOpen && activeChannel && (
+          <div className="px-3 md:px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 space-y-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <input
+                ref={chatSearchInputRef}
+                value={chatSearchQuery}
+                onChange={(e) => setChatSearchQuery(e.target.value)}
+                placeholder={l('搜索当前会话历史消息...', 'Search messages in this channel...')}
+                className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+              />
+              {chatSearching && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400 shrink-0" />}
+              <button
+                type="button"
+                onClick={() => {
+                  setChatSearchOpen(false);
+                  setChatSearchQuery('');
+                  setChatSearchResults([]);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {debouncedChatSearch.trim() && (
+              <div className="max-h-48 overflow-y-auto space-y-1">
+                {chatSearchResults.length === 0 && !chatSearching ? (
+                  <div className="text-[11px] text-slate-500 px-1 py-1">
+                    {l('未找到匹配的历史消息', 'No matching messages found')}
+                  </div>
+                ) : (
+                  chatSearchResults.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onClick={() => void jumpToMessageAroundSeq(hit.id, hit.seq)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950/70 hover:bg-indigo-600/20 border border-slate-800/80 text-xs transition cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span className="font-medium text-indigo-300">{localizeText(hit.senderName)}</span>
+                        <span>{formatShortTime(hit.createdAt, l)}</span>
+                      </div>
+                      <div className="text-slate-200 truncate mt-0.5">{hit.text}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Pinned Channel Message / Announcement Banner */}
+        {pinnedMessage && !pinnedMessage.recalled && (
+          <div className="px-3 md:px-5 py-2 border-b border-amber-500/25 bg-amber-500/10 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void jumpToMessageAroundSeq(pinnedMessage.id, pinnedMessage.seq)}
+              className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer group"
+            >
+              <Pin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="text-[11px] font-semibold text-amber-200 shrink-0">
+                {l('置顶消息', 'Pinned')}:
+              </span>
+              <span className="text-xs text-slate-200 truncate group-hover:text-white">
+                {pinnedMessage.senderName}: {pinnedMessage.text || pinnedMessage.card?.header?.title || l('[媒体/卡片]', '[Media/Card]')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePinMessage(null)}
+              title={l('取消置顶', 'Unpin')}
+              className="p-1 rounded text-amber-300/80 hover:text-white hover:bg-amber-500/20 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Group Members Drawer */}
         {showMembersPanel && activeChannel?.type === 'group' && (
           <div className="mx-3 md:mx-5 mt-3 rounded-xl border border-slate-800 bg-slate-900/95 p-3.5 md:p-4 space-y-3 shrink-0 max-h-[45vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-indigo-400" />
-                {l('群成员管理', 'Group Members')} — {localizeText(activeChannel.name)}
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              {editingGroupName ? (
+                <form onSubmit={handleRenameGroup} className="flex items-center gap-1.5 flex-1">
+                  <input
+                    autoFocus
+                    value={groupNameDraft}
+                    onChange={(e) => setGroupNameDraft(e.target.value)}
+                    maxLength={60}
+                    className="flex-1 rounded-lg bg-slate-950 border border-indigo-500 px-2.5 py-1 text-xs text-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="keep-white px-2.5 py-1 rounded-lg bg-indigo-600 text-xs text-white cursor-pointer"
+                  >
+                    {l('保存', 'Save')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingGroupName(false)}
+                    className="px-2 py-1 rounded-lg border border-slate-700 text-xs text-slate-400 cursor-pointer"
+                  >
+                    {l('取消', 'Cancel')}
+                  </button>
+                </form>
+              ) : (
+                <div className="text-xs font-semibold text-white flex items-center gap-1.5 min-w-0">
+                  <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="truncate">
+                    {l('群成员管理', 'Group Members')} — {localizeText(activeChannel.name)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupNameDraft(activeChannel.name);
+                      setEditingGroupName(true);
+                    }}
+                    title={l('修改群名称', 'Rename group')}
+                    className="p-1 rounded text-slate-400 hover:text-indigo-300 hover:bg-slate-800 cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
               <button
-                onClick={() => setShowMembersPanel(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                onClick={() => {
+                  setShowMembersPanel(false);
+                  setEditingGroupName(false);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3569,7 +3925,20 @@ export function ImView({
               </button>
             </div>
           )}
-          {messages.length === 0 && (
+          {messages.length === 0 && loadingChannelMsgs && (
+            <div className="space-y-4 py-4 animate-pulse">
+              {[1, 2, 3].map((k) => (
+                <div key={k} className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-slate-800/80 shrink-0" />
+                  <div className="space-y-2 flex-1 max-w-md">
+                    <div className="h-3 w-24 rounded bg-slate-800/80" />
+                    <div className="h-10 w-full rounded-2xl bg-slate-900 border border-slate-800/70" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {messages.length === 0 && !loadingChannelMsgs && (
             <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 space-y-2">
               <div
                 className={`keep-white w-12 h-12 rounded-2xl flex items-center justify-center text-base font-bold text-white ${
@@ -4474,6 +4843,24 @@ export function ImView({
                 <span>{l('复制消息', 'Copy Message')}</span>
               </button>
             )}
+
+            {/* Pin / Unpin message as channel banner */}
+            <button
+              type="button"
+              onClick={() => {
+                const isPinned = pinnedMessage?.id === contextMenu.msg.id;
+                setContextMenu(null);
+                void handlePinMessage(isPinned ? null : contextMenu.msg.id);
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
+            >
+              <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                {pinnedMessage?.id === contextMenu.msg.id
+                  ? l('取消置顶消息', 'Unpin Message')
+                  : l('置顶消息', 'Pin Message')}
+              </span>
+            </button>
 
             {/* Forward to Colleague / Group */}
             <button

@@ -932,6 +932,20 @@ export const calendarPlugin = definePlugin({
         payload.description !== undefined ? String(payload.description).trim() : cur.description;
       const startAt = payload.startAt ? new Date(String(payload.startAt)).toISOString() : cur.startAt;
       const endAt = payload.endAt ? new Date(String(payload.endAt)).toISOString() : cur.endAt;
+      if (new Date(endAt).getTime() <= new Date(startAt).getTime()) {
+        throw new Error('结束时间必须晚于开始时间 / End time must be after start time');
+      }
+      const allDay = payload.allDay !== undefined ? Boolean(payload.allDay) : cur.allDay;
+      const reminderMinutes =
+        payload.reminderMinutes !== undefined
+          ? Math.max(0, Math.min(10080, Number(payload.reminderMinutes) || 0))
+          : cur.reminderMinutes;
+      const recurrenceRule =
+        payload.recurrenceRule !== undefined
+          ? payload.recurrenceRule
+            ? String(payload.recurrenceRule).trim()
+            : null
+          : cur.recurrenceRule;
       const location = payload.location !== undefined ? String(payload.location).trim() : cur.location;
       const color = payload.color !== undefined ? String(payload.color).trim() : cur.color;
       const attendees = Array.isArray(payload.attendeeIds)
@@ -941,10 +955,24 @@ export const calendarPlugin = definePlugin({
       const updatedRows = await ctx.db.query<EventRow>(
         `UPDATE calendar_events
          SET title = $1, description = $2, start_at = $3, end_at = $4,
-             location = $5, color = $6, attendees_json = $7, updated_at = NOW()
-         WHERE id = $8 AND workspace_id = $9
+             all_day = $5, reminder_minutes = $6, recurrence_rule = $7,
+             location = $8, color = $9, attendees_json = $10, updated_at = NOW()
+         WHERE id = $11 AND workspace_id = $12
          RETURNING *`,
-        [title, description, startAt, endAt, location, color, JSON.stringify(attendees), eventId, principal.workspaceId]
+        [
+          title,
+          description,
+          startAt,
+          endAt,
+          allDay,
+          reminderMinutes,
+          recurrenceRule,
+          location,
+          color,
+          JSON.stringify(attendees),
+          eventId,
+          principal.workspaceId,
+        ]
       );
       const updated = rowToEvent(updatedRows[0]!);
       if (updated.cardId && updated.channelId) {
@@ -955,6 +983,7 @@ export const calendarPlugin = definePlugin({
             .catch(() => {});
         }
       }
+      await ctx.scheduler.cancel(`reminder:${eventId}`, principal.workspaceId).catch(() => {});
       await scheduleReminderForEvent(updated);
       ctx.events.publish('calendar.updated', { action: 'update', eventId });
       return { event: updated };

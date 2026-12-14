@@ -1,0 +1,63 @@
+{
+  "fps": 30,
+  "fade": 0.4,
+  "totalDuration": 35.4,
+  "intro": {
+    "start": 0,
+    "end": 3.4
+  },
+  "chapters": [
+    {
+      "key": "workbench",
+      "num": "01",
+      "start": 3,
+      "zoomStart": 3.8,
+      "zoomPeak": 4.9,
+      "end": 8.2
+    },
+    {
+      "key": "im",
+      "num": "02",
+      "start": 7.8,
+      "zoomStart": 8.6,
+      "zoomPeak": 9.7,
+      "end": 13
+    },
+    {
+      "key": "docs",
+      "num": "03",
+      "start": 12.6,
+      "zoomStart": 13.4,
+      "zoomPeak": 14.5,
+      "end": 17.8
+    },
+    {
+      "key": "meetings-qr",
+      "num": "04",
+      "start": 17.4,
+      "zoomStart": 18.2,
+      "zoomPeak": 19.3,
+      "end": 22.6
+    },
+    {
+      "key": "openclaw",
+      "num": "05",
+      "start": 22.2,
+      "zoomStart": 23,
+      "zoomPeak": 24.1,
+      "end": 27.4
+    },
+    {
+      "key": "studio",
+      "num": "06",
+      "start": 27,
+      "zoomStart": 27.8,
+      "zoomPeak": 28.9,
+      "end": 32.2
+    }
+  ],
+  "outro": {
+    "start": 31.8,
+    "end": 35.4
+  }
+}

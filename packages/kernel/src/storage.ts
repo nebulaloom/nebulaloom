@@ -16,6 +16,7 @@ export interface StoredBlobMeta {
   createdAt: string;
   signedPath: string;
   storageBackend?: 'db' | 'local-fs' | 's3';
+  accessScope?: 'workspace' | 'private';
 }
 
 export interface StoredBlobWithData extends StoredBlobMeta {
@@ -59,6 +60,7 @@ interface BlobRow extends Record<string, unknown> {
   data_base64: string;
   storage_backend?: string | null;
   storage_key?: string | null;
+  access_scope?: string | null;
   uploaded_by: string;
   created_at: Date | string;
 }
@@ -668,6 +670,7 @@ export class BlobStorageService {
     mimeType?: string;
     data: Buffer;
     principal: Principal;
+    accessScope?: 'workspace' | 'private';
   }): Promise<StoredBlobMeta> {
     if (input.data.length === 0) {
       throw new Error('Cannot store empty file');
@@ -705,10 +708,11 @@ export class BlobStorageService {
       dataBase64 = input.data.toString('base64');
     }
 
+    const accessScope = input.accessScope === 'private' ? 'private' : 'workspace';
     const rows = await this.db.coreQuery<BlobRow>(
       `INSERT INTO core_storage_blobs
-       (id, workspace_id, filename, mime_type, size_bytes, sha256, data_base64, storage_backend, storage_key, uploaded_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       (id, workspace_id, filename, mime_type, size_bytes, sha256, data_base64, storage_backend, storage_key, access_scope, uploaded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        RETURNING *`,
       [
         id,
@@ -720,6 +724,7 @@ export class BlobStorageService {
         dataBase64,
         storageBackend,
         storageKey,
+        accessScope,
         input.principal.id,
       ]
     );
@@ -728,11 +733,18 @@ export class BlobStorageService {
 
   async getObjectMeta(blobId: string): Promise<StoredBlobMeta | null> {
     const rows = await this.db.coreQuery<BlobRow>(
-      `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, uploaded_by, created_at
+      `SELECT id, workspace_id, filename, mime_type, size_bytes, sha256, storage_backend, storage_key, access_scope, uploaded_by, created_at
        FROM core_storage_blobs WHERE id = $1`,
       [blobId]
     );
     return rows[0] ? this.toMeta(rows[0]) : null;
+  }
+
+  async setAccessScope(blobId: string, scope: 'workspace' | 'private'): Promise<void> {
+    await this.db.coreQuery(
+      `UPDATE core_storage_blobs SET access_scope = $1 WHERE id = $2`,
+      [scope === 'private' ? 'private' : 'workspace', blobId]
+    );
   }
 
   async getDirectDownloadUrl(blobId: string, expiresSec = 300): Promise<string | null> {
@@ -835,6 +847,7 @@ export class BlobStorageService {
       createdAt: typeof row.created_at === 'string' ? row.created_at : row.created_at.toISOString(),
       signedPath: `/api/storage/files/${encodeURIComponent(row.id)}?sig=${encodeURIComponent(token)}`,
       storageBackend: backend,
+      accessScope: row.access_scope === 'private' ? 'private' : 'workspace',
     };
   }
 }

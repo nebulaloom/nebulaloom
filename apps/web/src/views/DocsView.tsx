@@ -32,12 +32,15 @@ import {
   Search,
   Share2,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
 import { apiRequest, invokePluginAction, resolveMediaUrl } from '../api';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { escapeHtml, markdownToHtml, needsMarkdownReRender, sanitizeDocHtml } from '../lib/doc-markdown';
 import {
   DocMetadataFooter,
@@ -86,6 +89,7 @@ interface DocRecord {
   canManageShare?: boolean;
   isExternalShare?: boolean;
   originWorkspaceId?: string;
+  starred?: boolean;
   updatedByName: string;
   createdAt: string;
   updatedAt: string;
@@ -151,12 +155,52 @@ function DocTypeIcon({ type }: { type: DocType }) {
   return <FileText className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
 }
 
+function buildLineDiff(oldText: string, newText: string): Array<{ kind: 'same' | 'del' | 'add'; line: string }> {
+  const a = (oldText || '').split('\n');
+  const b = (newText || '').split('\n');
+  // Bounded LCS diff for instant browser rendering on typical docs
+  if (a.length * b.length > 160_000) {
+    return [
+      ...a.slice(0, 200).map((line) => ({ kind: 'del' as const, line })),
+      ...b.slice(0, 200).map((line) => ({ kind: 'add' as const, line })),
+    ];
+  }
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const out: Array<{ kind: 'same' | 'del' | 'add'; line: string }> = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({ kind: 'same', line: a[i]! });
+      i++;
+      j++;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push({ kind: 'del', line: a[i]! });
+      i++;
+    } else {
+      out.push({ kind: 'add', line: b[j]! });
+      j++;
+    }
+  }
+  while (i < m) out.push({ kind: 'del', line: a[i++]! });
+  while (j < n) out.push({ kind: 'add', line: b[j++]! });
+  return out;
+}
+
 export function DocsView({
   initialDocId,
   currentUserId,
   isActive = true,
   realtimeTick = 0,
   lastRealtimeEvent = null,
+  onNavigate,
   onToast,
 }: {
   initialDocId?: string;
@@ -164,6 +208,7 @@ export function DocsView({
   isActive?: boolean;
   realtimeTick?: number;
   lastRealtimeEvent?: { topic: string; payload: unknown; seq: number } | null;
+  onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l, locale, isEn, localizeText } = useI18n();
@@ -191,6 +236,15 @@ export function DocsView({
     }>
   >([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 220);
+  const [starredOnly, setStarredOnly] = useState(false);
+  const workspaceLoadSeqRef = useRef(0);
+  const docDetailSeqRef = useRef(0);
+  const [diffRevision, setDiffRevision] = useState<DocRevision | null>(null);
+  const [confirmRestoreRev, setConfirmRestoreRev] = useState<DocRevision | null>(null);
+  const [confirmDeleteDocOpen, setConfirmDeleteDocOpen] = useState(false);
+  const [pendingSwitchDocId, setPendingSwitchDocId] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [activeDoc, setActiveDoc] = useState<DocRecord | null>(null);
   const [revisions, setRevisions] = useState<DocRevision[]>([]);
@@ -323,6 +377,7 @@ export function DocsView({
   };
 
   const loadDocDetail = async (docId: string) => {
+    const seq = ++docDetailSeqRef.current;
     type DocDetailPayload = {
       doc: DocRecord;
       docUri?: string;
@@ -345,6 +400,7 @@ export function DocsView({
     const cached =
       readMemoryCache<DocDetailPayload>(`docs:detail:${docId}`, currentUserId) ??
       (await readPersistentCache<DocDetailPayload>(`docs:detail:${docId}`, currentUserId));
+    if (docDetailSeqRef.current !== seq) return;
     if (cached) {
       applyDocPayload(cached);
     }
@@ -352,6 +408,7 @@ export function DocsView({
     try {
       const res = await invokePluginAction<DocDetailPayload>('official.docs', 'get_doc', { docId });
       writePersistentCache(`docs:detail:${docId}`, res.result, currentUserId);
+      if (docDetailSeqRef.current !== seq) return;
       const isSameUnchangedVersion =
         cached &&
         cached.doc.id === res.result.doc.id &&
@@ -359,21 +416,24 @@ export function DocsView({
         cached.doc.updatedAt === res.result.doc.updatedAt;
       applyDocPayload(res.result, { preserveEdits: Boolean(isSameUnchangedVersion) });
     } catch (err) {
-      if (!cached) {
+      if (docDetailSeqRef.current === seq && !cached) {
         onToast(err instanceof Error ? err.message : String(err), 'error');
       }
     }
   };
 
-  const loadWorkspace = async (spaceOverride?: string, queryOverride?: string) => {
+  const loadWorkspace = async (spaceOverride?: string, queryOverride?: string, starredOverride?: boolean) => {
     const sp = spaceOverride !== undefined ? spaceOverride : activeSpaceId;
-    const q = queryOverride !== undefined ? queryOverride : searchQuery;
+    const q = queryOverride !== undefined ? queryOverride : debouncedSearchQuery;
+    const starOnly = starredOverride !== undefined ? starredOverride : starredOnly;
+    const seq = ++workspaceLoadSeqRef.current;
     try {
       const [spRes, docRes, extRes] = await Promise.all([
         invokePluginAction<{ spaces: DocSpace[] }>('official.docs', 'list_spaces'),
         invokePluginAction<{ docs: DocRecord[] }>('official.docs', 'list_docs', {
           spaceId: sp || undefined,
           query: q || undefined,
+          starredOnly: starOnly || undefined,
         }),
         invokePluginAction<{
           docs: Array<{
@@ -387,12 +447,13 @@ export function DocsView({
           }>;
         }>('official.docs', 'list_shared_with_me_external').catch(() => null),
       ]);
+      if (workspaceLoadSeqRef.current !== seq) return;
       setSpaces(spRes.result.spaces);
       setDocs(docRes.result.docs);
       if (extRes?.result?.docs) {
         setExternalSharedDocs(extRes.result.docs);
       }
-      if (!sp && !q) {
+      if (!sp && !q && !starOnly) {
         writeHotCache(
           'docs:workspace',
           { spaces: spRes.result.spaces, docs: docRes.result.docs },
@@ -407,13 +468,73 @@ export function DocsView({
         void loadDocDetail(target.id);
       }
     } catch (err) {
+      if (workspaceLoadSeqRef.current !== seq) return;
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
   useEffect(() => {
-    void loadWorkspace();
-  }, []);
+    void loadWorkspace(activeSpaceId, debouncedSearchQuery, starredOnly);
+  }, [activeSpaceId, debouncedSearchQuery, starredOnly]);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const onDown = (ev: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(ev.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setShowExportMenu(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [showExportMenu]);
+
+  const requestOpenDoc = (docId: string) => {
+    if (activeDoc?.id === docId) {
+      // Cancel any in-flight switch to another doc (A -> B -> A fast-switch race!)
+      docDetailSeqRef.current += 1;
+      return;
+    }
+    if (dirty) {
+      setPendingSwitchDocId(docId);
+      return;
+    }
+    void loadDocDetail(docId);
+  };
+
+  const handleToggleStar = async (docId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const res = await invokePluginAction<{ docId: string; starred: boolean }>('official.docs', 'toggle_star', {
+        docId,
+      });
+      setDocs((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, starred: res.result.starred } : d))
+      );
+      if (activeDoc?.id === docId) {
+        setActiveDoc((prev) => (prev ? { ...prev, starred: res.result.starred } : prev));
+      }
+      onToast(res.result.starred ? l('已收藏该文档', 'Starred document') : l('已取消收藏', 'Unstarred document'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    try {
+      await invokePluginAction('official.docs', 'delete_comment', { commentId });
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      onToast(l('已删除批注', 'Comment deleted'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
 
   useEffect(() => {
     if (initialDocId) void loadDocDetail(initialDocId);
@@ -857,23 +978,16 @@ export function DocsView({
     }
   };
 
-  const handleRestore = async (rev: DocRevision) => {
+  const executeRestoreRevision = async (rev: DocRevision) => {
     if (!activeDoc) return;
-    if (
-      !window.confirm(
-        l(
-          `确认回滚恢复至 v${rev.version} 的内容？（会创建新版本，历史不会丢失）`,
-          `Restore content from v${rev.version}? (A new revision will be created; history is preserved.)`
-        )
-      )
-    )
-      return;
     try {
       const res = await invokePluginAction<{ doc: DocRecord; revisions: DocRevision[] }>(
         'official.docs',
         'restore_revision',
         { docId: activeDoc.id, revisionId: rev.id }
       );
+      setConfirmRestoreRev(null);
+      setDiffRevision(null);
       await loadDocDetail(res.result.doc.id);
       await loadWorkspace();
       onToast(
@@ -887,20 +1001,17 @@ export function DocsView({
     }
   };
 
-  const handleDeleteDoc = async () => {
+  const handleRestore = (rev: DocRevision) => {
+    setConfirmRestoreRev(rev);
+  };
+
+  const executeDeleteDoc = async () => {
     if (!activeDoc) return;
-    if (
-      !window.confirm(
-        l(
-          `确认永久删除「${localizeText(activeDoc.title)}」及其历史快照吗？`,
-          `Permanently delete "${localizeText(activeDoc.title)}" and all its revision history?`
-        )
-      )
-    )
-      return;
     try {
       await invokePluginAction('official.docs', 'delete_doc', { docId: activeDoc.id });
+      setConfirmDeleteDocOpen(false);
       setActiveDoc(null);
+      setDirty(false);
       setRevisions([]);
       setComments([]);
       await loadWorkspace();
@@ -908,6 +1019,11 @@ export function DocsView({
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     }
+  };
+
+  const handleDeleteDoc = () => {
+    if (!activeDoc) return;
+    setConfirmDeleteDocOpen(true);
   };
 
   // Build collapsible nested document-directory tree (every doc can contain child docs)
@@ -1240,38 +1356,58 @@ export function DocsView({
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                void loadWorkspace(activeSpaceId, e.target.value);
-              }}
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={l('搜文档、Excel 表格、PDF...', 'Search docs, sheets, PDFs...')}
-              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
+              className="w-full pl-8 pr-6 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap gap-1">
             <button
+              type="button"
               onClick={() => {
+                setStarredOnly(false);
                 setActiveSpaceId('');
-                void loadWorkspace('', searchQuery);
               }}
               className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
-                activeSpaceId === ''
-                  ? 'bg-indigo-600 text-white'
+                activeSpaceId === '' && !starredOnly
+                  ? 'bg-indigo-600 text-white keep-white'
                   : 'bg-slate-800/80 text-slate-400 hover:text-white'
               }`}
             >
               {l('全部', 'All')}
             </button>
+            <button
+              type="button"
+              onClick={() => setStarredOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                starredOnly
+                  ? 'bg-amber-500/25 border border-amber-500/50 text-amber-200'
+                  : 'bg-slate-800/80 text-slate-400 hover:text-amber-300'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${starredOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+              {l('收藏', 'Starred')}
+            </button>
             {spaces.map((sp) => (
               <button
                 key={sp.id}
+                type="button"
                 onClick={() => {
+                  setStarredOnly(false);
                   setActiveSpaceId(sp.id);
-                  void loadWorkspace(sp.id, searchQuery);
                 }}
                 className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
-                  activeSpaceId === sp.id
-                    ? 'bg-indigo-600 text-white'
+                  activeSpaceId === sp.id && !starredOnly
+                    ? 'bg-indigo-600 text-white keep-white'
                     : 'bg-slate-800/80 text-slate-400 hover:text-white'
                 }`}
               >
@@ -1368,7 +1504,7 @@ export function DocsView({
                 </button>
 
                 <button
-                  onClick={() => void loadDocDetail(doc.id)}
+                  onClick={() => requestOpenDoc(doc.id)}
                   className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-2 ${
                     isSelected
                       ? 'bg-indigo-600/20 border border-indigo-500/40 text-white'
@@ -1389,6 +1525,18 @@ export function DocsView({
                       v{doc.version} · {localizeText(doc.updatedByName)}
                     </div>
                   </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => void handleToggleStar(doc.id, e)}
+                  title={doc.starred ? l('取消收藏', 'Unstar') : l('收藏文档', 'Star document')}
+                  className={`p-1 rounded shrink-0 cursor-pointer transition ${
+                    doc.starred
+                      ? 'text-amber-400 opacity-100'
+                      : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:text-amber-300'
+                  }`}
+                >
+                  <Star className={`w-3 h-3 ${doc.starred ? 'fill-amber-400' : ''}`} />
                 </button>
 
                 <button
@@ -1650,7 +1798,7 @@ export function DocsView({
                 )}
 
                 {/* Export Dropdown (Word / Excel / PDF / Markdown) */}
-                <div className="relative shrink-0">
+                <div ref={exportMenuRef} className="relative shrink-0">
                   <button
                     onClick={() => setShowExportMenu((v) => !v)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
@@ -2124,24 +2272,37 @@ export function DocsView({
                         <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">{c.content}</p>
                         <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
                           <span>{new Date(c.createdAt).toLocaleString()}</span>
-                          <button
-                            onClick={() => void handleToggleResolve(c)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
-                              c.resolved
-                                ? 'bg-slate-800 text-slate-300'
-                                : 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/35'
-                            }`}
-                          >
-                            {c.resolved ? (
-                              <>
-                                <CheckCircle2 className="w-3 h-3" /> {l('已解决', 'Resolved')}
-                              </>
-                            ) : (
-                              <>
-                                <Check className="w-3 h-3" /> {l('标记已解决', 'Resolve')}
-                              </>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleResolve(c)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
+                                c.resolved
+                                  ? 'bg-slate-800 text-slate-300'
+                                  : 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/35'
+                              }`}
+                            >
+                              {c.resolved ? (
+                                <>
+                                  <CheckCircle2 className="w-3 h-3" /> {l('已解决', 'Resolved')}
+                                </>
+                              ) : (
+                                <>
+                                  <Check className="w-3 h-3" /> {l('标记已解决', 'Resolve')}
+                                </>
+                              )}
+                            </button>
+                            {(c.authorId === currentUserId || activeDoc.canManageShare) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteComment(c.id)}
+                                title={l('删除批注', 'Delete comment')}
+                                className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
                             )}
-                          </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -2224,9 +2385,17 @@ export function DocsView({
                       </div>
                     ) : (
                       linkedEntities.map((lk) => (
-                        <div
+                        <button
                           key={lk.id}
-                          className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 space-y-1"
+                          type="button"
+                          onClick={() => {
+                            if (lk.preview?.route && onNavigate) onNavigate(lk.preview.route);
+                          }}
+                          className={`w-full text-left rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 space-y-1 transition ${
+                            lk.preview?.route && onNavigate
+                              ? 'hover:border-indigo-500/50 hover:bg-slate-900 cursor-pointer'
+                              : ''
+                          }`}
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="text-xs font-medium text-white truncate">
@@ -2245,7 +2414,7 @@ export function DocsView({
                           {lk.preview?.badge && (
                             <div className="text-[10px] text-indigo-300">{lk.preview.badge}</div>
                           )}
-                        </div>
+                        </button>
                       ))
                     )}
                   </div>
@@ -2287,14 +2456,24 @@ export function DocsView({
                         {l('作者：', 'Author: ')}
                         {localizeText(rev.authorName)}
                       </div>
-                      {rev.version !== activeDoc.version && (
+                      <div className="flex items-center gap-1.5 mt-1">
                         <button
-                          onClick={() => void handleRestore(rev)}
-                          className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                          type="button"
+                          onClick={() => setDiffRevision(rev)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-[11px] text-sky-300 cursor-pointer"
                         >
-                          <RotateCcw className="w-3 h-3" /> {l('回滚到此版本', 'Restore Version')}
+                          {l('预览对比', 'Diff')}
                         </button>
-                      )}
+                        {rev.version !== activeDoc.version && (
+                          <button
+                            type="button"
+                            onClick={() => handleRestore(rev)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" /> {l('回滚', 'Restore')}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </aside>
@@ -2347,6 +2526,121 @@ export function DocsView({
           onToast={onToast}
         />
       )}
+
+      {/* Safe Pure-Text Revision Preview & Diff Modal */}
+      {diffRevision && activeDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDiffRevision(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[85vh] rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-white">
+                  {l(`版本对比：v${diffRevision.version} vs 当前草稿`, `Diff: v${diffRevision.version} vs Current`)}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {localizeText(diffRevision.authorName)} · {new Date(diffRevision.createdAt).toLocaleString()}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {diffRevision.version !== activeDoc.version && (
+                  <button
+                    type="button"
+                    onClick={() => handleRestore(diffRevision)}
+                    className="keep-white inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> {l('回滚到此版本', 'Restore v' + diffRevision.version)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDiffRevision(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed space-y-0.5 bg-slate-950/80">
+              {buildLineDiff(diffRevision.contentMd || '', editMd || activeDoc.contentMd || '').map((entry, idx) => (
+                <div
+                  key={idx}
+                  className={`px-2 py-0.5 rounded whitespace-pre-wrap break-words ${
+                    entry.kind === 'add'
+                      ? 'bg-emerald-500/15 text-emerald-200'
+                      : entry.kind === 'del'
+                        ? 'bg-rose-500/15 text-rose-200'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  <span className="inline-block w-4 select-none opacity-70">
+                    {entry.kind === 'add' ? '+' : entry.kind === 'del' ? '-' : ' '}
+                  </span>
+                  {entry.line || ' '}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(confirmRestoreRev)}
+        title={
+          confirmRestoreRev
+            ? l(`确认回滚至 v${confirmRestoreRev.version}？`, `Restore version v${confirmRestoreRev.version}?`)
+            : ''
+        }
+        description={l(
+          '回滚会创建一条新版本快照，不会覆盖或丢失现有历史记录。',
+          'Restoring creates a new revision snapshot without losing existing history.'
+        )}
+        confirmLabel={l('确认回滚', 'Restore')}
+        tone="warning"
+        onConfirm={() => {
+          if (confirmRestoreRev) void executeRestoreRevision(confirmRestoreRev);
+        }}
+        onCancel={() => setConfirmRestoreRev(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteDocOpen}
+        title={l('确认永久删除该文档？', 'Permanently delete document?')}
+        description={
+          activeDoc
+            ? l(
+                `删除「${localizeText(activeDoc.title)}」后将同时移除其全部历史快照与批注，不可恢复。`,
+                `Deleting "${localizeText(activeDoc.title)}" permanently removes all revision history and comments.`
+              )
+            : ''
+        }
+        confirmLabel={l('永久删除', 'Delete')}
+        tone="danger"
+        onConfirm={() => void executeDeleteDoc()}
+        onCancel={() => setConfirmDeleteDocOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingSwitchDocId)}
+        title={l('当前文档有未保存的修改', 'Unsaved changes in current document')}
+        description={l(
+          '切换文档将放弃当前未保存的编辑内容。建议先点击「保存」再切换。',
+          'Switching documents will discard your unsaved edits. Save first or continue anyway.'
+        )}
+        confirmLabel={l('放弃修改并切换', 'Discard & Switch')}
+        tone="warning"
+        onConfirm={() => {
+          const targetId = pendingSwitchDocId;
+          setPendingSwitchDocId(null);
+          setDirty(false);
+          if (targetId) void loadDocDetail(targetId);
+        }}
+        onCancel={() => setPendingSwitchDocId(null)}
+      />
     </div>
   );
 }

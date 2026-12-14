@@ -121,6 +121,8 @@ export function RichDocEditor({
   const [mode, setMode] = useState<DocEditMode>('rich');
   const [showOutline, setShowOutline] = useState(false);
   const [activePopover, setActivePopover] = useState<'none' | 'link' | 'image' | 'callout' | 'code'>('none');
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkText, setLinkText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -535,8 +537,82 @@ export function RichDocEditor({
     }
   };
 
-  // Handle Tab / Shift+Tab indentation and Cmd/Ctrl+S save in Markdown textarea
+  const slashCommands = useMemo(
+    () => [
+      { id: 'h1', label: l('一级标题 (H1)', 'Heading 1'), hint: '#', run: () => handleHeading(1) },
+      { id: 'h2', label: l('二级标题 (H2)', 'Heading 2'), hint: '##', run: () => handleHeading(2) },
+      { id: 'h3', label: l('三级标题 (H3)', 'Heading 3'), hint: '###', run: () => handleHeading(3) },
+      { id: 'task', label: l('任务勾选清单', 'Task Checklist'), hint: '- [ ]', run: () => handleList('task') },
+      { id: 'table', label: l('表格 (3×3)', 'Markdown Table'), hint: '| |', run: () => handleInsertTable() },
+      { id: 'callout', label: l('提示高亮块 (NOTE)', 'Callout Block'), hint: '[!NOTE]', run: () => handleInsertCallout('NOTE') },
+      { id: 'code', label: l('代码块', 'Code Block'), hint: '```', run: () => handleInsertCodeBlock('ts') },
+      { id: 'mermaid', label: l('Mermaid 流程图', 'Mermaid Diagram'), hint: 'mermaid', run: () => handleInsertCodeBlock('mermaid') },
+      { id: 'math', label: l('LaTeX 数学公式', 'LaTeX Math Block'), hint: '$$', run: () => handleInsertMath() },
+      { id: 'hr', label: l('分割线', 'Divider'), hint: '---', run: () => handleInsertHr() },
+    ],
+    [l, mode, effectiveMarkdown]
+  );
+
+  const executeSlashCommand = (idx: number) => {
+    const cmd = slashCommands[idx];
+    setSlashOpen(false);
+    setSlashIndex(0);
+    if (!cmd) return;
+    if (mode === 'rich') {
+      // Remove the just-typed '/' trigger character if immediately before caret
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+          const txtNode = range.startContainer as Text;
+          if (txtNode.data[range.startOffset - 1] === '/') {
+            txtNode.deleteData(range.startOffset - 1, 1);
+          }
+        }
+      }
+      saveRichSelection();
+    } else if (textareaRef.current) {
+      const el = textareaRef.current;
+      const pos = el.selectionStart;
+      if (pos > 0 && effectiveMarkdown[pos - 1] === '/') {
+        const cleaned = effectiveMarkdown.slice(0, pos - 1) + effectiveMarkdown.slice(pos);
+        emitFromMarkdown(cleaned);
+        window.requestAnimationFrame(() => el.setSelectionRange(pos - 1, pos - 1));
+      }
+    }
+    window.requestAnimationFrame(() => cmd.run());
+  };
+
+  // Handle Tab / Shift+Tab indentation, '/' slash palette, and Cmd/Ctrl+S save in Markdown textarea
   const handleMarkdownKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashCommands.length) % slashCommands.length);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeSlashCommand(slashIndex);
+        return;
+      }
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        setSlashOpen(false);
+      }
+    }
+    if (!readOnly && (e.key === '/' || (e.code === 'Slash' && !e.shiftKey)) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const el = e.currentTarget;
+      const before = el.selectionStart > 0 ? effectiveMarkdown[el.selectionStart - 1] : '\n';
+      if (!before || before === '\n' || before === ' ') {
+        setSlashIndex(0);
+        setSlashOpen(true);
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       onSave?.();
@@ -655,6 +731,31 @@ export function RichDocEditor({
   };
 
   const handleRichKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (slashOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashCommands.length) % slashCommands.length);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeSlashCommand(slashIndex);
+        return;
+      }
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        setSlashOpen(false);
+      }
+    }
+    if (!readOnly && (e.key === '/' || (e.code === 'Slash' && !e.shiftKey)) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      saveRichSelection();
+      setSlashIndex(0);
+      setSlashOpen(true);
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       onSave?.();
@@ -1044,10 +1145,48 @@ export function RichDocEditor({
       )}
 
       {/* Main Editor Body + Optional Outline Sidebar */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Document Outline Drawer */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Slash Command Quick Insert Palette */}
+        {slashOpen && !readOnly && (
+          <div
+            role="menu"
+            className="absolute left-6 top-3 z-30 w-64 rounded-xl border border-indigo-500/40 bg-slate-900/98 backdrop-blur-xl shadow-2xl p-1.5 space-y-0.5"
+          >
+            <div className="px-2 py-1 flex items-center justify-between text-[10px] text-slate-400 border-b border-slate-800 mb-1">
+              <span>{l('/ 快捷插入块（↑↓ 选择 · Enter 插入）', '/ Insert Block (↑↓ · Enter)')}</span>
+              <button
+                type="button"
+                onClick={() => setSlashOpen(false)}
+                className="text-slate-500 hover:text-white cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            {slashCommands.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                type="button"
+                onMouseDown={(ev) => {
+                  ev.preventDefault();
+                  executeSlashCommand(idx);
+                }}
+                onMouseEnter={() => setSlashIndex(idx)}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer transition ${
+                  slashIndex === idx
+                    ? 'bg-indigo-600/30 text-white border border-indigo-500/40'
+                    : 'text-slate-300 hover:bg-slate-800 border border-transparent'
+                }`}
+              >
+                <span>{cmd.label}</span>
+                <span className="text-[10px] font-mono text-slate-500">{cmd.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Document Outline Drawer (overlay below lg so editor stays spacious) */}
         {showOutline && (
-          <aside className="w-52 lg:w-60 border-r border-slate-800 bg-slate-900/50 flex flex-col shrink-0 overflow-hidden">
+          <aside className="absolute inset-y-0 left-0 z-20 lg:static w-56 lg:w-60 shadow-2xl lg:shadow-none border-r border-slate-800 bg-slate-900/95 lg:bg-slate-900/50 backdrop-blur flex flex-col shrink-0 overflow-hidden">
             <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-[11px] font-semibold text-slate-300">
               <span>{l('文档目录大纲', 'Document Outline')}</span>
               <button type="button" onClick={() => setShowOutline(false)} className="text-slate-500 hover:text-white cursor-pointer">
@@ -1086,7 +1225,25 @@ export function RichDocEditor({
                 ref={editorRef}
                 contentEditable={!readOnly}
                 suppressContentEditableWarning
-                onInput={emitFromRichDom}
+                onInput={() => {
+                  emitFromRichDom();
+                  if (!readOnly) {
+                    const sel = window.getSelection();
+                    if (sel && sel.rangeCount > 0) {
+                      const r = sel.getRangeAt(0);
+                      if (r.startContainer.nodeType === Node.TEXT_NODE && r.startOffset > 0) {
+                        const txt = r.startContainer.textContent ?? '';
+                        const ch = txt[r.startOffset - 1];
+                        const prev = r.startOffset >= 2 ? txt[r.startOffset - 2] : '\n';
+                        if (ch === '/' && (!prev || prev === '\n' || prev === ' ' || prev === '\u00A0')) {
+                          saveRichSelection();
+                          setSlashIndex(0);
+                          setSlashOpen(true);
+                        }
+                      }
+                    }
+                  }
+                }}
                 onBlur={saveRichSelection}
                 onClick={handleRichClick}
                 onPaste={handleRichPaste}
@@ -1112,7 +1269,18 @@ export function RichDocEditor({
                 ref={textareaRef}
                 readOnly={readOnly}
                 value={effectiveMarkdown}
-                onChange={(e) => emitFromMarkdown(e.target.value)}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const pos = e.target.selectionStart ?? nextVal.length;
+                  if (!readOnly && nextVal.length === effectiveMarkdown.length + 1 && pos > 0 && nextVal[pos - 1] === '/') {
+                    const prev = pos >= 2 ? nextVal[pos - 2] : '\n';
+                    if (!prev || prev === '\n' || prev === ' ') {
+                      setSlashIndex(0);
+                      setSlashOpen(true);
+                    }
+                  }
+                  emitFromMarkdown(nextVal);
+                }}
                 onKeyDown={handleMarkdownKeyDown}
                 spellCheck={false}
                 placeholder={l('输入标准 GFM Markdown…', 'Write GFM Markdown…')}
@@ -1143,7 +1311,18 @@ export function RichDocEditor({
                 ref={textareaRef}
                 readOnly={readOnly}
                 value={effectiveMarkdown}
-                onChange={(e) => emitFromMarkdown(e.target.value)}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const pos = e.target.selectionStart ?? nextVal.length;
+                  if (!readOnly && nextVal.length === effectiveMarkdown.length + 1 && pos > 0 && nextVal[pos - 1] === '/') {
+                    const prev = pos >= 2 ? nextVal[pos - 2] : '\n';
+                    if (!prev || prev === '\n' || prev === ' ') {
+                      setSlashIndex(0);
+                      setSlashOpen(true);
+                    }
+                  }
+                  emitFromMarkdown(nextVal);
+                }}
                 onKeyDown={handleMarkdownKeyDown}
                 spellCheck={false}
                 placeholder={l(

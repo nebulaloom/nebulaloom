@@ -238,6 +238,7 @@ function detectInitialRoute(): string {
     '/projects',
     '/im',
     '/docs',
+    '/base',
     '/calendar',
     '/mail',
     '/oa',
@@ -3631,6 +3632,7 @@ function AuthenticatedWorkspaceApp() {
                 isActive={routePath === '/docs'}
                 realtimeTick={realtimeTick}
                 lastRealtimeEvent={lastRealtimeEvent}
+                onNavigate={(r) => navigateTo(r)}
                 onToast={showToast}
               />
             </div>
@@ -3709,6 +3711,7 @@ function AuthenticatedWorkspaceApp() {
           {routePath === '/minutes' && (
             <MinutesView
               key={`min-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              initialMinuteId={routeParams.get('id') ?? undefined}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}
               onNavigate={(r) => navigateTo(r)}
@@ -3729,6 +3732,7 @@ function AuthenticatedWorkspaceApp() {
           {routePath === '/mail' && (
             <MailView
               key={`mail-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              initialMessageId={routeParams.get('msg') ?? undefined}
               bootstrap={bootstrap}
               realtimeTick={realtimeTick}
               onNavigate={(r) => navigateTo(r)}

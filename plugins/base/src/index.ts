@@ -1330,6 +1330,59 @@ export const basePlugin = definePlugin({
       return { field: nextField, table: await loadTable(principal.workspaceId, tableId) };
     });
 
+    ctx.actions.register('update_field', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'base.write');
+      const tableId = String(payload.tableId ?? '').trim();
+      const fieldId = String(payload.fieldId ?? '').trim();
+      const table = await loadTable(principal.workspaceId, tableId);
+      if (!table) throw new Error('多维表格不存在');
+      const idx = table.fields.findIndex((f) => f.id === fieldId);
+      if (idx < 0) throw new Error('字段不存在');
+      const prev = table.fields[idx]!;
+      const nextName = payload.name !== undefined ? String(payload.name).trim() || prev.name : prev.name;
+      const nextOptions = Array.isArray(payload.options)
+        ? (payload.options as BaseSelectOption[])
+            .map((o, i) => ({
+              value: String(o?.value ?? `opt_${i + 1}`).trim() || `opt_${i + 1}`,
+              label: String(o?.label ?? '').trim(),
+              color: String(o?.color ?? 'blue').trim() || 'blue',
+            }))
+            .filter((o) => o.label.length > 0)
+        : prev.options;
+      const nextField: BaseFieldDef = {
+        ...prev,
+        name: nextName,
+        required: payload.required !== undefined ? Boolean(payload.required) : prev.required,
+        options: nextOptions,
+        formula: payload.formula !== undefined ? String(payload.formula) : prev.formula,
+        unit: payload.unit !== undefined ? (payload.unit ? String(payload.unit) : undefined) : prev.unit,
+      };
+      const nextFields = table.fields.map((f, i) => (i === idx ? nextField : f));
+      await ctx.db.query(
+        'UPDATE base_tables SET fields_json = $1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
+        [JSON.stringify(nextFields), tableId, principal.workspaceId]
+      );
+      ctx.events.publish('base.updated', { action: 'field_updated', tableId, fieldId }, undefined, principal.workspaceId);
+      return { field: nextField, table: await loadTable(principal.workspaceId, tableId) };
+    });
+
+    ctx.actions.register('delete_field', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'base.write');
+      const tableId = String(payload.tableId ?? '').trim();
+      const fieldId = String(payload.fieldId ?? '').trim();
+      const table = await loadTable(principal.workspaceId, tableId);
+      if (!table) throw new Error('多维表格不存在');
+      if (table.fields.length <= 1) throw new Error('至少保留一个字段');
+      const nextFields = table.fields.filter((f) => f.id !== fieldId);
+      if (nextFields.length === table.fields.length) throw new Error('字段不存在');
+      await ctx.db.query(
+        'UPDATE base_tables SET fields_json = $1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
+        [JSON.stringify(nextFields), tableId, principal.workspaceId]
+      );
+      ctx.events.publish('base.updated', { action: 'field_deleted', tableId, fieldId }, undefined, principal.workspaceId);
+      return { ok: true, fieldId, table: await loadTable(principal.workspaceId, tableId) };
+    });
+
     ctx.actions.register('create_record', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'base.write');
       const tableId = String(payload.tableId ?? '').trim();
@@ -1616,8 +1669,11 @@ export const basePlugin = definePlugin({
       if (!table) throw new Error('多维表格不存在');
       const records = await loadTableRecords(principal.workspaceId, table, undefined, 500);
       const escapeCsv = (val: unknown) => {
-        const s = String(val ?? '');
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        let s = String(val ?? '');
+        // Guard against spreadsheet CSV formula injection (DDE / Excel formula eval):
+        // explicitly covers ASCII '-', Unicode minus '−' (U+2212), '=', '+', '@', leading whitespace + trigger, and control chars (\t, \r, \n)
+        if (/^[\t\r\n]/.test(s) || /^[ \t\r\n]*[=+\-\u2212@]/.test(s)) s = `'${s}`;
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
       const header = table.fields.map((f) => escapeCsv(f.name)).join(',');
       const lines = records.map((rec) =>
@@ -1629,6 +1685,97 @@ export const basePlugin = definePlugin({
         filename: `${table.name}.csv`,
         csv: `\uFEFF${[header, ...lines].join('\n')}`,
       };
+    });
+
+    ctx.actions.register('import_csv', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'base.write');
+      const tableId = String(payload.tableId ?? '').trim();
+      const rawCsv = String(payload.csv ?? '');
+      if (!rawCsv.trim()) throw new Error('CSV 内容为空');
+      if (rawCsv.length > 1_000_000) throw new Error('单次导入 CSV 不能超过 1MB');
+      const table = await loadTable(principal.workspaceId, tableId);
+      if (!table) throw new Error('多维表格不存在');
+
+      // RFC-4180 compliant parser supporting quoted commas & newlines
+      const text = rawCsv.replace(/^\uFEFF/, '');
+      const rows: string[][] = [];
+      let curRow: string[] = [];
+      let curCell = '';
+      let inQuotes = false;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i]!;
+        if (inQuotes) {
+          if (ch === '"' && text[i + 1] === '"') {
+            curCell += '"';
+            i++;
+          } else if (ch === '"') {
+            inQuotes = false;
+          } else {
+            curCell += ch;
+          }
+        } else if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          curRow.push(curCell);
+          curCell = '';
+        } else if (ch === '\r' || ch === '\n') {
+          if (ch === '\r' && text[i + 1] === '\n') i++;
+          curRow.push(curCell);
+          if (curRow.some((c) => c.trim().length > 0)) rows.push(curRow);
+          curRow = [];
+          curCell = '';
+        } else {
+          curCell += ch;
+        }
+      }
+      if (curCell.length > 0 || curRow.length > 0) {
+        curRow.push(curCell);
+        if (curRow.some((c) => c.trim().length > 0)) rows.push(curRow);
+      }
+      if (rows.length < 2) throw new Error('CSV 至少需要包含表头行和 1 行数据');
+      if (rows.length - 1 > 500) throw new Error('单次 CSV 导入最多支持 500 行记录');
+
+      const headers = rows[0]!.map((h) => h.trim().toLowerCase());
+      const writableFields = table.fields.filter((f) => f.type !== 'formula');
+      const colToField = headers.map((h) =>
+        writableFields.find((f) => f.name.trim().toLowerCase() === h || f.id.toLowerCase() === h) ?? null
+      );
+      if (!colToField.some(Boolean)) {
+        throw new Error('未匹配到任何有效列，请确保 CSV 表头与表格字段名一致');
+      }
+
+      let importedCount = 0;
+      for (let r = 1; r < rows.length; r++) {
+        const cells = rows[r]!;
+        const values: Record<string, unknown> = {};
+        for (let c = 0; c < colToField.length; c++) {
+          const field = colToField[c];
+          if (!field) continue;
+          const rawVal = (cells[c] ?? '').trim();
+          if (!rawVal) continue;
+          if ((field.type === 'select' || field.type === 'status') && field.options?.length) {
+            const matchedOpt = field.options.find(
+              (o) => o.value.toLowerCase() === rawVal.toLowerCase() || o.label.toLowerCase() === rawVal.toLowerCase()
+            );
+            values[field.id] = matchedOpt ? matchedOpt.value : rawVal;
+          } else if (field.type === 'url') {
+            if (/^https?:\/\//i.test(rawVal)) values[field.id] = rawVal;
+          } else {
+            values[field.id] = rawVal;
+          }
+        }
+        await insertRecordInternal({
+          workspaceId: principal.workspaceId,
+          table,
+          values,
+          actorId: principal.id,
+          actorName: principal.displayName,
+          principal,
+        });
+        importedCount++;
+      }
+      ctx.events.publish('base.updated', { action: 'csv_imported', tableId, count: importedCount }, undefined, principal.workspaceId);
+      return { importedCount, tableId };
     });
 
     // ─── AI Tools ───

@@ -2238,6 +2238,7 @@ export async function createNebulaLoomServer(
       let filename = '';
       let mimeType: string | undefined;
       let data: Buffer;
+      let accessScope: 'workspace' | 'private' = 'workspace';
 
       if (contentType.includes('multipart/form-data')) {
         const form = await c.req.formData();
@@ -2247,6 +2248,7 @@ export async function createNebulaLoomServer(
         }
         const explicitName = form.get('filename');
         const explicitMime = form.get('mimeType');
+        const explicitScope = form.get('accessScope');
         filename =
           (typeof explicitName === 'string' && explicitName.trim()) ||
           filePart.name ||
@@ -2256,11 +2258,15 @@ export async function createNebulaLoomServer(
           filePart.type ||
           'application/octet-stream';
         data = Buffer.from(await filePart.arrayBuffer());
+        if (explicitScope === 'private') {
+          accessScope = 'private';
+        }
       } else {
         const body = (await c.req.json()) as {
           filename: string;
           mimeType?: string;
           dataBase64: string;
+          accessScope?: 'workspace' | 'private';
         };
         if (!body.filename || !body.dataBase64) {
           return c.json({ error: 'filename 与 dataBase64 不能为空' }, 400);
@@ -2268,6 +2274,9 @@ export async function createNebulaLoomServer(
         filename = body.filename;
         mimeType = body.mimeType;
         data = Buffer.from(body.dataBase64, 'base64');
+        if (body.accessScope === 'private') {
+          accessScope = 'private';
+        }
       }
 
       const meta = await kernel.storage.putObject({
@@ -2275,6 +2284,7 @@ export async function createNebulaLoomServer(
         mimeType,
         data,
         principal,
+        accessScope,
       });
       await kernel.audit.record({
         workspaceId: principal.workspaceId,
@@ -2291,18 +2301,29 @@ export async function createNebulaLoomServer(
     }
   });
 
+  const canReadStorageBlob = (
+    p: { id: string; workspaceId: string; permissions: string[] },
+    m: { workspaceId: string; uploadedBy?: string | null; accessScope?: 'workspace' | 'private' }
+  ): boolean => {
+    if (p.workspaceId !== m.workspaceId) return false;
+    if (m.accessScope === 'private') {
+      return (Boolean(m.uploadedBy) && p.id === m.uploadedBy) || p.permissions.includes('*');
+    }
+    return true;
+  };
+
   app.post('/api/storage/files/:id/refresh-url', async (c) => {
     try {
       const principal = await requirePrincipal(c);
       const id = c.req.param('id');
       const meta = await kernel.storage.getObjectMeta(id);
       if (!meta) return c.json({ error: 'File not found' }, 404);
-      let authorized = principal.workspaceId === meta.workspaceId;
+      let authorized = canReadStorageBlob(principal, meta);
       if (!authorized) {
         const token = extractToken(c);
         if (token) {
           const targetPrincipal = await kernel.resolvePrincipal(token, meta.workspaceId);
-          if (targetPrincipal && targetPrincipal.workspaceId === meta.workspaceId) {
+          if (targetPrincipal && canReadStorageBlob(targetPrincipal, meta)) {
             authorized = true;
           }
         }
@@ -2335,16 +2356,16 @@ export async function createNebulaLoomServer(
       const principal = token
         ? await kernel.resolvePrincipal(token, preferredWs ?? meta.workspaceId)
         : null;
-      if (principal && principal.workspaceId === meta.workspaceId) {
+      if (principal && canReadStorageBlob(principal, meta)) {
         authorized = true;
       } else if (token && preferredWs && preferredWs !== meta.workspaceId) {
         // User may have switched active workspace while viewing a link from another workspace they belong to
         const targetPrincipal = await kernel.resolvePrincipal(token, meta.workspaceId);
-        if (targetPrincipal && targetPrincipal.workspaceId === meta.workspaceId) {
+        if (targetPrincipal && canReadStorageBlob(targetPrincipal, meta)) {
           authorized = true;
         }
       }
-      if (!authorized) {
+      if (!authorized && meta.accessScope !== 'private') {
         const cap = kernel.getCapability<OpenClawChannelCapabilityV1>('cap:openclaw/v1');
         const botToken =
           extractOpenClawToken(c) ??

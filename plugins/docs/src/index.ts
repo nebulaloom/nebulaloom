@@ -372,6 +372,14 @@ export const docsPlugin = definePlugin({
         PRIMARY KEY (doc_id, principal_id)
       );
 
+      CREATE TABLE IF NOT EXISTS user_doc_stars (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (workspace_id, user_id, doc_id)
+      );
+
       CREATE TABLE IF NOT EXISTS doc_project_grants (
         id TEXT PRIMARY KEY, origin_workspace_id TEXT NOT NULL, space_id TEXT NOT NULL,
         project_name TEXT NOT NULL, doc_ids JSONB NOT NULL, grantee_user_id TEXT NOT NULL,
@@ -1316,8 +1324,9 @@ export const docsPlugin = definePlugin({
     ctx.actions.register('list_docs', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'docs.read');
       const spaceId = payload.spaceId ? String(payload.spaceId).trim() : '';
+      const starredOnly = Boolean(payload.starredOnly);
       const q = String(payload.query ?? payload.search ?? '').trim().toLowerCase();
-      const [rows, grants] = await Promise.all([
+      const [rows, grants, starRows] = await Promise.all([
         spaceId
           ? ctx.db.query<DocRow>(
               'SELECT * FROM documents WHERE workspace_id = $1 AND space_id = $2 ORDER BY created_at ASC LIMIT 200',
@@ -1328,10 +1337,16 @@ export const docsPlugin = definePlugin({
               [principal.workspaceId]
             ),
         getUserGrantsMap(principal.workspaceId, principal.id),
+        ctx.db.query<{ doc_id: string }>(
+          'SELECT doc_id FROM user_doc_stars WHERE workspace_id = $1 AND user_id = $2',
+          [principal.workspaceId, principal.id]
+        ),
       ]);
+      const starredSet = new Set(starRows.map((s) => s.doc_id));
       const accessible = rows
         .map((r) => ({ row: r, access: resolveDocAccess(r, principal, grants.get(r.id)) }))
-        .filter((x) => x.access !== 'none');
+        .filter((x) => x.access !== 'none')
+        .filter((x) => !starredOnly || starredSet.has(x.row.id));
       const filtered = q
         ? accessible.filter(
             ({ row: r }) =>
@@ -1340,7 +1355,45 @@ export const docsPlugin = definePlugin({
               (r.source_filename ?? '').toLowerCase().includes(q)
           )
         : accessible;
-      return { docs: filtered.map(({ row, access }) => formatDoc(row, access)) };
+      return {
+        docs: filtered.map(({ row, access }) => ({
+          ...formatDoc(row, access),
+          starred: starredSet.has(row.id),
+        })),
+      };
+    });
+
+    ctx.actions.register('toggle_star', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'docs.read');
+      const docId = String(payload.docId ?? '').trim();
+      if (!docId) throw new Error('缺少文档 ID');
+      const [doc] = await ctx.db.query<DocRow>(
+        'SELECT * FROM documents WHERE id = $1 AND workspace_id = $2',
+        [docId, principal.workspaceId]
+      );
+      if (!doc) throw new Error('文档不存在');
+      const grants = await getUserGrantsMap(principal.workspaceId, principal.id);
+      if (resolveDocAccess(doc, principal, grants.get(doc.id)) === 'none') {
+        const err = new Error('无权访问该文档');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      const existing = await ctx.db.query<{ doc_id: string }>(
+        'SELECT doc_id FROM user_doc_stars WHERE workspace_id = $1 AND user_id = $2 AND doc_id = $3',
+        [principal.workspaceId, principal.id, docId]
+      );
+      if (existing.length > 0) {
+        await ctx.db.query(
+          'DELETE FROM user_doc_stars WHERE workspace_id = $1 AND user_id = $2 AND doc_id = $3',
+          [principal.workspaceId, principal.id, docId]
+        );
+        return { docId, starred: false };
+      }
+      await ctx.db.query(
+        'INSERT INTO user_doc_stars (workspace_id, user_id, doc_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+        [principal.workspaceId, principal.id, docId]
+      );
+      return { docId, starred: true };
     });
 
     interface DocExternalGrantRow extends Record<string, unknown> {
@@ -2013,6 +2066,7 @@ export const docsPlugin = definePlugin({
       await ctx.db.query('DELETE FROM doc_permissions WHERE doc_id = $1', [docId]);
       await ctx.db.query('DELETE FROM doc_comments WHERE doc_id = $1', [docId]);
       await ctx.db.query('DELETE FROM doc_revisions WHERE doc_id = $1', [docId]);
+      await ctx.db.query('DELETE FROM user_doc_stars WHERE doc_id = $1', [docId]);
       await ctx.db.query('DELETE FROM documents WHERE id = $1', [docId]);
       await ctx.security.audit({
         principal,

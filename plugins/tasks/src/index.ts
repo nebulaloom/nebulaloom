@@ -320,6 +320,18 @@ export const tasksPlugin = definePlugin({
         min_epoch BIGINT NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS task_comments (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_comments_ws_task
+        ON task_comments(workspace_id, task_id, created_at ASC);
     `);
 
     const countRows = await ctx.db.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM tasks');
@@ -943,6 +955,100 @@ export const tasksPlugin = definePlugin({
       return { task: formatTask(updated!) };
     });
 
+    ctx.actions.register('delete_subtask', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const subtaskId = String(payload.subtaskId ?? '').trim();
+      if (!subtaskId) throw new Error('缺少子任务 ID');
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT * FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const next = parseSubtasks(existing.subtasks_json).filter((s) => s.id !== subtaskId);
+      await ctx.db.query(
+        'UPDATE tasks SET subtasks_json = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
+        [JSON.stringify(next), taskId, principal.workspaceId]
+      );
+      ctx.events.publish('tasks.updated', { action: 'subtask_deleted', taskId, actorId: principal.id });
+      const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
+      return { task: formatTask(updated!) };
+    });
+
+    ctx.actions.register('list_comments', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.read');
+      const taskId = String(payload.taskId ?? '').trim();
+      if (!taskId) throw new Error('缺少任务 ID');
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const rows = await ctx.db.query<{
+        id: string;
+        task_id: string;
+        author_id: string;
+        author_name: string;
+        content: string;
+        created_at: Date | string;
+      }>(
+        'SELECT id, task_id, author_id, author_name, content, created_at FROM task_comments WHERE workspace_id = $1 AND task_id = $2 ORDER BY created_at ASC LIMIT 100',
+        [principal.workspaceId, taskId]
+      );
+      return {
+        comments: rows.map((r) => ({
+          id: r.id,
+          taskId: r.task_id,
+          authorId: r.author_id,
+          authorName: r.author_name,
+          content: r.content,
+          createdAt: typeof r.created_at === 'string' ? r.created_at : r.created_at.toISOString(),
+        })),
+      };
+    });
+
+    ctx.actions.register('add_comment', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'tasks.write');
+      const taskId = String(payload.taskId ?? '').trim();
+      const content = String(payload.content ?? '').trim();
+      if (!taskId) throw new Error('缺少任务 ID');
+      if (!content) throw new Error('评论内容不能为空');
+      if (content.length > 2000) throw new Error('评论内容不能超过 2000 字');
+      const [existing] = await ctx.db.query<TaskRow>(
+        'SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2',
+        [taskId, principal.workspaceId]
+      );
+      if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      const id = `tcm_${randomUUID().slice(0, 8)}`;
+      const [inserted] = await ctx.db.query<{
+        id: string;
+        task_id: string;
+        author_id: string;
+        author_name: string;
+        content: string;
+        created_at: Date | string;
+      }>(
+        `INSERT INTO task_comments (id, workspace_id, task_id, author_id, author_name, content)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, task_id, author_id, author_name, content, created_at`,
+        [id, principal.workspaceId, taskId, principal.id, principal.displayName, content]
+      );
+      ctx.events.publish('tasks.updated', { action: 'comment_added', taskId, actorId: principal.id });
+      return {
+        comment: {
+          id: inserted!.id,
+          taskId: inserted!.task_id,
+          authorId: inserted!.author_id,
+          authorName: inserted!.author_name,
+          content: inserted!.content,
+          createdAt:
+            typeof inserted!.created_at === 'string'
+              ? inserted!.created_at
+              : inserted!.created_at.toISOString(),
+        },
+      };
+    });
+
     ctx.actions.register('sync_to_calendar', async (payload, { principal }) => {
       ctx.security.assertPermission(principal, 'tasks.write');
       const taskId = String(payload.taskId ?? '').trim();
@@ -992,6 +1098,7 @@ export const tasksPlugin = definePlugin({
         [taskId, principal.workspaceId]
       );
       if (!existing) throw new Error(`任务 "${taskId}" 不存在`);
+      await ctx.db.query('DELETE FROM task_comments WHERE task_id = $1 AND workspace_id = $2', [taskId, principal.workspaceId]);
       await ctx.db.query('DELETE FROM tasks WHERE id = $1 AND workspace_id = $2', [taskId, principal.workspaceId]);
       await ctx.security.audit({
         principal,

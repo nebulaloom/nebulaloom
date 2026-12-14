@@ -33,6 +33,7 @@ interface ChannelRow extends Record<string, unknown> {
   host_domain?: string | null;
   external_domains_json?: string | null;
   remote_channel_id?: string | null;
+  pinned_message_id?: string | null;
   created_by: string;
   created_at: Date | string;
 }
@@ -273,14 +274,18 @@ export const imPlugin = definePlugin({
         user_id TEXT NOT NULL,
         muted BOOLEAN NOT NULL DEFAULT FALSE,
         muted_until TIMESTAMPTZ,
+        pinned BOOLEAN NOT NULL DEFAULT FALSE,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (channel_id, user_id)
       );
+      ALTER TABLE channel_user_prefs ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'workspace';
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS is_external BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS host_domain TEXT NOT NULL DEFAULT '';
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS external_domains_json TEXT NOT NULL DEFAULT '[]';
       ALTER TABLE channels ADD COLUMN IF NOT EXISTS remote_channel_id TEXT;
+      ALTER TABLE channels ADD COLUMN IF NOT EXISTS pinned_message_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_messages_ch_seq ON messages (channel_id, seq DESC);
 
       CREATE TABLE IF NOT EXISTS im_settings (
         workspace_id TEXT PRIMARY KEY,
@@ -406,6 +411,15 @@ export const imPlugin = definePlugin({
         throw err;
       }
       const members = JSON.parse(ch.members_json) as string[];
+      // Strict privacy boundary: 1:1 DMs are ONLY accessible to actual participants (never admin wildcard!)
+      if (ch.type === 'direct') {
+        if (members.includes(principal.id)) {
+          return ch;
+        }
+        const err = new Error('单聊会话严格隐私隔离，非会话参与者无权访问');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
       if (
         (!principal.isExternal && members.includes('*')) ||
         members.includes(principal.id) ||
@@ -414,6 +428,24 @@ export const imPlugin = definePlugin({
         return ch;
       }
       const err = new Error('你不是该私聊/群聊的成员，无权访问');
+      err.name = 'PermissionDeniedError';
+      throw err;
+    };
+
+    const assertStrictChannelMember = async (
+      channelId: string,
+      principal: { id: string; workspaceId: string; permissions: string[]; isExternal?: boolean }
+    ): Promise<ChannelRow> => {
+      const ch = await assertChannelAccess(channelId, principal);
+      if (!ch) throw new Error('会话不存在');
+      const members = JSON.parse(ch.members_json) as string[];
+      if (
+        members.includes(principal.id) ||
+        (!principal.isExternal && ch.type !== 'direct' && members.includes('*'))
+      ) {
+        return ch;
+      }
+      const err = new Error('你已不再是该会话的成员，无权访问历史消息');
       err.name = 'PermissionDeniedError';
       throw err;
     };
@@ -1167,7 +1199,7 @@ export const imPlugin = definePlugin({
           Promise.resolve([] as ChatBotDescriptor[]),
         contactsCap?.listAcceptedContacts(principal.id).catch(() => []) ?? Promise.resolve([]),
         ctx.db.query<ChannelRow>(
-          'SELECT id, workspace_id, scope, is_external, host_domain, external_domains_json, remote_channel_id FROM channels WHERE workspace_id = $1 OR workspace_id = $2',
+          'SELECT id, workspace_id, scope, is_external, host_domain, external_domains_json, remote_channel_id, pinned_message_id FROM channels WHERE workspace_id = $1 OR workspace_id = $2',
           [principal.workspaceId, GLOBAL_WORKSPACE_ID]
         ),
         ctx.db.query<MessageRow>(
@@ -1177,8 +1209,16 @@ export const imPlugin = definePlugin({
            FROM messages
            ORDER BY channel_id, seq DESC`
         ),
-        ctx.db.query<{ channel_id: string; cnt: number }>(
-          `SELECT m.channel_id, COUNT(*)::int AS cnt
+        ctx.db.query<{ channel_id: string; cnt: number; mention_cnt: number }>(
+          `SELECT m.channel_id,
+                  COUNT(*)::int AS cnt,
+                  COUNT(*) FILTER (
+                    WHERE m.mentions_json IS NOT NULL
+                      AND (
+                        m.mentions_json LIKE $2
+                        OR m.mentions_json LIKE '%"all"%'
+                      )
+                  )::int AS mention_cnt
            FROM messages m
            WHERE m.sender_id <> $1
              AND m.sender_id <> 'system'
@@ -1188,11 +1228,11 @@ export const imPlugin = definePlugin({
                WHERE r.message_id = m.id AND r.user_id = $1
              )
            GROUP BY m.channel_id`,
-          [principal.id]
+          [principal.id, `%"${principal.id}"%`]
         ),
         getImSettings(principal.workspaceId),
-        ctx.db.query<{ channel_id: string; muted: boolean; muted_until: Date | string | null }>(
-          'SELECT channel_id, muted, muted_until FROM channel_user_prefs WHERE user_id = $1',
+        ctx.db.query<{ channel_id: string; muted: boolean; muted_until: Date | string | null; pinned: boolean | null }>(
+          'SELECT channel_id, muted, muted_until, pinned FROM channel_user_prefs WHERE user_id = $1',
           [principal.id]
         ),
       ]);
@@ -1205,8 +1245,9 @@ export const imPlugin = definePlugin({
       }
       const metaByChannelId = new Map(channelMetaRows.map((r) => [r.id, r]));
       const unreadMap = new Map(unreadRows.map((r) => [r.channel_id, Number(r.cnt) || 0]));
+      const unreadMentionMap = new Map(unreadRows.map((r) => [r.channel_id, Number(r.mention_cnt) || 0]));
       const nowPrefMs = Date.now();
-      const muteMap = new Map<string, { muted: boolean; mutedUntil: string | null }>();
+      const prefMap = new Map<string, { muted: boolean; mutedUntil: string | null; pinned: boolean }>();
       for (const pr of prefRows) {
         const untilIso = pr.muted_until
           ? typeof pr.muted_until === 'string'
@@ -1214,7 +1255,11 @@ export const imPlugin = definePlugin({
             : pr.muted_until.toISOString()
           : null;
         const activeMute = Boolean(pr.muted) && (!untilIso || Date.parse(untilIso) > nowPrefMs);
-        muteMap.set(pr.channel_id, { muted: activeMute, mutedUntil: activeMute ? untilIso : null });
+        prefMap.set(pr.channel_id, {
+          muted: activeMute,
+          mutedUntil: activeMute ? untilIso : null,
+          pinned: Boolean(pr.pinned),
+        });
       }
 
       const lastByChannel = new Map<string, MessageRow>();
@@ -1301,7 +1346,7 @@ export const imPlugin = definePlugin({
           }
         }
 
-        const mutePref = muteMap.get(ch.id);
+        const pref = prefMap.get(ch.id);
         return {
           ...ch,
           name: displayName,
@@ -1311,9 +1356,12 @@ export const imPlugin = definePlugin({
           scope: isExternal ? ('external' as const) : ('workspace' as const),
           hostDomain: meta?.host_domain || '',
           externalDomains,
-          muted: Boolean(mutePref?.muted),
-          mutedUntil: mutePref?.mutedUntil ?? null,
+          muted: Boolean(pref?.muted),
+          mutedUntil: pref?.mutedUntil ?? null,
+          pinned: Boolean(pref?.pinned),
+          pinnedMessageId: meta?.pinned_message_id ?? null,
           unreadCount: unreadMap.get(ch.id) ?? 0,
+          unreadMentionCount: unreadMentionMap.get(ch.id) ?? 0,
           lastMessage: last
             ? {
                 id: last.id,
@@ -1329,8 +1377,9 @@ export const imPlugin = definePlugin({
         };
       });
 
-      // Sort by latest message activity (keeping active conversations at top)
+      // Sort pinned conversations first, then by latest message activity
       enriched.sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         const ta = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
         const tb = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
         if (tb !== ta) return tb - ta;
@@ -1373,6 +1422,119 @@ export const imPlugin = definePlugin({
         principal.workspaceId
       );
       return { ok: true, channelId, muted, mutedUntil };
+    });
+
+    ctx.actions.register('set_channel_pin', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const channelId = String(payload.channelId ?? '').trim();
+      if (!channelId) throw new Error('缺少 channelId');
+      await assertChannelAccess(channelId, principal);
+      const pinned = Boolean(payload.pinned);
+      await ctx.db.query(
+        `INSERT INTO channel_user_prefs (channel_id, user_id, pinned, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (channel_id, user_id) DO UPDATE SET
+           pinned = EXCLUDED.pinned,
+           updated_at = NOW()`,
+        [channelId, principal.id, pinned]
+      );
+      ctx.events.publish(
+        'im.channel.pref.updated',
+        { channelId, userId: principal.id, pinned },
+        [principal.id],
+        principal.workspaceId
+      );
+      return { ok: true, channelId, pinned };
+    });
+
+    ctx.actions.register('pin_message', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.message.send');
+      const channelId = String(payload.channelId ?? '').trim();
+      if (!channelId) throw new Error('缺少 channelId');
+      await assertStrictChannelMember(channelId, principal);
+      const rawMsgId = payload.messageId === null || payload.messageId === '' ? null : String(payload.messageId ?? '').trim();
+      if (rawMsgId) {
+        const [msg] = await ctx.db.query<MessageRow>(
+          'SELECT id, recalled FROM messages WHERE id = $1 AND channel_id = $2',
+          [rawMsgId, channelId]
+        );
+        if (!msg) throw new Error('目标消息不存在于当前会话');
+        if (msg.recalled) throw new Error('已撤回的消息无法置顶');
+      }
+      await ctx.db.query('UPDATE channels SET pinned_message_id = $1 WHERE id = $2', [rawMsgId, channelId]);
+      ctx.events.publish(
+        'im.message.updated',
+        { channelId, pinnedMessageId: rawMsgId, actorId: principal.id },
+        undefined,
+        principal.workspaceId
+      );
+      return { ok: true, channelId, pinnedMessageId: rawMsgId };
+    });
+
+    ctx.actions.register('rename_channel', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.message.send');
+      const channelId = String(payload.channelId ?? '').trim();
+      const name = String(payload.name ?? '').trim();
+      if (!channelId) throw new Error('缺少 channelId');
+      if (!name || name.length > 60) throw new Error('群名称长度需在 1-60 字之间');
+      const ch = await assertStrictChannelMember(channelId, principal);
+      if (ch.type !== 'group') throw new Error('仅群聊支持修改名称');
+      const isCreatorOrAdmin =
+        ch.created_by === principal.id ||
+        principal.permissions.includes('*') ||
+        principal.roles.includes('admin') ||
+        principal.roles.includes('owner');
+      if (!isCreatorOrAdmin) {
+        const err = new Error('仅群主或管理员可修改群聊名称');
+        err.name = 'PermissionDeniedError';
+        throw err;
+      }
+      await ctx.db.query('UPDATE channels SET name = $1 WHERE id = $2', [name, channelId]);
+      ctx.events.publish('im.channel.updated', { channelId, name, actorId: principal.id }, undefined, principal.workspaceId);
+      return { ok: true, channelId, name };
+    });
+
+    ctx.actions.register('search_messages', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'im.chat.read');
+      const channelId = String(payload.channelId ?? '').trim();
+      const query = String(payload.query ?? '').trim();
+      if (!channelId) throw new Error('缺少 channelId');
+      await assertStrictChannelMember(channelId, principal);
+      if (!query) return { messages: [], hasMore: false };
+      const limit = Math.min(50, Math.max(1, Number(payload.limit ?? 30) || 30));
+      const beforeSeq =
+        payload.beforeSeq !== undefined && payload.beforeSeq !== null
+          ? Math.max(0, Number(payload.beforeSeq) || 0)
+          : null;
+      const escaped = query.replace(/[\\%_]/g, (m) => `\\${m}`);
+      const likePattern = `%${escaped}%`;
+      const rawRows =
+        beforeSeq !== null && beforeSeq > 0
+          ? await ctx.db.query<MessageRow>(
+              `SELECT * FROM messages
+               WHERE channel_id = $1
+                 AND seq < $2
+                 AND COALESCE(recalled, FALSE) = FALSE
+                 AND text_content ILIKE $3 ESCAPE '\\'
+               ORDER BY seq DESC
+               LIMIT $4`,
+              [channelId, beforeSeq, likePattern, limit + 1]
+            )
+          : await ctx.db.query<MessageRow>(
+              `SELECT * FROM messages
+               WHERE channel_id = $1
+                 AND COALESCE(recalled, FALSE) = FALSE
+                 AND text_content ILIKE $2 ESCAPE '\\'
+               ORDER BY seq DESC
+               LIMIT $3`,
+              [channelId, likePattern, limit + 1]
+            );
+      const hasMore = rawRows.length > limit;
+      const sliced = hasMore ? rawRows.slice(0, limit) : rawRows;
+      return {
+        messages: sliced.map((r) => serializeMessage(r)),
+        hasMore,
+      };
     });
 
     ctx.actions.register('list_candidates', async (_payload, { principal }) => {
@@ -1533,6 +1695,7 @@ export const imPlugin = definePlugin({
       ctx.security.assertPermission(principal, 'im.chat.read');
       const channelId = String(payload.channelId ?? '').trim();
       const memberId = String(payload.memberId ?? '').trim();
+      if (!memberId) throw new Error('缺少成员 ID');
       const rows = await ctx.db.query<ChannelRow>('SELECT * FROM channels WHERE id = $1', [channelId]);
       const ch = rows[0];
       if (!ch || ch.type !== 'group') throw new Error('群聊不存在');
@@ -1917,24 +2080,47 @@ export const imPlugin = definePlugin({
         payload.beforeSeq !== undefined && payload.beforeSeq !== null
           ? Math.max(0, Number(payload.beforeSeq) || 0)
           : null;
+      const aroundSeq =
+        payload.aroundSeq !== undefined && payload.aroundSeq !== null
+          ? Math.max(0, Number(payload.aroundSeq) || 0)
+          : null;
       const defaultLimit = afterSeq > 0 ? 200 : 80;
       const limit = Math.min(200, Math.max(1, Number(payload.limit ?? defaultLimit) || defaultLimit));
 
+      if (aroundSeq !== null && aroundSeq > 0) {
+        await assertStrictChannelMember(channelId, principal);
+      }
+
       const fetchRowsPromise =
-        afterSeq > 0
-          ? ctx.db.query<MessageRow>(
-              `SELECT * FROM messages WHERE channel_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-              [channelId, afterSeq, limit]
-            )
-          : beforeSeq !== null && beforeSeq > 0
+        aroundSeq !== null && aroundSeq > 0
+          ? (async () => {
+              const half = Math.max(10, Math.floor(limit / 2));
+              const [beforeRows, afterRows] = await Promise.all([
+                ctx.db.query<MessageRow>(
+                  `SELECT * FROM messages WHERE channel_id = $1 AND seq <= $2 ORDER BY seq DESC LIMIT $3`,
+                  [channelId, aroundSeq, half + 1]
+                ),
+                ctx.db.query<MessageRow>(
+                  `SELECT * FROM messages WHERE channel_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+                  [channelId, aroundSeq, half]
+                ),
+              ]);
+              return [...beforeRows.reverse(), ...afterRows];
+            })()
+          : afterSeq > 0
             ? ctx.db.query<MessageRow>(
-                `SELECT * FROM messages WHERE channel_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3`,
-                [channelId, beforeSeq, limit + 1]
+                `SELECT * FROM messages WHERE channel_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+                [channelId, afterSeq, limit]
               )
-            : ctx.db.query<MessageRow>(
-                `SELECT * FROM messages WHERE channel_id = $1 ORDER BY seq DESC LIMIT $2`,
-                [channelId, limit + 1]
-              );
+            : beforeSeq !== null && beforeSeq > 0
+              ? ctx.db.query<MessageRow>(
+                  `SELECT * FROM messages WHERE channel_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3`,
+                  [channelId, beforeSeq, limit + 1]
+                )
+              : ctx.db.query<MessageRow>(
+                  `SELECT * FROM messages WHERE channel_id = $1 ORDER BY seq DESC LIMIT $2`,
+                  [channelId, limit + 1]
+                );
 
       // On incremental `afterSeq > 0` sync, ALSO fetch older messages that were mutated in-place
       // (interactive cards like ended meetings/approvals, recalled messages, emoji reactions) so
@@ -1968,7 +2154,12 @@ export const imPlugin = definePlugin({
 
       let hasMore = false;
       let rows = rawRows;
-      if (afterSeq === 0) {
+      if (aroundSeq !== null && aroundSeq > 0) {
+        const half = Math.max(10, Math.floor(limit / 2));
+        const beforeCount = rawRows.filter((r) => Number(r.seq) <= aroundSeq).length;
+        hasMore = beforeCount > half;
+        rows = hasMore ? rawRows.slice(1) : rawRows;
+      } else if (afterSeq === 0) {
         if (rawRows.length > limit) {
           hasMore = true;
           rows = rawRows.slice(0, limit).reverse();
@@ -2081,12 +2272,27 @@ export const imPlugin = definePlugin({
         mutatedRows.length > 0 ? mutatedRows.reverse().map(serializeWithReceipt) : undefined;
 
       const latestSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : afterSeq;
+      let pinnedMessage: ReturnType<typeof serializeMessage> | null = null;
+      if (ch?.pinned_message_id) {
+        const pinnedRow =
+          byId.get(ch.pinned_message_id) ??
+          (
+            await ctx.db.query<MessageRow>(
+              'SELECT * FROM messages WHERE id = $1 AND channel_id = $2',
+              [ch.pinned_message_id, channelId]
+            )
+          )[0];
+        if (pinnedRow && !pinnedRow.recalled) {
+          pinnedMessage = serializeMessage(pinnedRow, byId);
+        }
+      }
       return {
         messages,
         imSettings,
         hasMore,
         latestSeq,
         serverNow,
+        pinnedMessage,
         ...(readReceiptUpdates ? { readReceiptUpdates } : {}),
         ...(updatedMessages ? { updatedMessages } : {}),
       };

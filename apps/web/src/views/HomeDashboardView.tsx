@@ -9,6 +9,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  Clock,
   FileSpreadsheet,
   FileText,
   FileType2,
@@ -21,6 +22,7 @@ import {
   Puzzle,
   RefreshCw,
   ScanLine,
+  Search,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -89,6 +91,16 @@ interface ChannelLite {
   };
 }
 
+interface CalendarEventLite {
+  id: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+  allDay?: boolean;
+  location?: string | null;
+  status?: string;
+}
+
 function appTileVisual(icon: string, route: string): {
   Icon: typeof Puzzle;
   tint: string;
@@ -151,6 +163,7 @@ interface HomeDashboardSnapshot {
   docs: DocLite[];
   meetings: MeetingLite[];
   channels: ChannelLite[];
+  todayEvents?: CalendarEventLite[];
   projects?: ProjectSummary[];
   remoteProjects?: JoinedRemoteProject[];
 }
@@ -161,6 +174,7 @@ export function HomeDashboardView({
   isActive = true,
   imUnreadTotal = 0,
   onNavigate,
+  onOpenSearch,
   onOpenScan,
 }: {
   bootstrap: BootstrapData;
@@ -192,6 +206,7 @@ export function HomeDashboardView({
   const [docs, setDocs] = useState<DocLite[]>(() => cachedSnap?.docs ?? []);
   const [meetings, setMeetings] = useState<MeetingLite[]>(() => cachedSnap?.meetings ?? []);
   const [channels, setChannels] = useState<ChannelLite[]>(() => cachedSnap?.channels ?? []);
+  const [todayEvents, setTodayEvents] = useState<CalendarEventLite[]>(() => cachedSnap?.todayEvents ?? []);
   const [projects, setProjects] = useState<ProjectSummary[]>(() => cachedSnap?.projects ?? []);
   const [remoteProjects, setRemoteProjects] = useState<JoinedRemoteProject[]>(() => cachedSnap?.remoteProjects ?? []);
   const [loading, setLoading] = useState(!cachedSnap);
@@ -239,7 +254,10 @@ export function HomeDashboardView({
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes, projectsRes, loopRes] = await Promise.all([
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+      const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+      const [imRes, tasksRes, oaRes, docsRes, rtcRes, p2pRes, projectsRes, loopRes, calRes] = await Promise.all([
         isEnabled('official.im')
           ? invokePluginAction<{ channels: ChannelLite[] }>('official.im', 'list_channels').catch(() => null)
           : null,
@@ -278,12 +296,19 @@ export function HomeDashboardView({
             withinTenMinutes?: boolean | null;
           } | null;
         }>('/api/onboarding/first-value-loop').catch(() => null),
+        isEnabled('official.calendar')
+          ? invokePluginAction<{ events: CalendarEventLite[] }>('official.calendar', 'list_events', {
+              fromIso: startOfToday,
+              toIso: endOfToday,
+            }).catch(() => null)
+          : null,
       ]);
 
       const nextChannels = imRes?.result?.channels ?? channels;
       const nextTasks = tasksRes?.result?.tasks ?? tasks;
       const nextApprovals = oaRes?.result?.approvals ?? approvals;
       const nextDocs = docsRes?.result?.docs ?? docs;
+      const nextTodayEvents = (calRes?.result?.events ?? todayEvents).filter((ev) => ev.status !== 'cancelled');
       const nextProjects = projectsRes?.projects ?? projects;
       const nextRemoteProjects = projectsRes?.remoteProjects ?? remoteProjects;
       if (loopRes) {
@@ -297,6 +322,7 @@ export function HomeDashboardView({
       if (tasksRes?.result?.tasks) setTasks(nextTasks);
       if (oaRes?.result?.approvals) setApprovals(nextApprovals);
       if (docsRes?.result?.docs) setDocs(nextDocs);
+      if (calRes?.result?.events) setTodayEvents(nextTodayEvents);
       if (projectsRes) {
         setProjects(nextProjects);
         setRemoteProjects(nextRemoteProjects);
@@ -310,6 +336,7 @@ export function HomeDashboardView({
           approvals: nextApprovals,
           docs: nextDocs,
           meetings: mergedMeetings,
+          todayEvents: nextTodayEvents,
           projects: nextProjects,
           remoteProjects: nextRemoteProjects,
         },
@@ -522,6 +549,18 @@ export function HomeDashboardView({
               )}
               <button
                 type="button"
+                onClick={onOpenSearch}
+                title={l('全局搜索 (⌘K)', 'Quick Search (⌘K)')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400" />
+                <span className="hidden sm:inline">{l('搜索', 'Search')}</span>
+                <kbd className="hidden md:inline-block px-1 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-400 font-mono">
+                  ⌘K
+                </kbd>
+              </button>
+              <button
+                type="button"
                 onClick={() => void loadDashboard()}
                 disabled={loading}
                 title={l('刷新工作台', 'Refresh')}
@@ -729,7 +768,7 @@ export function HomeDashboardView({
                   <button
                     key={ch.id}
                     type="button"
-                    onClick={() => onNavigate('/im')}
+                    onClick={() => onNavigate(`/im?channel=${encodeURIComponent(ch.id)}`)}
                     className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
                   >
                     <div className="min-w-0 flex-1">
@@ -816,25 +855,41 @@ export function HomeDashboardView({
 
             {inboxTab === 'tasks' && (
               <div className="space-y-1.5">
-                {openTasks.slice(0, 6).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => onNavigate('/tasks')}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-white truncate">
-                        {localizeText(t.title)}
+                {openTasks.slice(0, 6).map((t) => {
+                  const statusLabel =
+                    t.status === 'in_progress'
+                      ? l('进行中', 'In Progress')
+                      : t.status === 'done'
+                        ? l('已完成', 'Done')
+                        : l('待处理', 'To Do');
+                  const prioLabel =
+                    t.priority === 'urgent'
+                      ? l('紧急', 'Urgent')
+                      : t.priority === 'high'
+                        ? l('高优', 'High')
+                        : t.priority === 'low'
+                          ? l('低优', 'Low')
+                          : l('普通', 'Medium');
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onNavigate(`/tasks?task=${encodeURIComponent(t.id)}`)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">
+                          {localizeText(t.title)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {prioLabel} · {statusLabel}
+                          {t.assigneeName ? ` · ${localizeText(t.assigneeName)}` : ''}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        {(t.priority || 'normal').toUpperCase()} · {t.status}
-                        {t.assigneeName ? ` · ${localizeText(t.assigneeName)}` : ''}
-                      </div>
-                    </div>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  </button>
-                ))}
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    </button>
+                  );
+                })}
                 {openTasks.length === 0 && (
                   <div className="text-xs text-slate-500 py-8 text-center">
                     {l('所有待办均已完成', 'All tasks completed')}
@@ -855,7 +910,8 @@ export function HomeDashboardView({
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-white truncate">{a.title}</div>
                       <div className="text-[11px] text-slate-400">
-                        {a.applicantName} · ¥{a.amount}
+                        {localizeText(a.applicantName)}
+                        {typeof a.amount === 'number' && a.amount > 0 ? ` · ¥${a.amount}` : ''}
                       </div>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-medium shrink-0">
@@ -908,6 +964,57 @@ export function HomeDashboardView({
                     </span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {isEnabled('official.calendar') && (
+              <div className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-sky-400" />
+                    {l('今日日程', "Today's Schedule")} ({todayEvents.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/calendar')}
+                    className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {l('日历', 'Calendar')} <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+                {todayEvents.length === 0 ? (
+                  <div className="text-xs text-slate-500 py-4 text-center">
+                    {l('今日暂无日程安排', 'No events scheduled today')}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {todayEvents.slice(0, 4).map((ev) => {
+                      const timeLabel = ev.allDay
+                        ? l('全天', 'All day')
+                        : `${new Date(ev.startAt).toLocaleTimeString(getIntlLocaleTag(locale), { hour: '2-digit', minute: '2-digit' })} – ${new Date(ev.endAt).toLocaleTimeString(getIntlLocaleTag(locale), { hour: '2-digit', minute: '2-digit' })}`;
+                      return (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={() => onNavigate('/calendar')}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/55 hover:bg-slate-800/80 border border-slate-800/70 text-left transition cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-white truncate">
+                              {localizeText(ev.title)}
+                            </div>
+                            <div className="text-[10px] text-slate-400 inline-flex items-center gap-1 mt-0.5 truncate">
+                              <Clock className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+                              <span>{timeLabel}</span>
+                              {ev.location ? <span>· {ev.location}</span> : null}
+                            </div>
+                          </div>
+                          <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

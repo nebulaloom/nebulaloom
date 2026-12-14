@@ -234,12 +234,14 @@ export class KernelDatabase {
         data_base64 TEXT NOT NULL DEFAULT '',
         storage_backend TEXT NOT NULL DEFAULT 'db',
         storage_key TEXT,
+        access_scope TEXT NOT NULL DEFAULT 'workspace',
         uploaded_by TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       ALTER TABLE core_storage_blobs ADD COLUMN IF NOT EXISTS storage_backend TEXT NOT NULL DEFAULT 'db';
       ALTER TABLE core_storage_blobs ADD COLUMN IF NOT EXISTS storage_key TEXT;
+      ALTER TABLE core_storage_blobs ADD COLUMN IF NOT EXISTS access_scope TEXT NOT NULL DEFAULT 'workspace';
 
       CREATE TABLE IF NOT EXISTS core_workspace_quotas (
         workspace_id TEXT PRIMARY KEY,

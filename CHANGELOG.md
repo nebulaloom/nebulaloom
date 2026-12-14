@@ -3,6 +3,15 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.10.0] - 2026-12-14
+
+- 9 大核心办公插件深度功能与体验打磨（[ImView.tsx](apps/web/src/views/ImView.tsx)、[TasksView.tsx](apps/web/src/views/TasksView.tsx)、[CalendarView.tsx](apps/web/src/views/CalendarView.tsx)、[OaView.tsx](apps/web/src/views/OaView.tsx)、[BaseView.tsx](apps/web/src/views/BaseView.tsx)、[DocsView.tsx](apps/web/src/views/DocsView.tsx)、[MailView.tsx](apps/web/src/views/MailView.tsx)、[MinutesView.tsx](apps/web/src/views/MinutesView.tsx)、[HomeDashboardView.tsx](apps/web/src/views/HomeDashboardView.tsx)）：
+  - **即时通讯（IM）**：新增 `Cmd/Ctrl+F` 频道内消息搜索抽屉（支持跳定位、自动排除已撤回消息）、群公告消息置顶与会话置顶、未读/@我筛选、群聊改名（群主/管理员鉴权）及移动端操作收纳；全面加固单聊私密边界（禁止管理员越权读取成员单聊，被移出成员即刻失效）。
+  - **待办任务与团队日历**：任务详情抽屉新增全字段内联编辑、子任务删除与协作评论流；日历新增 0px 精准对齐 7 日周视图、日程编辑/取消、全天事件与会前提醒。
+  - **OA 审批与私有附件隔离**：重构动态请假/报销表单与中英文本地化类型标签，新增申请人撤回能力（与审批决策共用 `WHERE status = 'pending'` 原子条件锁零竞态）；存储内核新增 `core_storage_blobs.access_scope = 'private'` 私有隔离机制，OA 附件严格校验真实归属与工作空间并升级为私有存储，同工作空间非审批人无签名直读返回 403，授权审批人按短时 HMAC 签名安全访问。
+  - **多维表、知识库、企业邮箱、会议纪要与工作台**：多维表补齐记录侧滑编辑抽屉、字段编辑删除、多条件排序/筛选、RFC-4180 CSV 导入及防公式注入安全导出（全面覆盖表头与单元格 ASCII/Unicode 负号及控制字符）；知识库新增 `/` 10 类块级斜杠菜单（兼容中文 IME）、纯文本安全版本 Diff、文档收藏筛选与快切防乱序竞态保护；企业邮箱全面切换至零 `dangerouslySetInnerHTML` 的 React AST 清洗渲染，默认拦截远程追踪图片（按单封独立授权且严格 `no-referrer`），补齐回复全部/转发/标为未读/彻底删除与显式群聊分享隐私提示；会议纪要新增章节时间轴与内联编辑；工作台新增今日日程卡片、`⌘K` 快捷检索入口并补齐 `/base` 深链路由。
+- 官网 1080p 亚像素局部聚光放大演示视频与交互式章节播放器（[scripts/render-zoom-demo.py](scripts/render-zoom-demo.py)、[scripts/generate-portal-media.mjs](scripts/generate-portal-media.mjs)、[portal/index.html](portal/index.html)、[portal/i18n-packs.js](portal/i18n-packs.js)）：全新打造 64 位浮点仿射亚像素局部缩放渲染引擎（由 2× Retina 原图驱动，零抖动平滑推镜 + 柔边聚光暗幕 + 像素级同步高光框 + 透明标注胶囊），完成 8 大展示语种 × 6 大核心业务场景的真实 DOM 焦点校准与 15 语种同步 `.vtt` 字幕；官网播放器新增同步 `timeline.json` 的 6 章节高亮直跳条与 `prefers-reduced-motion` 自动适配，桌面与 375px 窄屏均 0px 溢出。
+
 ## [v2.9.2] - 2026-12-14
 
 - 组织目录与项目/任务指派修复（[plugins/auth-org/src/index.ts](plugins/auth-org/src/index.ts)、[TasksView.tsx](apps/web/src/views/TasksView.tsx)）：补齐 `official.auth-org:list_users` 工作空间目录查询动作（严格隔离工作空间、默认过滤停用成员、剥离敏感字段），彻底打通 `/projects` 添加本团队同事、`/tasks` 新建与详情页随时指派负责人及 `/calendar` 成员拉取。

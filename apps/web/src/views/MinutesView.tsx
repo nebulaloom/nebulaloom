@@ -2,6 +2,8 @@ import { reviewSelection } from '../lib/minuteReview';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bookmark,
+  Check,
   CheckCircle2,
   CheckSquare,
   Clock,
@@ -9,6 +11,7 @@ import {
   Link2,
   Mic,
   MicOff,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -19,6 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import { invokePluginAction, type BootstrapData } from '../api';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useI18n } from '../i18n';
 
 interface MinuteSegment {
@@ -75,11 +80,13 @@ function fmtSec(sec: number): string {
 }
 
 export function MinutesView({
+  initialMinuteId,
   bootstrap,
   realtimeTick,
   onNavigate,
   onToast,
 }: {
+  initialMinuteId?: string;
   bootstrap: BootstrapData;
   realtimeTick: number;
   onNavigate: (route: string) => void;
@@ -87,13 +94,23 @@ export function MinutesView({
 }) {
   const { l, isEn, localizeText } = useI18n();
   const [minutes, setMinutes] = useState<MeetingMinute[]>([]);
-  const [activeId, setActiveId] = useState<string>('');
+  const [activeId, setActiveId] = useState<string>(initialMinuteId || '');
   const [activeMinute, setActiveMinute] = useState<MeetingMinute | null>(null);
   const [linkedEntities, setLinkedEntities] = useState<LinkedEntity[]>([]);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 220);
+  const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const [speakerFilter, setSpeakerFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Inline edit title/summary & delete confirm
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editSummary, setEditSummary] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [review, setReview] = useState<{minuteId:string;selected:string[]} | null>(null);
 
   const [channels, setChannels] = useState<Array<{ id: string; name: string }>>([]);
   const [shareChannelId, setShareChannelId] = useState('');
@@ -110,22 +127,28 @@ export function MinutesView({
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
 
   const loadList = async (preferId?: string) => {
+    const seq = ++listSeqRef.current;
     try {
       const res = await invokePluginAction<{ minutes: MeetingMinute[] }>('official.minutes', 'list_minutes', {
-        search,
+        search: debouncedSearch.trim(),
       });
-      setMinutes(res.result.minutes ?? []);
-      const next = preferId || activeId || res.result.minutes?.[0]?.id || '';
+      if (seq !== listSeqRef.current) return;
+      const list = res.result.minutes ?? [];
+      setMinutes(list);
+      const next = preferId || initialMinuteId || activeId || list[0]?.id || '';
       if (next && next !== activeId) setActiveId(next);
       if (!next) setLoading(false);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : l('加载会议纪要失败', 'Failed to load minutes'), 'error');
-      setLoading(false);
+      if (seq === listSeqRef.current) {
+        onToast(err instanceof Error ? err.message : l('加载会议纪要失败', 'Failed to load minutes'), 'error');
+        setLoading(false);
+      }
     }
   };
 
   const loadDetail = async (minuteId: string) => {
     if (!minuteId) return;
+    const seq = ++detailSeqRef.current;
     setLoading(true);
     try {
       const res = await invokePluginAction<{ minute: MeetingMinute; linkedEntities?: LinkedEntity[] }>(
@@ -133,17 +156,27 @@ export function MinutesView({
         'get_minute',
         { minuteId }
       );
+      if (detailSeqRef.current !== seq) return;
       setActiveMinute(res.result.minute);
       setLinkedEntities(res.result.linkedEntities ?? []);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : l('加载详情失败', 'Failed to load minute'), 'error');
+      if (detailSeqRef.current === seq) {
+        onToast(err instanceof Error ? err.message : l('加载详情失败', 'Failed to load minute'), 'error');
+      }
     } finally {
-      setLoading(false);
+      if (detailSeqRef.current === seq) setLoading(false);
     }
   };
 
   useEffect(() => {
     void loadList();
+  }, [bootstrap.principal?.workspaceId, debouncedSearch]);
+
+  useEffect(() => {
+    if (initialMinuteId) setActiveId(initialMinuteId);
+  }, [initialMinuteId]);
+
+  useEffect(() => {
     void invokePluginAction<{ channels: Array<{ id: string; name: string }> }>('official.im', 'list_channels', {})
       .then((res) => {
         setChannels(res.result.channels ?? []);
@@ -153,8 +186,20 @@ export function MinutesView({
   }, [bootstrap.principal?.workspaceId]);
 
   useEffect(() => {
+    setEditingMeta(false);
     if (activeId) void loadDetail(activeId);
   }, [activeId, realtimeTick]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (createOpen) setCreateOpen(false);
+      else if (review) setReview(null);
+      else if (editingMeta) setEditingMeta(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, review, editingMeta]);
 
   useEffect(() => {
     return () => {
@@ -279,7 +324,6 @@ export function MinutesView({
     }
   };
 
-  const [review, setReview] = useState<{minuteId:string;selected:string[]} | null>(null);
   const [owners,setOwners]=useState<Record<string,string>>({});
   const [members,setMembers]=useState<Array<{id:string;displayName:string;username:string;isBot?:boolean}>>([]);
   useEffect(()=>{
@@ -355,15 +399,41 @@ export function MinutesView({
     }
   };
 
+  const handleSaveMeta = async () => {
+    if (!activeMinute || !editTitle.trim()) return;
+    setBusyAction('save_meta');
+    try {
+      const res = await invokePluginAction<{ minute: MeetingMinute }>('official.minutes', 'update_minute', {
+        minuteId: activeMinute.id,
+        title: editTitle.trim(),
+        summary: editSummary,
+      });
+      if (res.result.minute) {
+        setActiveMinute(res.result.minute);
+        setMinutes((prev) => prev.map((m) => (m.id === res.result.minute.id ? res.result.minute : m)));
+      }
+      setEditingMeta(false);
+      onToast(l('已更新纪要标题与摘要', 'Updated minute title & summary'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : l('保存失败', 'Save failed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
+    setBusyAction('delete');
     try {
       await invokePluginAction('official.minutes', 'delete_minute', { minuteId: id });
+      setConfirmDeleteId(null);
       setActiveId('');
       setActiveMinute(null);
       await loadList();
       onToast(l('已删除会议纪要', 'Minute deleted'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : l('删除失败', 'Delete failed'), 'error');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -402,17 +472,31 @@ export function MinutesView({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadList();
-              }}
               placeholder={l('搜索会议主题或关键词...', 'Search minutes...')}
-              className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-7 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label={l('清空搜索', 'Clear search')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1.5 max-h-48 md:max-h-none">
-          {minutes.map((m) => (
+          {minutes.length === 0 ? (
+            <div className="py-8 px-3 text-center text-xs text-slate-500">
+              {search.trim()
+                ? l('未找到匹配的会议纪要', 'No matching minutes')
+                : l('暂无会议纪要，点击「新建」开始记录', 'No minutes yet. Click New to start.')}
+            </div>
+          ) : (
+            minutes.map((m) => (
             <button
               key={m.id}
               onClick={() => {
@@ -438,7 +522,8 @@ export function MinutesView({
                 <div className="mt-1 text-[11px] text-slate-400 line-clamp-2 leading-snug">{m.summary}</div>
               )}
             </button>
-          ))}
+          ))
+          )}
         </div>
       </aside>
 
@@ -479,8 +564,47 @@ export function MinutesView({
             )}
             {/* Top action bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/35">
-              <div className="min-w-0">
-                <h1 className="text-sm font-semibold text-white truncate">{localizeText(activeMinute.title)}</h1>
+              <div className="min-w-0 flex-1">
+                {editingMeta ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="flex-1 max-w-md rounded-lg border border-indigo-500/60 bg-slate-950 px-2.5 py-1 text-sm font-semibold text-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction === 'save_meta' || !editTitle.trim()}
+                      onClick={() => void handleSaveMeta()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1 text-xs text-white cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" /> {l('保存', 'Save')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingMeta(false)}
+                      className="rounded-lg border border-slate-700 px-2 py-1 text-xs text-slate-300 cursor-pointer"
+                    >
+                      {l('取消', 'Cancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h1 className="text-sm font-semibold text-white truncate">{localizeText(activeMinute.title)}</h1>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTitle(activeMinute.title);
+                        setEditSummary(activeMinute.summary);
+                        setEditingMeta(true);
+                      }}
+                      title={l('编辑标题与摘要', 'Edit title & summary')}
+                      className="p-1 rounded-md text-slate-400 hover:text-indigo-300 hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5 mt-1">
                   <span className="text-[11px] text-slate-400">
                     {localizeText(activeMinute.createdByName)} · {new Date(activeMinute.createdAt).toLocaleString()}
@@ -545,8 +669,8 @@ export function MinutesView({
                   </div>
                 )}
                 <button
-                  onClick={() => void handleDelete(activeMinute.id)}
-                  className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15"
+                  onClick={() => setConfirmDeleteId(activeMinute.id)}
+                  className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                   title={l('删除纪要', 'Delete')}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -560,12 +684,64 @@ export function MinutesView({
               <div className="lg:col-span-7 overflow-y-auto p-4 space-y-4 border-b lg:border-b-0 lg:border-r border-slate-800/80">
                 {/* Summary */}
                 <section className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-4 space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {l('AI 核心摘要', 'Executive Summary')}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {l('AI 核心摘要', 'Executive Summary')}
+                    </div>
+                    {!editingMeta && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditTitle(activeMinute.title);
+                          setEditSummary(activeMinute.summary);
+                          setEditingMeta(true);
+                        }}
+                        className="text-[11px] text-indigo-300/80 hover:text-indigo-200 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="h-3 w-3" /> {l('编辑', 'Edit')}
+                      </button>
+                    )}
                   </div>
-                  <p className="text-xs leading-relaxed text-slate-200">{activeMinute.summary || '—'}</p>
+                  {editingMeta ? (
+                    <textarea
+                      rows={3}
+                      value={editSummary}
+                      onChange={(e) => setEditSummary(e.target.value)}
+                      className="w-full rounded-lg border border-indigo-500/40 bg-slate-950 p-2.5 text-xs leading-relaxed text-slate-100 focus:outline-none"
+                    />
+                  ) : (
+                    <p className="text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">{activeMinute.summary || '—'}</p>
+                  )}
                 </section>
+
+                {/* Chapters Timeline */}
+                {activeMinute.chapters.length > 0 && (
+                  <section className="rounded-xl border border-slate-800 bg-slate-900/45 p-3.5 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                      <Bookmark className="h-3.5 w-3.5" />
+                      {l('议题章节时间轴', 'Chapters Timeline')} ({activeMinute.chapters.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeMinute.chapters.map((ch, idx) => (
+                        <div
+                          key={`${ch.startSec}-${idx}`}
+                          className="flex items-start gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2"
+                        >
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 shrink-0 mt-0.5">
+                            {fmtSec(ch.startSec)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-100">{ch.title}</div>
+                            {ch.summary && (
+                              <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{ch.summary}</div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 {/* Decisions & Risks */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -655,7 +831,7 @@ export function MinutesView({
                   </div>
                   {linkedEntities.length === 0 ? (
                     <div className="text-[11px] text-slate-500">
-                      {l('点击上方「批量派发待办」或「存为文档」自动建立跨插件溯源链接', 'Dispatch tasks or save to Docs to build Protocol v2 links')}
+                      {l('点击上方「审核并派发」或「存为文档」自动建立跨插件溯源链接', 'Review & dispatch tasks or save to Docs to build Protocol v2 links')}
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-2">
@@ -803,6 +979,26 @@ export function MinutesView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteId)}
+        title={l('删除这份会议纪要？', 'Delete this meeting minute?')}
+        description={
+          activeMinute
+            ? l(
+                `纪要「${localizeText(activeMinute.title)}」删除后无法恢复（已派发至待办的任务不会被删除）。`,
+                `"${localizeText(activeMinute.title)}" will be permanently deleted (tasks already dispatched will be preserved).`
+              )
+            : ''
+        }
+        confirmLabel={l('确认删除', 'Delete')}
+        tone="danger"
+        busy={busyAction === 'delete'}
+        onCancel={() => setConfirmDeleteId(null)}
+        onConfirm={() => {
+          if (confirmDeleteId) void handleDelete(confirmDeleteId);
+        }}
+      />
     </div>
   );
 }
