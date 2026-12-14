@@ -3,6 +3,13 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.9.2] - 2026-12-14
+
+- 组织目录与项目/任务指派修复（[plugins/auth-org/src/index.ts](plugins/auth-org/src/index.ts)、[TasksView.tsx](apps/web/src/views/TasksView.tsx)）：补齐 `official.auth-org:list_users` 工作空间目录查询动作（严格隔离工作空间、默认过滤停用成员、剥离敏感字段），彻底打通 `/projects` 添加本团队同事、`/tasks` 新建与详情页随时指派负责人及 `/calendar` 成员拉取。
+- 首用引导、登出稳定与自发通知静音（[AuthGate.tsx](apps/web/src/views/AuthGate.tsx)、[App.tsx](apps/web/src/App.tsx)、[api.ts](apps/web/src/api.ts)、[OrgView.tsx](apps/web/src/views/OrgView.tsx)、[WorkspaceSwitcherModal.tsx](apps/web/src/components/WorkspaceSwitcherModal.tsx)）：Day 0 管理员初始化新增「团队 / 组织名称」输入；组织成员增删停用及打开团队切换器时实时刷新成员计数；主动退出登录同步置位登出保护窗口、重置地址栏与上次用户名，消除并发 401 误弹「登录已过期」；本人操作不再推高右上角未读铃铛；Toast 移至非遮挡右下角。
+- 数据主权导出、跨站联邦诊断与项目分享优化（[EnterpriseGovernancePanel.tsx](apps/web/src/components/EnterpriseGovernancePanel.tsx)、[federation-connect.ts](packages/server/src/federation-connect.ts)、[OrgFederationPanel.tsx](apps/web/src/components/OrgFederationPanel.tsx)、[ProjectsView.tsx](apps/web/src/views/ProjectsView.tsx)、[project-spaces.ts](packages/server/src/project-spaces.ts)）：核心业务 JSON 与合规审计 CSV 改为鉴权 Blob 下载（不再劫持 SPA 页面），并在 `/org` 与 `/settings` 增加统一「数据备份与导出」直达入口；跨站一键握手改为先验通对端再开启本地联邦且透出完整 SSRF 诊断文案、补齐三态状态徽标与组织二维码；自建站项目分享弹窗始终展示完整可点击 URL、未启用联邦插件时明确提醒，移动端 375px 子标签 0px 溢出且群聊预览完整展示卡片摘要。
+- OA 审批体验与多实例自托管打磨（[OaView.tsx](apps/web/src/views/OaView.tsx)、[CalendarView.tsx](apps/web/src/views/CalendarView.tsx)、[OpenClawView.tsx](apps/web/src/views/OpenClawView.tsx)、[PluginsAndSecurityView.tsx](apps/web/src/views/PluginsAndSecurityView.tsx)、[scripts/install-selfhost.sh](scripts/install-selfhost.sh)）：OA 审批移除内部演示文案与硬编码默认金额、增加通知群聊选择并按审批权限隐藏普通成员的自批按钮；清理日历英文关联键名、补齐 OpenClaw 字段标签并修复 849px 中屏插件页标题挤压；`install-selfhost.sh` 新增 `--name` 且同机多实例自动避让 `nebulaloom-lite` 容器名冲突。
+
 ## [v2.9.1] - 2026-12-14
 
 - 零源码多架构公开分发与独立可验证安装器（[.github/workflows/release-docker.yml](.github/workflows/release-docker.yml)、[scripts/install.sh](scripts/install.sh)、[scripts/install-selfhost.sh](scripts/install-selfhost.sh)、[.dockerignore](.dockerignore)、[Dockerfile](Dockerfile)）：新增原生 `linux/amd64` + `linux/arm64` 多架构 GHCR 公开镜像发行流水线（不可变 Git Tag/Commit 强绑定、推送前镜像卫生与非 root/密码恢复 CLI 审计、真实容器 `--force-recreate` 持久化及离线包契约冒烟、双架构 Manifest Digest 精确断言与匿名公开拉取门禁）；新增无需克隆源码的独立引导脚本 `install.sh`（严格唯一 SHA-256 校验、防路径穿越/软链检测、包内 `VERSION` 校验、`--bundle` 强制摘要校验与退出清理）并加固 `install-selfhost.sh` 已有安装防覆盖保护与结构化 `/api/ready` 校验。

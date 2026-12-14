@@ -2700,7 +2700,7 @@ export const imPlugin = definePlugin({
       );
       const updated = serializeMessage(updatedRows[0]!);
       const targetUsers = await getChannelTargetUsers(msg.channel_id);
-      ctx.events.publish('im.message.updated', updated, targetUsers);
+      ctx.events.publish('im.message.updated', { ...updated, actorId: principal.id }, targetUsers);
       return { message: updated };
     });
 
@@ -2738,7 +2738,7 @@ export const imPlugin = definePlugin({
         metadata: { channelId: msg.channel_id },
       });
       const targetUsers = await getChannelTargetUsers(msg.channel_id);
-      ctx.events.publish('im.message.updated', updated, targetUsers);
+      ctx.events.publish('im.message.updated', { ...updated, actorId: principal.id }, targetUsers);
       return { message: updated };
     });
 

@@ -135,7 +135,9 @@ function assertSafeRemoteDomain(domain: string, usingCustomFetch: boolean): void
     host.endsWith('.internal') ||
     isPrivateOrReservedIp(host)
   ) {
-    throw new Error(`SSRF blocked: private or loopback federation domain "${domain}" is not allowed`);
+    throw new Error(
+      `SSRF 防护拦截：禁止联邦请求内网或本机域名 "${domain}"（跨站互联需要可公网访问的 HTTPS 站点域名 / SSRF blocked: private or loopback federation domain "${domain}" is not allowed）`
+    );
   }
 }
 

@@ -829,7 +829,7 @@ export const docsPlugin = definePlugin({
         decision: 'allow',
         metadata: { spaceId, docType, title },
       });
-      ctx.events.publish('docs.updated', { action: 'create', docId: id, spaceId, docType });
+      ctx.events.publish('docs.updated', { action: 'create', docId: id, spaceId, docType, actorId: principal.id });
       const docUri = buildResourceUri({
         workspaceId: principal.workspaceId,
         pluginId: 'official.docs',
@@ -1309,7 +1309,7 @@ export const docsPlugin = definePlugin({
         [id, principal.workspaceId, name, description, principal.id]
       );
       const [row] = await ctx.db.query<SpaceRow>('SELECT * FROM spaces WHERE id = $1', [id]);
-      ctx.events.publish('docs.updated', { action: 'create_space', spaceId: id });
+      ctx.events.publish('docs.updated', { action: 'create_space', spaceId: id, actorId: principal.id });
       return { space: formatSpace(row!) };
     });
 
@@ -1993,7 +1993,7 @@ export const docsPlugin = definePlugin({
 
       const [updated] = await ctx.db.query<DocRow>('SELECT * FROM documents WHERE id = $1', [docId]);
       const formatted = formatDoc(updated!);
-      ctx.events.publish('docs.updated', { action: 'move', docId, parentId: nextParentId, spaceId: nextSpaceId });
+      ctx.events.publish('docs.updated', { action: 'move', docId, parentId: nextParentId, spaceId: nextSpaceId, actorId: principal.id });
       return { doc: formatted };
     });
 
@@ -2021,7 +2021,7 @@ export const docsPlugin = definePlugin({
         decision: 'allow',
         metadata: { title: existing.title },
       });
-      ctx.events.publish('docs.updated', { action: 'delete', docId });
+      ctx.events.publish('docs.updated', { action: 'delete', docId, actorId: principal.id });
       return { deleted: true, docId };
     });
 
@@ -2605,7 +2605,7 @@ export const docsPlugin = definePlugin({
       });
       ctx.search.removeDocument(`doc:${docId}`);
       ctx.events.publish('docs.acl.revoked', { docId, shareScope: nextScope, reason: 'share_settings_updated' });
-      ctx.events.publish('docs.updated', { action: 'share_settings', docId, shareScope: nextScope });
+      ctx.events.publish('docs.updated', { action: 'share_settings', docId, shareScope: nextScope, actorId: principal.id });
 
       return {
         docId,

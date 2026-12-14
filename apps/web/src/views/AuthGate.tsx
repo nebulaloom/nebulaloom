@@ -215,7 +215,12 @@ export function AuthGate({
       if (requiresSetupAdmin) {
         const res = await apiRequest<{ session?: { token?: string } }>('/api/auth/setup-admin', {
           method: 'POST',
-          body: { username, displayName, password },
+          body: {
+            username,
+            displayName,
+            password,
+            ...(orgName.trim() ? { workspaceName: orgName.trim() } : {}),
+          },
         });
         if (res.session?.token) setActiveServerToken(res.session.token);
         onAuthenticated();
@@ -313,7 +318,7 @@ export function AuthGate({
 
   return (
     <div
-      className={`min-h-[100dvh] bg-slate-950 flex items-center justify-center p-3 sm:p-6 safe-pt safe-pb overflow-x-hidden ${
+      className={`w-full min-h-[100dvh] bg-slate-950 flex items-center justify-center p-3 sm:p-6 safe-pt safe-pb overflow-x-hidden ${
         macDesktop ? 'pt-12' : ''
       }`}
     >
@@ -723,17 +728,30 @@ export function AuthGate({
                     />
                   </div>
                   {requiresSetupAdmin && (
-                    <div>
-                      <label className="block text-xs text-slate-300 mb-1">
-                        {l('显示名称', 'Display Name')}
-                      </label>
-                      <input
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        required
-                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-                      />
-                    </div>
+                    <>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">
+                          {l('团队 / 组织名称（选填）', 'Team / Organization Name (optional)')}
+                        </label>
+                        <input
+                          value={orgName}
+                          onChange={(e) => setOrgName(e.target.value)}
+                          placeholder={l('例如：星辰研发（留空则使用默认团队）', 'e.g. Starlight Studio (defaults to Default Team)')}
+                          className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">
+                          {l('管理员显示名称', 'Display Name')}
+                        </label>
+                        <input
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          required
+                          className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </>
                   )}
                 </>
               )}

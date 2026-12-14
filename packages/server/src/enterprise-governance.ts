@@ -1109,6 +1109,7 @@ export async function registerEnterpriseGovernanceRoutes(
         .catch(() => {});
 
       c.header('Content-Disposition', `attachment; filename="nebulaloom-core-export-${wsId}.json"`);
+      c.header('X-Content-Type-Options', 'nosniff');
       return c.json({
         ok: true,
         complete: true,

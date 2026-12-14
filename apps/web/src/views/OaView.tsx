@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, PlusCircle, XCircle } from 'lucide-react';
-import { invokePluginAction } from '../api';
+import { invokePluginAction, type Principal } from '../api';
 import { readHotCache, writeHotCache } from '../lib/client-cache';
 import { useI18n } from '../i18n';
 
@@ -11,16 +11,20 @@ interface ApprovalItem {
   amount: number;
   reason: string;
   status: 'pending' | 'approved' | 'rejected';
+  applicantId?: string;
   applicantName: string;
+  channelId?: string | null;
   decidedBy?: string;
   decisionComment?: string;
   createdAt: string;
 }
 
 export function OaView({
+  principal,
   realtimeTick,
   onToast,
 }: {
+  principal?: Principal | null;
   realtimeTick: number;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
@@ -28,10 +32,25 @@ export function OaView({
   const [items, setItems] = useState<ApprovalItem[]>(
     () => readHotCache<ApprovalItem[]>('oa:approvals') ?? []
   );
+  const [channels, setChannels] = useState<Array<{ id: string; name: string; type?: string }>>([]);
   const [type, setType] = useState('expense');
   const [title, setTitle] = useState('');
-  const [amount, setAmount] = useState('2800');
+  const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [notifyChannelId, setNotifyChannelId] = useState<string>('');
+
+  const canApprove = Boolean(
+    principal?.permissions?.includes('*') ||
+      principal?.permissions?.includes('oa.approval.approve') ||
+      principal?.roles?.includes('admin') ||
+      principal?.roles?.includes('owner') ||
+      principal?.roles?.includes('manager')
+  );
+  const isWorkspaceOwnerOrAdmin = Boolean(
+    principal?.permissions?.includes('*') ||
+      principal?.roles?.includes('admin') ||
+      principal?.roles?.includes('owner')
+  );
 
   const load = async () => {
     try {
@@ -50,6 +69,19 @@ export function OaView({
     void load();
   }, [realtimeTick]);
 
+  useEffect(() => {
+    void invokePluginAction<{ channels: Array<{ id: string; name: string; type?: string }> }>(
+      'official.im',
+      'list_channels',
+      {}
+    )
+      .then((res) => {
+        const groupChannels = (res.result.channels ?? []).filter((ch) => ch.type !== 'direct');
+        setChannels(groupChannels);
+      })
+      .catch(() => setChannels([]));
+  }, [principal?.workspaceId]);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -62,18 +94,21 @@ export function OaView({
           title: title.trim(),
           amount: Number(amount || 0),
           reason: reason.trim(),
+          channelId: notifyChannelId,
         }
       );
       setTitle('');
+      setAmount('');
       setReason('');
+      setNotifyChannelId('');
       await load();
       onToast(
         res.result.cardSentToChannel
           ? l(
-              '审批单已创建，并已自动向全员协同群推送交互审批卡片！',
-              'Approval created and interactive card sent to team chat!'
+              '审批单已提交，并已向所选群聊推送交互审批卡片。',
+              'Approval submitted and interactive card posted to the selected group chat.'
             )
-          : l('审批单已创建', 'Approval created')
+          : l('审批单已提交，等待管理员审批。', 'Approval submitted and awaiting reviewer.')
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
@@ -104,11 +139,11 @@ export function OaView({
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-5 overflow-y-auto h-full">
       <div>
-        <h2 className="text-xl font-bold text-white">{l('OA 行政审批流', 'Approvals')}</h2>
+        <h2 className="text-xl font-bold text-white">{l('OA 行政审批', 'Approvals')}</h2>
         <p className="text-xs text-slate-400 mt-1">
           {l(
-            '演示“插件扩展插件”：独立数据 Schema 隔离 + 可选消费 cap:messaging/v1 推送群聊交互卡片 + 暴露 beforeApprove 扩展钩子。',
-            'Plugin-extending-plugin showcase: isolated DB schema + optional cap:messaging/v1 interactive IM cards + beforeApprove hook pipeline.'
+            '发起报销、请假与行政审批，按需推送到指定群聊同步审批进度，所有处理记录自动写入审计链。',
+            'Submit expense, leave, and procurement requests with optional group-chat notification cards and full audit history.'
           )}
         </p>
       </div>
@@ -121,42 +156,75 @@ export function OaView({
           <PlusCircle className="w-4 h-4 text-indigo-400" /> {l('发起新审批', 'New Approval Request')}
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <select
-            value={type}
-            onChange={(e) => setType(e.target.value)}
-            className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-          >
-            <option value="expense">{l('报销 / 采购', 'Expense / Procurement')}</option>
-            <option value="leave">{l('员工请假', 'Time Off / Leave')}</option>
-            <option value="general">{l('通用行政审批', 'General Approval')}</option>
-          </select>
-          <input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-            placeholder={l('标题（例如：采购开发测试服务器）', 'Title (e.g. Cloud Test Server Procurement)')}
-            className="md:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-          />
-          <input
-            type="number"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder={l('金额 (¥)', 'Amount')}
-            className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-          />
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">{l('审批类型', 'Category')}</label>
+            <select
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            >
+              <option value="expense">{l('报销 / 采购', 'Expense / Procurement')}</option>
+              <option value="leave">{l('员工请假', 'Time Off / Leave')}</option>
+              <option value="general">{l('通用行政审批', 'General Approval')}</option>
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[11px] text-slate-400 mb-1">{l('申请标题 *', 'Title *')}</label>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+              placeholder={l('例如：采购开发测试服务器', 'e.g. Cloud Test Server Procurement')}
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">{l('涉及金额 (¥，选填)', 'Amount (optional)')}</label>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder={l('例如 580', 'e.g. 580')}
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+          </div>
         </div>
-        <div className="flex flex-col sm:flex-row gap-3">
-          <input
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder={l('填写申请事由...', 'Enter reason or notes...')}
-            className="flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-          />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="md:col-span-2">
+            <label className="block text-[11px] text-slate-400 mb-1">{l('申请事由', 'Reason / Notes')}</label>
+            <input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={l('填写申请背景、用途或时间说明...', 'Enter context, purpose, or dates...')}
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">{l('通知群聊（可选）', 'Notify Group Chat (optional)')}</label>
+            <select
+              value={notifyChannelId}
+              onChange={(e) => setNotifyChannelId(e.target.value)}
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            >
+              <option value="">{l('仅保留在审批中心（不发群消息）', 'Approvals center only (no chat card)')}</option>
+              {channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  # {localizeText(ch.name)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex justify-end">
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap"
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white keep-white cursor-pointer shrink-0 whitespace-nowrap"
           >
-            {l('提交并推送群卡片', 'Submit & Send Card')}
+            {notifyChannelId
+              ? l('提交并推送审批卡片', 'Submit & Notify Chat')
+              : l('提交审批申请', 'Submit Request')}
           </button>
         </div>
       </form>
@@ -203,23 +271,29 @@ export function OaView({
 
             <div className="flex items-center gap-2 shrink-0">
               {item.status === 'pending' ? (
-                <>
-                  <span className="inline-flex items-center gap-1 text-xs text-amber-300 mr-2">
-                    <Clock className="w-3.5 h-3.5" /> {l('待审批', 'Pending')}
+                canApprove && (Boolean(item.applicantId && item.applicantId !== principal?.id) || isWorkspaceOwnerOrAdmin) ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-xs text-amber-300 mr-2">
+                      <Clock className="w-3.5 h-3.5" /> {l('待审批', 'Pending')}
+                    </span>
+                    <button
+                      onClick={() => handleDecide(item.id, 'approved')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white keep-white cursor-pointer"
+                    >
+                      {l('同意', 'Approve')}
+                    </button>
+                    <button
+                      onClick={() => handleDecide(item.id, 'rejected')}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-medium text-white keep-white cursor-pointer"
+                    >
+                      {l('驳回', 'Reject')}
+                    </button>
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-medium">
+                    <Clock className="w-3.5 h-3.5" /> {l('待管理员审批', 'Awaiting Reviewer')}
                   </span>
-                  <button
-                    onClick={() => handleDecide(item.id, 'approved')}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
-                  >
-                    {l('同意', 'Approve')}
-                  </button>
-                  <button
-                    onClick={() => handleDecide(item.id, 'rejected')}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-medium text-white cursor-pointer"
-                  >
-                    {l('驳回', 'Reject')}
-                  </button>
-                </>
+                )
               ) : item.status === 'approved' ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-medium">
                   <CheckCircle2 className="w-3.5 h-3.5" /> {l('已通过', 'Approved')}

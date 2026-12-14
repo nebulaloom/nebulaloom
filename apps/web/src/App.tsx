@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  clearLoggingOut,
   projectInviteFromSearch,
   teamInviteFromSearch,
   connectRealtime,
@@ -62,8 +63,10 @@ import {
   getRealtimeStatus,
   getActiveServerToken,
   invokePluginAction,
+  isLoggingOutNow,
   isNativeClient,
   joinPublicLobbyApi,
+  markLoggingOut,
   resolveApiUrl,
   setActiveServerToken,
   stopRealtimeSyncEngine,
@@ -456,6 +459,7 @@ function AuthenticatedWorkspaceApp() {
     seq: number;
   } | null>(null);
   const realtimeSeqRef = useRef(0);
+  const bootstrapRequestIdRef = useRef(0);
   const realtimeTickTimerRef = useRef<number | null>(null);
   const scheduleCoarseRealtimeTick = () => {
     if (realtimeTickTimerRef.current !== null) return;
@@ -656,6 +660,9 @@ function AuthenticatedWorkspaceApp() {
   // with a 1-click "Re-login / Switch Account" button instead of cascading error toasts.
   useEffect(() => {
     return subscribeSessionExpired((reason) => {
+      if (isLoggingOutNow()) {
+        return;
+      }
       if (!bootstrap?.principal) {
         // Already on or heading to AuthGate
         setActiveServerToken(null);
@@ -850,6 +857,7 @@ function AuthenticatedWorkspaceApp() {
   };
 
   const loadBootstrap = async () => {
+    const reqId = ++bootstrapRequestIdRef.current;
     if (requiresServerOnboarding()) {
       setBootstrap(null);
       setServerGateOpen(true);
@@ -858,6 +866,9 @@ function AuthenticatedWorkspaceApp() {
     try {
       setConnectionError('');
       const rawData = await apiRequest<BootstrapData>('/api/bootstrap');
+      if (reqId !== bootstrapRequestIdRef.current || isLoggingOutNow()) {
+        return;
+      }
       const data = normalizeBootstrapData(rawData);
       if (!data) {
         throw new Error(
@@ -1154,6 +1165,10 @@ function AuthenticatedWorkspaceApp() {
         ev.topic !== 'openclaw.bot.status' &&
         ev.topic !== 'rtc.call.invited'
       ) {
+        const eventActorId = String(
+          p.actorId ?? p.updatedBy ?? p.senderId ?? p.authorId ?? p.createdBy ?? p.applicantId ?? ''
+        );
+        const isSelfOriginated = Boolean(eventActorId && currentUserId && eventActorId === currentUserId);
         let title = ev.topic;
         let body = '';
         let targetRoute = '/home';
@@ -1199,19 +1214,21 @@ function AuthenticatedWorkspaceApp() {
           body = `${String(p.pluginId ?? '')} → ${String(p.status ?? '')}`;
           targetRoute = '/plugins';
         }
-        setNotifications((prev) => [
-          {
-            id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            topic: ev.topic,
-            title,
-            body,
-            route: notificationTarget(targetRoute, p.channelId),
-            mentioned: mentionsMe(p.mentions, bootstrap.principal!),
-            read: false,
-            timestamp: new Date().toISOString(),
-          },
-          ...prev.slice(0, 49),
-        ]);
+        if (!isSelfOriginated) {
+          setNotifications((prev) => [
+            {
+              id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              topic: ev.topic,
+              title,
+              body,
+              route: notificationTarget(targetRoute, p.channelId),
+              mentioned: mentionsMe(p.mentions, bootstrap.principal!),
+              read: false,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.slice(0, 49),
+          ]);
+        }
         const isStaleReplay =
           Boolean(ev.replayed) &&
           typeof ev.timestamp === 'string' &&
@@ -1449,6 +1466,7 @@ function AuthenticatedWorkspaceApp() {
         oauthProviders={bootstrap.oauthProviders}
         emailVerificationRequired={Boolean(bootstrap.emailVerificationRequired)}
         onAuthenticated={() => {
+          clearLoggingOut();
           setSessionExpiredNotice('');
           void loadBootstrap();
         }}
@@ -1464,6 +1482,9 @@ function AuthenticatedWorkspaceApp() {
    * or HTTP status (never throws or shows error toasts even if offline or server returns 401/500).
    */
   const handleLogout = (options?: { notice?: string; openServerGate?: boolean }) => {
+    // 0. Guard against in-flight 401 polling storms & stale loadBootstrap races during intentional sign-out
+    markLoggingOut(4500);
+    bootstrapRequestIdRef.current += 1;
     rememberPendingIntent(null);
     clearInvitation();
     clearProjectInvite();
@@ -1471,6 +1492,7 @@ function AuthenticatedWorkspaceApp() {
     setScanInitialIntent(null);
     setNotifications([]);
     setNotifOpen(false);
+    setLastKnownUsername('');
     siteAlerts.reset();
     const oldToken = getActiveServerToken();
     const logoutUrl = resolveApiUrl('/api/auth/logout');
@@ -1495,6 +1517,17 @@ function AuthenticatedWorkspaceApp() {
     setSessionExpiredNotice(options?.notice ?? '');
     setMountedTabs({ '/home': true });
     setRoute('/home');
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      (window.location.pathname !== '/' || window.location.search !== '' || window.location.hash !== '')
+    ) {
+      try {
+        window.history.replaceState({}, '', '/');
+      } catch {
+        // ignore history error
+      }
+    }
     setServerGeneration((g) => g + 1);
 
     if (options?.openServerGate) {
@@ -3584,6 +3617,7 @@ function AuthenticatedWorkspaceApp() {
           {routePath === '/oa' && (
             <OaView
               key={`oa-${serverGeneration}-${bootstrap.principal?.workspaceId ?? 'ws_default'}`}
+              principal={bootstrap.principal}
               realtimeTick={realtimeTick}
               onToast={showToast}
             />
@@ -3732,6 +3766,7 @@ function AuthenticatedWorkspaceApp() {
           {routePath === '/plugins' && (
             <PluginsAndSecurityView
               bootstrap={bootstrap}
+              initialTab={routeParams.get('tab') ?? undefined}
               onRefresh={() => void loadBootstrap()}
               onNavigate={(r) => navigateTo(r)}
               onToast={showToast}
@@ -3988,7 +4023,7 @@ function AuthenticatedWorkspaceApp() {
         />
 
         {toast && (
-          <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[60] pointer-events-none px-4 w-full max-w-xl flex justify-center">
+          <div className="fixed bottom-20 md:bottom-5 right-3 md:right-5 left-3 md:left-auto z-[60] pointer-events-none flex justify-end md:max-w-md">
             <div
               role={toast.tone === 'error' ? 'alert' : 'status'}
               aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}

@@ -3400,6 +3400,7 @@ export const authOrgPlugin = definePlugin({
       }
       const username = String(payload.username ?? 'admin').trim().toLowerCase();
       const displayName = String(payload.displayName ?? '超级管理员').trim();
+      const workspaceName = String(payload.workspaceName ?? payload.orgName ?? '').trim().slice(0, 64);
       const password = String(payload.password ?? '');
       const email = payload.email ? String(payload.email) : `${username}@company.local`;
 
@@ -3417,10 +3418,17 @@ export const authOrgPlugin = definePlugin({
          ON CONFLICT (workspace_id, user_id) DO NOTHING`,
         [DEFAULT_WS, id, JSON.stringify(['admin'])]
       );
-      await ctx.db.query(
-        `UPDATE workspaces SET owner_user_id = $1 WHERE id = $2 AND owner_user_id = 'system'`,
-        [id, DEFAULT_WS]
-      );
+      if (workspaceName) {
+        await ctx.db.query(
+          `UPDATE workspaces SET owner_user_id = $1, name = $2 WHERE id = $3 AND owner_user_id = 'system'`,
+          [id, workspaceName, DEFAULT_WS]
+        );
+      } else {
+        await ctx.db.query(
+          `UPDATE workspaces SET owner_user_id = $1 WHERE id = $2 AND owner_user_id = 'system'`,
+          [id, DEFAULT_WS]
+        );
+      }
 
       const member = (await loadMemberRow(DEFAULT_WS, id))!;
       const session = await issueSession(member, DEFAULT_WS);
@@ -4446,6 +4454,34 @@ export const authOrgPlugin = definePlugin({
       });
       ctx.events.publish('org.updated', { entity: 'department', action: 'delete', id: departmentId });
       return { departments: await directoryProvider.listDepartments(principal.workspaceId) };
+    });
+
+    ctx.actions.register('list_users', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'org.directory.read');
+      const canManageUsers = ctx.security.checkPermission(principal, 'org.users.manage').allowed;
+      const includeDisabled = canManageUsers && payload?.includeDisabled === true;
+      const allUsers = await directoryProvider.listUsers(principal.workspaceId);
+      const users = (includeDisabled ? allUsers : allUsers.filter((u) => u.status === 'active')).map((u) =>
+        canManageUsers
+          ? {
+              id: u.id,
+              username: u.username,
+              displayName: u.displayName,
+              email: u.email,
+              jobTitle: u.jobTitle,
+              departmentId: u.departmentId,
+              roles: u.roles,
+              status: u.status,
+            }
+          : {
+              id: u.id,
+              username: u.username,
+              displayName: u.displayName,
+              jobTitle: u.jobTitle,
+              departmentId: u.departmentId,
+            }
+      );
+      return { users };
     });
 
     ctx.actions.register('list_org_state', async (_payload, { principal }) => {

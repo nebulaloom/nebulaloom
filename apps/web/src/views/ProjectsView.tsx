@@ -841,7 +841,7 @@ export function ProjectsView({
             </header>
 
             {/* Sub-Tabs */}
-            <div className="px-4 sm:px-6 py-2 border-b border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0">
+            <div className="px-3 sm:px-6 py-2 border-b border-slate-800 flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto max-w-full shrink-0">
               {(
                 [
                   ['chat', MessageSquare, l('项目群聊', 'Chat'), detail.recentMessages.length],
@@ -855,7 +855,7 @@ export function ProjectsView({
                   key={key}
                   type="button"
                   onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 cursor-pointer transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium shrink-0 cursor-pointer transition ${
                     activeTab === key
                       ? 'bg-indigo-600 text-white keep-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
@@ -906,7 +906,23 @@ export function ProjectsView({
                             <span className="font-semibold text-indigo-300">{m.senderName}</span>
                             <span className="text-slate-500">{new Date(m.createdAt).toLocaleString()}</span>
                           </div>
-                          <p className="text-xs text-slate-200 mt-1 whitespace-pre-wrap break-words">{m.text}</p>
+                          {m.cardTitle ? (
+                            <div className="mt-1.5 rounded-lg border border-indigo-500/25 bg-indigo-950/25 px-2.5 py-1.5 space-y-0.5">
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-200">
+                                <span>{m.cardTitle}</span>
+                                {m.cardBadge && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-[10px] text-indigo-300">
+                                    {m.cardBadge}
+                                  </span>
+                                )}
+                              </div>
+                              {m.text && <p className="text-[11px] text-slate-300 break-words">{m.text}</p>}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-200 mt-1 whitespace-pre-wrap break-words">
+                              {m.text || l('[系统通知 / 卡片消息]', '[System / Card message]')}
+                            </p>
+                          )}
                         </div>
                       ))
                     )}
@@ -1631,9 +1647,28 @@ export function ProjectsView({
       )}
 
       {/* Modal 3: Project Share Link & QR Code */}
-      {shareOpen && detail?.project.inviteCode && (
+      {shareOpen && detail?.project.inviteCode && (() => {
+        const browserOrigin =
+          typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+            ? window.location.origin
+            : '';
+        const browserHost =
+          typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+            ? window.location.host
+            : '';
+        const effectiveInviteLink =
+          detail.project.inviteLink && /^https?:\/\//i.test(detail.project.inviteLink)
+            ? detail.project.inviteLink
+            : browserOrigin
+              ? `${browserOrigin}/?projectInvite=${encodeURIComponent(detail.project.inviteCode)}`
+              : detail.project.inviteCode;
+        const effectiveQrHost = detail.project.hostDomain || localDomain || browserHost;
+        const federationPluginEnabled = bootstrap.plugins.some(
+          (p) => p.manifest.id === 'official.federation' && p.status === 'enabled'
+        );
+        return (
         <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <QrCode className="w-4 h-4 text-emerald-400" />
@@ -1645,10 +1680,30 @@ export function ProjectsView({
             </div>
             <div className="flex flex-col items-center gap-3 py-1">
               <ScanQr
-                value={projectQrValue(detail.project.inviteCode, detail.project.hostDomain || localDomain)}
+                value={projectQrValue(detail.project.inviteCode, effectiveQrHost)}
                 label={detail.project.name}
               />
             </div>
+            {!federationPluginEnabled && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 px-3 py-2.5 text-[11px] text-amber-200 flex items-start justify-between gap-2">
+                <span className="leading-relaxed">
+                  {l(
+                    '跨站点联邦插件（official.federation）尚未启用：下方链接当前适用于本站点同事/新注册协作者；如需邀请其他自建站或官方站伙伴跨站加入，请先启用跨站联邦。',
+                    'Cross-site federation plugin is disabled: the link works for local teammates/signups, but inviting partners on other servers requires enabling official.federation.'
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareOpen(false);
+                    onNavigate('/plugins');
+                  }}
+                  className="text-amber-300 font-semibold hover:underline shrink-0 cursor-pointer"
+                >
+                  {l('去启用 →', 'Enable →')}
+                </button>
+              </div>
+            )}
             <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-2 text-[11px] text-slate-300">
               <div className="flex items-start justify-between gap-2">
                 <span>
@@ -1682,14 +1737,14 @@ export function ProjectsView({
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
                 <code className="flex-1 text-[11px] font-mono text-emerald-300 truncate">
-                  {detail.project.inviteLink || detail.project.inviteCode}
+                  {effectiveInviteLink}
                 </code>
                 <button
                   type="button"
                   onClick={() =>
                     copyWithFeedback(
                       'link',
-                      detail.project.inviteLink || detail.project.inviteCode!,
+                      effectiveInviteLink,
                       l('项目邀请链接', 'project invite link')
                     )
                   }
@@ -1716,7 +1771,8 @@ export function ProjectsView({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal 4: Project Settings, AI Boundary & Archive */}
       {settingsOpen && detail && (

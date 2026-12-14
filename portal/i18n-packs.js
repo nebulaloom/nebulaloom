@@ -108,7 +108,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
   };
 
   function buildBadge(uiLocale, tag) {
-    const v = tag || 'v2.9.1';
+    const v = tag || 'v2.9.2';
     const map = {
       'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 个人身份迁移 · AI 项目经理 · 企业治理`,
       'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 個人身分遷移 · AI 專案經理 · 企業治理`,

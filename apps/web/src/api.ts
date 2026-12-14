@@ -322,6 +322,31 @@ export function buildAuthHeaders(extra?: Record<string, string>): Record<string,
 
 type SessionExpiredListener = (reason: string) => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
+let loggingOutUntilMs = 0;
+let authSessionEpoch = 1;
+
+export function bumpAuthSessionEpoch(): number {
+  authSessionEpoch += 1;
+  return authSessionEpoch;
+}
+
+export function getAuthSessionEpoch(): number {
+  return authSessionEpoch;
+}
+
+export function markLoggingOut(durationMs = 4000): void {
+  authSessionEpoch += 1;
+  loggingOutUntilMs = Date.now() + Math.max(500, durationMs);
+}
+
+export function clearLoggingOut(): void {
+  authSessionEpoch += 1;
+  loggingOutUntilMs = 0;
+}
+
+export function isLoggingOutNow(): boolean {
+  return Date.now() < loggingOutUntilMs;
+}
 
 export function subscribeSessionExpired(listener: SessionExpiredListener): () => void {
   sessionExpiredListeners.add(listener);
@@ -348,6 +373,7 @@ export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
+  const reqAuthEpoch = authSessionEpoch;
   const targetUrl = resolveApiUrl(path);
   const headers = buildAuthHeaders(
     options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined
@@ -360,19 +386,23 @@ export async function apiRequest<T = unknown>(
   });
   const data = (await res.json().catch(() => ({}))) as T & {
     error?: string;
+    diagnosis?: string;
     code?: string;
     conflict?: Record<string, unknown>;
     requireTurnstile?: boolean;
     retryAfterSec?: number;
   };
   if (!res.ok) {
-    const errMsg = data.error || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`);
+    const errMsg =
+      data.error || data.diagnosis || tl(`请求失败 (${res.status})`, `Request failed (${res.status})`);
     if (res.status === 401 && !path.startsWith('/api/auth/')) {
       const reason = tl(
         '登录已过期或凭证已被撤销 (HTTP 401)，请重新登录或切换账号',
         'Session expired or revoked (HTTP 401) — please sign in again'
       );
-      notifySessionExpired(reason);
+      if (reqAuthEpoch === authSessionEpoch && !isLoggingOutNow()) {
+        notifySessionExpired(reason);
+      }
       const authErr = new Error(reason);
       authErr.name = 'SessionExpiredError';
       throw authErr;
@@ -778,9 +808,12 @@ export interface ProjectDetailData {
   resources: ProjectResource[];
   recentMessages: Array<{
     id: string;
-    senderId: string;
+    senderId?: string;
     senderName: string;
     text: string;
+    type?: string;
+    cardTitle?: string;
+    cardBadge?: string;
     createdAt: string;
   }>;
 }

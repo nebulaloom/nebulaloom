@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   FolderPlus,
   Globe,
   KeyRound,
@@ -550,6 +551,7 @@ export function OrgView({
         roles: ['member'],
       });
       await load(true);
+      onRefreshBootstrap();
       onToast(
         l(
           `成员已创建！登录账号：${loginHandle}（本组织自治命名，不与其他组织冲突）`,
@@ -625,6 +627,7 @@ export function OrgView({
         status: nextStatus,
       });
       await load(true);
+      onRefreshBootstrap();
       onToast(
         nextStatus === 'disabled'
           ? l(`已停用「${u.displayName}」并强制下线其全部设备`, `${u.displayName} disabled & signed out`)
@@ -691,6 +694,7 @@ export function OrgView({
       setEditingUserId(null);
       setSelectedUserIds((prev) => prev.filter((id) => id !== u.id));
       await load(true);
+      onRefreshBootstrap();
       onToast(l(`成员「${u.displayName}」已删除`, `Member ${u.displayName} deleted`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
@@ -1112,6 +1116,18 @@ export function OrgView({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
+
+          {caps.canManageUsers && onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/plugins?tab=enterprise')}
+              title={l('导出组织核心业务数据与合规审计', 'Export workspace core data & audit logs')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-emerald-300 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {l('数据备份与导出', 'Data Export')}
+            </button>
+          )}
 
           {caps.canManageUsers && activeTab === 'members' && (
             <button

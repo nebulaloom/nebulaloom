@@ -1019,6 +1019,8 @@ describe('v2.9.0 Self-Host Lite, Plugin Safe Exit, Data Sovereignty & Growth Met
     expect(existsSync(PORTAL_INSTALL_SCRIPT)).toBe(true);
     expect(readFileSync(BOOTSTRAP_INSTALL_SCRIPT).equals(readFileSync(PORTAL_INSTALL_SCRIPT))).toBe(true);
 
+    const currentVersion = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+    const currentTag = `v${currentVersion}`;
     const selfHostDoc = readFileSync(join(REPO_ROOT, 'docs/SELF_HOSTING.md'), 'utf8');
     const selfHostPortal = readFileSync(join(REPO_ROOT, 'portal/self-host/index.html'), 'utf8');
     const dockerWorkflow = readFileSync(join(REPO_ROOT, '.github/workflows/release-docker.yml'), 'utf8');
@@ -1028,8 +1030,8 @@ describe('v2.9.0 Self-Host Lite, Plugin Safe Exit, Data Sovereignty & Growth Met
     expect(selfHostPortal).toContain('ghcr.io/nebulaloom/nebulaloom:');
     // P0-01: Exact offline image tar filename contract across CI, docs, and portal!
     expect(dockerWorkflow).toContain('nebulaloom-image-${TAG}-linux-${{ matrix.arch }}.tar');
-    expect(selfHostDoc).toContain('nebulaloom-image-v2.9.1-linux-amd64.tar');
-    expect(selfHostPortal).toContain('nebulaloom-image-v2.9.1-linux-amd64.tar');
+    expect(selfHostDoc).toContain(`nebulaloom-image-${currentTag}-linux-amd64.tar`);
+    expect(selfHostPortal).toContain(`nebulaloom-image-${currentTag}-linux-amd64.tar`);
     expect(selfHostDoc).not.toContain('--offline-tar ./nebulaloom-v2.9.');
     expect(selfHostPortal).not.toContain('--offline-tar ./nebulaloom-v2.9.');
     // R3-P0-01: Exact GitHub Actions upload/download artifact directory layout contract!

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -100,6 +100,7 @@ export function TasksView({
     if(initialTaskId) setSelectedTaskId(initialTaskId);
   },[initialTaskId]);
   const [selectedLinks, setSelectedLinks] = useState<LinkedEntity[]>([]);
+  const assigneeReqSeqRef = useRef<Record<string, number>>({});
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
 
   // Create modal
@@ -512,13 +513,54 @@ export function TasksView({
 
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
-                <div className="text-[10px] text-slate-500">{l('负责人', 'Assignee')}</div>
-                <div className="mt-0.5 text-slate-200">
-                  {selectedTask.assigneeName ? localizeText(selectedTask.assigneeName) : l('未指派', 'Unassigned')}
-                </div>
+                <div className="text-[10px] text-slate-500 mb-1">{l('负责人', 'Assignee')}</div>
+                <select
+                  aria-label={l('任务负责人', 'Task Assignee')}
+                  value={selectedTask.assigneeId || ''}
+                  onChange={async (e) => {
+                    const taskId = selectedTask.id;
+                    const nextAssigneeId = e.target.value || null;
+                    const reqSeq = (assigneeReqSeqRef.current[taskId] ?? 0) + 1;
+                    assigneeReqSeqRef.current[taskId] = reqSeq;
+                    try {
+                      const res = await invokePluginAction<{ task: TaskItem }>('official.tasks', 'update_task', {
+                        taskId,
+                        assigneeId: nextAssigneeId,
+                      });
+                      if (assigneeReqSeqRef.current[taskId] !== reqSeq) return;
+                      setTasks((prev) =>
+                        prev.map((t) => (t.id === taskId ? res.result.task : t))
+                      );
+                      onToast(
+                        nextAssigneeId
+                          ? l('已更新任务负责人', 'Task assignee updated')
+                          : l('已取消任务指派', 'Task unassigned')
+                      );
+                    } catch (err) {
+                      if (assigneeReqSeqRef.current[taskId] !== reqSeq) return;
+                      onToast(
+                        err instanceof Error ? err.message : l('更新负责人失败', 'Failed to update assignee'),
+                        'error'
+                      );
+                    }
+                  }}
+                  className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="">{l('未指派', 'Unassigned')}</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {localizeText(m.displayName)}
+                    </option>
+                  ))}
+                  {selectedTask.assigneeId && !members.some((m) => m.id === selectedTask.assigneeId) && (
+                    <option value={selectedTask.assigneeId}>
+                      {selectedTask.assigneeName ? localizeText(selectedTask.assigneeName) : selectedTask.assigneeId}
+                    </option>
+                  )}
+                </select>
               </div>
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
-                <div className="text-[10px] text-slate-500">{l('截止日期', 'Due Date')}</div>
+                <div className="text-[10px] text-slate-500 mb-1">{l('截止日期', 'Due Date')}</div>
                 <div className="mt-0.5 text-slate-200">{selectedTask.dueDate || '—'}</div>
               </div>
             </div>

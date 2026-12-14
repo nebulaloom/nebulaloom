@@ -885,7 +885,16 @@ export function CalendarView({
                       {lk.preview?.icon ? `${lk.preview.icon} ` : ''}
                       {lk.preview?.title || lk.label}
                     </span>
-                    <span className="text-[10px] text-slate-500 shrink-0">{lk.relation}</span>
+                    <span className="text-[10px] text-slate-500 shrink-0">
+                      {({
+                        minutes_of: l('会议纪要', 'Minutes'),
+                        related: l('关联资产', 'Related'),
+                        blocks: l('阻塞项', 'Blocks'),
+                        derived_from: l('来源于', 'Derived'),
+                        mentions: l('引用', 'Mention'),
+                        triggered_by: l('触发来源', 'Triggered'),
+                      } as Record<string, string>)[lk.relation] ?? lk.relation}
+                    </span>
                   </button>
                 ))}
               </div>

@@ -9,7 +9,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import { apiRequest, resolveApiUrl } from '../api';
+import { apiRequest, buildAuthHeaders, resolveApiUrl } from '../api';
 import { useI18n } from '../i18n';
 
 interface EnterpriseOverview {
@@ -247,24 +247,80 @@ export function EnterpriseGovernancePanel({
             {l('企业协作采纳与合规概览（零明文、零 PII 聚合指标）', 'Privacy-Safe Collaboration & Compliance Overview')}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={resolveApiUrl('/api/enterprise/data/export')}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white keep-white"
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    const res = await fetch(resolveApiUrl('/api/enterprise/data/export'), {
+                      method: 'GET',
+                      credentials: 'include',
+                      headers: buildAuthHeaders(),
+                    });
+                    if (!res.ok) {
+                      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+                      throw new Error(errBody.error || `Export failed (${res.status})`);
+                    }
+                    const blob = await res.blob();
+                    const cd = res.headers.get('content-disposition') || '';
+                    const match = cd.match(/filename="?([^";]+)"?/i);
+                    const filename = match?.[1] || `nebulaloom-core-export-${data.policy.workspaceId || 'workspace'}.json`;
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    onToast(l(`已下载核心业务数据文件：${filename}`, `Downloaded core data export: ${filename}`));
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : String(err), 'error');
+                  }
+                })();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white keep-white cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               {l('导出核心业务数据 JSON', 'Export Core Data JSON')}
-            </a>
-            <a
-              href={resolveApiUrl('/api/enterprise/audit/export?format=csv')}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    const res = await fetch(resolveApiUrl('/api/enterprise/audit/export?format=csv'), {
+                      method: 'GET',
+                      credentials: 'include',
+                      headers: buildAuthHeaders(),
+                    });
+                    if (!res.ok) {
+                      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+                      throw new Error(errBody.error || `Export failed (${res.status})`);
+                    }
+                    const blob = await res.blob();
+                    const cd = res.headers.get('content-disposition') || '';
+                    const match = cd.match(/filename="?([^";]+)"?/i);
+                    const filename = match?.[1] || 'nebulaloom-audit-export.csv';
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    onToast(l(`已下载合规审计文件：${filename}`, `Downloaded audit export: ${filename}`));
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : String(err), 'error');
+                  }
+                })();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               {l('导出合规审计 CSV', 'Export Audit CSV')}
-            </a>
+            </button>
             <button
               type="button"
               onClick={() => void loadOverview()}

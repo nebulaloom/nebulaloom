@@ -27,6 +27,8 @@ import {
   type FederationPeerTrustSummary,
   type WorkspaceFederationPolicy,
 } from '../api';
+import { ScanQr } from './ScanQr';
+import { teamQrValue } from '../lib/scan';
 import { useI18n } from '../i18n';
 
 export function OrgFederationPanel({
@@ -44,6 +46,9 @@ export function OrgFederationPanel({
   const wsId = bootstrap.activeWorkspace?.id || bootstrap.principal?.workspaceId || '';
   const isServerAdmin = Boolean(
     bootstrap.principal?.isServerAdmin || bootstrap.principal?.isLocalSingleUser
+  );
+  const federationPluginEnabled = bootstrap.plugins.some(
+    (p) => p.manifest.id === 'official.federation' && p.status === 'enabled'
   );
 
   const [loading, setLoading] = useState(true);
@@ -158,7 +163,9 @@ export function OrgFederationPanel({
         diagnosis: res.diagnosis,
         latencyMs: res.latencyMs,
       });
-      setSiteEnabled(true);
+      if (res.ok || res.outboundReachable) {
+        setSiteEnabled(true);
+      }
       if (res.localDomain) setLocalDomain(res.localDomain);
       onRefreshBootstrap();
       if (res.ok) {
@@ -322,6 +329,25 @@ export function OrgFederationPanel({
                 </button>
               </div>
             </div>
+            <details className="md:col-span-2 rounded-xl border border-slate-800 bg-slate-950/50 px-3.5 py-2.5 text-xs text-emerald-300">
+              <summary className="cursor-pointer font-medium">
+                {l('展开团队邀请二维码（手机/桌面端扫码直达）', 'Show Team Invite QR Code')}
+              </summary>
+              <div className="pt-3 flex flex-col items-center gap-2">
+                <ScanQr
+                  value={teamQrValue(
+                    inviteCode,
+                    localDomain || (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol) ? window.location.host : '')
+                  )}
+                  label={bootstrap.activeWorkspace?.name || l('团队邀请二维码', 'Team Invite QR')}
+                />
+                {!localDomain && (
+                  <p className="text-[11px] text-slate-400 text-center">
+                    {l('当前未配置公网域名，扫码默认指向当前访问地址。', 'No public domain configured yet; QR resolves to the current host.')}
+                  </p>
+                )}
+              </div>
+            </details>
           </div>
         ) : (
           <div className="text-xs text-slate-500">
@@ -350,12 +376,16 @@ export function OrgFederationPanel({
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
                 siteEnabled
                   ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                  : federationPluginEnabled
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
               }`}
             >
               {siteEnabled
                 ? l(`联邦已开启 · ${localDomain || 'local'}`, `Federation ON · ${localDomain || 'local'}`)
-                : l('联邦未开启', 'Federation OFF')}
+                : federationPluginEnabled
+                  ? l('插件已启用 · 待握手连接', 'Plugin Enabled · Ready to Connect')
+                  : l('联邦插件未启用', 'Federation Plugin OFF')}
             </span>
           </div>
 

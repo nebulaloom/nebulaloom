@@ -1493,6 +1493,33 @@ export function SettingsView({
       {bootstrap.principal && !bootstrap.principal.isLocalSingleUser && (
         <IdentityPortabilityPanel onToast={onToast} />
       )}
+      {onNavigate &&
+        (bootstrap.principal?.isServerAdmin ||
+          bootstrap.principal?.isLocalSingleUser ||
+          bootstrap.principal?.roles?.includes('admin') ||
+          bootstrap.principal?.roles?.includes('owner') ||
+          bootstrap.principal?.permissions?.includes('*')) && (
+          <section className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-sm font-semibold text-white">
+                {l('组织核心业务数据与合规审计导出', 'Organization Core Data & Audit Export')}
+              </div>
+              <p className="text-xs text-slate-400">
+                {l(
+                  '下载当前工作区的项目、文档、待办、群聊与防篡改审计记录（JSON / CSV），随时零锁定带走组织数据。',
+                  'Download your workspace projects, docs, tasks, group chats, and audit records (JSON / CSV) with zero lock-in.'
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/plugins?tab=enterprise')}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white keep-white cursor-pointer shrink-0"
+            >
+              {l('前往数据导出中心 →', 'Open Data Export →')}
+            </button>
+          </section>
+        )}
       {(bootstrap.principal?.isServerAdmin || bootstrap.principal?.isLocalSingleUser) && (
         <SiteLifecyclePanel onToast={onToast} />
       )}

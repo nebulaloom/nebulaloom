@@ -4,6 +4,8 @@
 # For Enterprise HA (PostgreSQL + Redis + SeaweedFS + Caddy), use deploy/cloud-ha/docker-compose.yml.
 set -euo pipefail
 umask 077
+# Never let ambient shell env vars silently hijack or override this installation's .env identity
+unset COMPOSE_PROJECT_NAME NEBULALOOM_CONTAINER_NAME
 
 MODE="lite"
 AUTH_MODE="team"
@@ -11,7 +13,8 @@ INSTALL_DIR="${INSTALL_DIR:-/opt/nebulaloom}"
 DOMAIN=""
 BIND_HOST="127.0.0.1"
 PORT="3100"
-IMAGE="ghcr.io/nebulaloom/nebulaloom:v2.9.1"
+CONTAINER_NAME=""
+IMAGE="ghcr.io/nebulaloom/nebulaloom:v2.9.2"
 EXPECTED_VERSION=""
 OFFLINE_TAR=""
 DRY_RUN="false"
@@ -25,7 +28,8 @@ Usage: install-selfhost.sh [options]
   --domain <hostname>          Public domain metadata for federation/reverse-proxy (optional; TLS via Caddy/Nginx)
   --bind <ip>                  Host bind IP (default: 127.0.0.1; use 0.0.0.0 only with --auth-mode team + firewall/TLS)
   --port <port>                HTTP port (default: 3100)
-  --image <image:tag>          Concrete versioned image tag (default: ghcr.io/nebulaloom/nebulaloom:v2.9.1, never :latest)
+  --name <container>           Custom Docker container name (optional; auto-disambiguates if nebulaloom-lite is in use)
+  --image <image:tag>          Concrete versioned image tag (default: ghcr.io/nebulaloom/nebulaloom:v2.9.2, never :latest)
   --expected-version <semver>  Verify /api/ready reports this exact version (optional)
   --offline-tar <file>         Strict air-gapped install from local image tarball (ZERO network pulls)
   --force-reconfigure          Allow updating docker-compose.yml & upgrade script in an existing install dir (preserves .env)
@@ -45,7 +49,8 @@ while [[ $# -gt 0 ]]; do
     --domain) DOMAIN="${2:-}"; shift 2 ;;
     --bind) BIND_HOST="${2:-127.0.0.1}"; shift 2 ;;
     --port) PORT="${2:-3100}"; shift 2 ;;
-    --image) IMAGE="${2:-ghcr.io/nebulaloom/nebulaloom:v2.9.1}"; shift 2 ;;
+    --name) CONTAINER_NAME="${2:-}"; shift 2 ;;
+    --image) IMAGE="${2:-ghcr.io/nebulaloom/nebulaloom:v2.9.2}"; shift 2 ;;
     --expected-version) EXPECTED_VERSION="${2:-}"; shift 2 ;;
     --offline-tar) OFFLINE_TAR="${2:-}"; shift 2 ;;
     --force-reconfigure) FORCE_RECONFIGURE="true"; shift ;;
@@ -201,7 +206,225 @@ if [[ "$AUTH_MODE" == "team" ]]; then
   AUTO_ENABLE_PLUGINS="official.auth-org,official.im,official.docs,official.tasks,official.calendar,official.rtc-tytalk,official.openclaw,official.automation"
 fi
 
+dir_hash6() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | awk '{print substr($1,1,6)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$1" | shasum -a 256 | awk '{print substr($1,1,6)}'
+  else
+    printf '%s' "$1" | cksum | awk '{printf "%06x", $1 % 16777216}'
+  fi
+}
+
+sanitize_compose_project() {
+  # Matches Docker Compose's own project normalization: lower-case & remove disallowed chars (e.g. foo.bar -> foobar)
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]//g; s/^[^a-z0-9]+//'
+}
+
+# Fail-closed Docker inspection helper that runs directly in the calling shell (never loses exit code inside $() or if/||)
+DOCKER_PS_OUT=""
+docker_ps_strict() {
+  local err_file rc=0
+  err_file="$(mktemp)"
+  DOCKER_PS_OUT=""
+  if DOCKER_PS_OUT="$(docker ps -a "$@" 2>"${err_file}")"; then
+    rm -f "${err_file}"
+    return 0
+  else
+    rc=$?
+    echo "ERROR: Fail-closed Docker ownership inspection failed (exit ${rc}): $(cat "${err_file}" 2>/dev/null || true)" >&2
+    rm -f "${err_file}"
+    return 2
+  fi
+}
+
+# Sets OCCUPANCY_STATE to "occupied" | "free"; terminates main shell immediately (exit 2) if Docker query fails on live run
+OCCUPANCY_STATE="free"
+check_container_occupied() {
+  local cname="$1"
+  OCCUPANCY_STATE="free"
+  if [[ "${HAS_DOCKER}" != "yes" ]]; then
+    return 0
+  fi
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    local dry_rows
+    dry_rows="$(docker ps -a --filter "name=^/${cname}$" --format '{{.ID}}' 2>/dev/null || true)"
+    [[ -n "${dry_rows}" ]] && OCCUPANCY_STATE="occupied"
+    return 0
+  fi
+  docker_ps_strict --filter "name=^/${cname}$" --format '{{.ID}}' || exit 2
+  if [[ -n "${DOCKER_PS_OUT}" ]]; then
+    OCCUPANCY_STATE="occupied"
+  fi
+  return 0
+}
+
+check_project_occupied_elsewhere() {
+  local proj="$1"
+  OCCUPANCY_STATE="free"
+  if [[ "${HAS_DOCKER}" != "yes" ]]; then
+    return 0
+  fi
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    local dry_rows
+    dry_rows="$(docker ps -a --filter "label=com.docker.compose.project=${proj}" --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
+    DOCKER_PS_OUT="${dry_rows}"
+  else
+    docker_ps_strict --filter "label=com.docker.compose.project=${proj}" --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' || exit 2
+  fi
+  [[ -z "${DOCKER_PS_OUT}" ]] && return 0
+  local line wdir
+  while IFS= read -r line; do
+    [[ -z "${line}" ]] && continue
+    wdir="${line#*|}"
+    if [[ -z "${wdir}" || "${wdir}" != "${INSTALL_DIR}" ]]; then
+      OCCUPANCY_STATE="occupied"
+      return 0
+    fi
+  done <<< "${DOCKER_PS_OUT}"
+  return 0
+}
+
+check_name_or_project_occupied() {
+  local cname="$1"
+  local proj="$2"
+  check_container_occupied "${cname}"
+  if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+    return 0
+  fi
+  check_project_occupied_elsewhere "${proj}"
+}
+
+# Resolve exact effective project name & container_name directly from Docker Compose's own rendered config JSON
+RESOLVED_PROJECT=""
+RESOLVED_CONTAINER=""
+resolve_compose_effective_identity() {
+  local cfg_json err_file parsed
+  err_file="$(mktemp)"
+  if ! cfg_json="$(docker compose --env-file "${ENV_FILE}" config --format json 2>"${err_file}")"; then
+    echo "ERROR: docker compose config failed: $(cat "${err_file}" 2>/dev/null || true)" >&2
+    rm -f "${err_file}"
+    exit 2
+  fi
+  rm -f "${err_file}"
+  if command -v jq >/dev/null 2>&1; then
+    parsed="$(printf '%s' "${cfg_json}" | jq -r '[.name // "", .services.nebulaloom.container_name // ""] | @tsv')" || exit 2
+  elif command -v python3 >/dev/null 2>&1; then
+    parsed="$(printf '%s' "${cfg_json}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("name") or "") + "\t" + ((d.get("services") or {}).get("nebulaloom") or {}).get("container_name", ""))')" || exit 2
+  elif command -v node >/dev/null 2>&1; then
+    parsed="$(printf '%s' "${cfg_json}" | node -e 'const d=JSON.parse(require("node:fs").readFileSync(0,"utf8")); console.log((d.name||"")+"\t"+(d.services?.nebulaloom?.container_name||""))')" || exit 2
+  else
+    echo "ERROR: Cannot resolve effective Compose identity safely (requires jq, python3, or node on host)." >&2
+    exit 2
+  fi
+  RESOLVED_PROJECT="${parsed%%$'\t'*}"
+  RESOLVED_CONTAINER="${parsed#*$'\t'}"
+  if [[ -z "${RESOLVED_PROJECT}" || -z "${RESOLVED_CONTAINER}" ]]; then
+    echo "ERROR: Resolved Compose identity is incomplete (project='${RESOLVED_PROJECT}', container='${RESOLVED_CONTAINER}'); aborting." >&2
+    exit 2
+  fi
+}
+
+# Unified fail-closed ownership gate executed BEFORE docker compose up for BOTH fresh and existing/legacy installs
+assert_effective_ownership_fail_closed() {
+  local proj="$1"
+  local cname="$2"
+  local allow_same_dir="$3"
+
+  if [[ -z "${proj}" || -z "${cname}" ]]; then
+    echo "ERROR: Fail-closed ownership check rejected empty project ('${proj}') or container name ('${cname}')." >&2
+    exit 2
+  fi
+
+  local line cid wdir cproj rest
+  docker_ps_strict --filter "label=com.docker.compose.project=${proj}" --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' || exit 2
+  if [[ -n "${DOCKER_PS_OUT}" ]]; then
+    while IFS= read -r line; do
+      [[ -z "${line}" ]] && continue
+      cid="${line%%|*}"
+      wdir="${line#*|}"
+      if [[ -z "${wdir}" ]]; then
+        echo "ERROR: Compose project '${proj}' contains container '${cid}' with missing working_dir ownership metadata; refusing to touch it." >&2
+        exit 2
+      fi
+      if [[ "${wdir}" != "${INSTALL_DIR}" ]]; then
+        echo "ERROR: Compose project '${proj}' is owned by another directory ('${wdir}' != '${INSTALL_DIR}'); refusing to touch it." >&2
+        exit 2
+      fi
+      if [[ "${allow_same_dir}" != "true" ]]; then
+        echo "ERROR: Fresh install cannot reuse existing Compose project '${proj}' (container '${cid}'); refusing to touch it." >&2
+        exit 2
+      fi
+    done <<< "${DOCKER_PS_OUT}"
+  fi
+
+  docker_ps_strict --filter "name=^/${cname}$" --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project"}}' || exit 2
+  if [[ -n "${DOCKER_PS_OUT}" ]]; then
+    while IFS= read -r line; do
+      [[ -z "${line}" ]] && continue
+      cid="${line%%|*}"
+      rest="${line#*|}"
+      wdir="${rest%%|*}"
+      cproj="${rest#*|}"
+      if [[ "${allow_same_dir}" != "true" ]]; then
+        echo "ERROR: Container '${cname}' (${cid}) already exists on this host; aborting fresh install without touching existing containers." >&2
+        exit 2
+      fi
+      if [[ -z "${wdir}" || "${wdir}" != "${INSTALL_DIR}" ]]; then
+        echo "ERROR: Container '${cname}' (${cid}) does not belong to '${INSTALL_DIR}' (working_dir='${wdir:-<missing>}'); refusing to touch it." >&2
+        exit 2
+      fi
+      if [[ -z "${cproj}" || "${cproj}" != "${proj}" ]]; then
+        echo "ERROR: Container '${cname}' (${cid}) belongs to Compose project '${cproj:-<missing>}' (expected '${proj}'); refusing to touch it." >&2
+        exit 2
+      fi
+    done <<< "${DOCKER_PS_OUT}"
+  fi
+}
+
 if [[ ! -f "${ENV_FILE}" ]]; then
+  DIR_HASH="$(dir_hash6 "${INSTALL_DIR}")"
+  EFFECTIVE_CONTAINER_NAME="${CONTAINER_NAME}"
+  if [[ -n "${EFFECTIVE_CONTAINER_NAME}" ]]; then
+    if [[ ! "${EFFECTIVE_CONTAINER_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      echo "ERROR: Invalid --name '${EFFECTIVE_CONTAINER_NAME}' (allowed: [A-Za-z0-9_.-], must start with alphanumeric)." >&2
+      exit 2
+    fi
+    check_container_occupied "${EFFECTIVE_CONTAINER_NAME}"
+    if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+      echo "ERROR: Container '${EFFECTIVE_CONTAINER_NAME}' already exists on this host; refusing to take over or modify another instance." >&2
+      exit 2
+    fi
+  else
+    EFFECTIVE_CONTAINER_NAME="nebulaloom-lite"
+    check_name_or_project_occupied "${EFFECTIVE_CONTAINER_NAME}" "${EFFECTIVE_CONTAINER_NAME}"
+    if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+      DIR_SLUG="$(sanitize_compose_project "$(basename "${INSTALL_DIR}")" | cut -c1-18)"
+      if [[ -n "${DIR_SLUG}" && "${DIR_SLUG}" != "nebulaloom" && "${DIR_SLUG}" != "nebulaloom-lite" ]]; then
+        EFFECTIVE_CONTAINER_NAME="nebulaloom-lite-${DIR_SLUG}-${DIR_HASH}"
+      else
+        EFFECTIVE_CONTAINER_NAME="nebulaloom-lite-${DIR_HASH}"
+      fi
+      check_name_or_project_occupied "${EFFECTIVE_CONTAINER_NAME}" "$(sanitize_compose_project "${EFFECTIVE_CONTAINER_NAME}")"
+      if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+        EFFECTIVE_CONTAINER_NAME="${EFFECTIVE_CONTAINER_NAME}-${PORT}"
+      fi
+      echo "    Default name/project 'nebulaloom-lite' already exists on this host -> isolated instance '${EFFECTIVE_CONTAINER_NAME}'."
+    fi
+  fi
+
+  EFFECTIVE_PROJECT_NAME="$(sanitize_compose_project "${EFFECTIVE_CONTAINER_NAME}")"
+  [[ -z "${EFFECTIVE_PROJECT_NAME}" ]] && EFFECTIVE_PROJECT_NAME="nebulaloom-lite-${DIR_HASH}"
+  check_project_occupied_elsewhere "${EFFECTIVE_PROJECT_NAME}"
+  if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+    EFFECTIVE_PROJECT_NAME="${EFFECTIVE_PROJECT_NAME}-${DIR_HASH}"
+    check_project_occupied_elsewhere "${EFFECTIVE_PROJECT_NAME}"
+    if [[ "${OCCUPANCY_STATE}" == "occupied" ]]; then
+      echo "ERROR: Compose project '${EFFECTIVE_PROJECT_NAME}' is already owned by another installation directory on this host." >&2
+      exit 2
+    fi
+  fi
+
   VAULT_KEY="$(gen_hex)"
   SESSION_SECRET="$(gen_hex)"
   BOOTSTRAP_TOKEN=""
@@ -210,7 +433,9 @@ if [[ ! -f "${ENV_FILE}" ]]; then
     BOOTSTRAP_TOKEN="$(gen_hex)"
   fi
   cat > "${ENV_FILE}" <<EOF
+COMPOSE_PROJECT_NAME=${EFFECTIVE_PROJECT_NAME}
 NEBULALOOM_IMAGE=${IMAGE}
+NEBULALOOM_CONTAINER_NAME=${EFFECTIVE_CONTAINER_NAME}
 NEBULALOOM_BIND_HOST=${BIND_HOST}
 NEBULALOOM_PORT=${PORT}
 NEBULALOOM_PUBLIC_DOMAIN=${DOMAIN}
@@ -232,11 +457,20 @@ else
   ENV_BIND="$(awk -F= '/^NEBULALOOM_BIND_HOST=/{print $2; exit}' "${ENV_FILE}" || true)"
   ENV_AUTH="$(awk -F= '/^NEBULALOOM_AUTH_MODE=/{print $2; exit}' "${ENV_FILE}" || true)"
   ENV_DOM="$(awk -F= '/^NEBULALOOM_PUBLIC_DOMAIN=/{print $2; exit}' "${ENV_FILE}" || true)"
+  ENV_CNAME="$(awk -F= '/^NEBULALOOM_CONTAINER_NAME=/{print $2; exit}' "${ENV_FILE}" || true)"
+  ENV_PROJ="$(awk -F= '/^COMPOSE_PROJECT_NAME=/{print $2; exit}' "${ENV_FILE}" || true)"
   [[ -n "$ENV_IMG" ]] && IMAGE="$ENV_IMG"
   [[ -n "$ENV_PORT" ]] && PORT="$ENV_PORT"
   [[ -n "$ENV_BIND" ]] && BIND_HOST="$ENV_BIND"
   [[ -n "$ENV_AUTH" ]] && AUTH_MODE="$ENV_AUTH"
   [[ -n "$ENV_DOM" ]] && DOMAIN="$ENV_DOM"
+  EFFECTIVE_CONTAINER_NAME="${ENV_CNAME:-nebulaloom-lite}"
+  if [[ -n "${ENV_PROJ}" ]]; then
+    EFFECTIVE_PROJECT_NAME="${ENV_PROJ}"
+  else
+    # Legacy pre-v2.9.2 .env without COMPOSE_PROJECT_NAME -> derive Docker Compose's own basename project deterministically
+    EFFECTIVE_PROJECT_NAME="$(sanitize_compose_project "$(basename "${INSTALL_DIR}")")"
+  fi
 fi
 
 if [[ "${DRY_RUN}" == "true" ]]; then
@@ -279,10 +513,14 @@ else
   fi
 fi
 
-echo "==> [4/5] Starting NebulaLoom Lite via docker compose..."
+echo "==> [4/5] Resolving effective Compose identity & verifying fail-closed ownership..."
 cd "${INSTALL_DIR}"
-docker compose config >/dev/null
-docker compose up -d --no-build --pull never
+resolve_compose_effective_identity
+EFFECTIVE_PROJECT_NAME="${RESOLVED_PROJECT}"
+EFFECTIVE_CONTAINER_NAME="${RESOLVED_CONTAINER}"
+echo "    Effective Compose identity: project=${EFFECTIVE_PROJECT_NAME}, container=${EFFECTIVE_CONTAINER_NAME}"
+assert_effective_ownership_fail_closed "${EFFECTIVE_PROJECT_NAME}" "${EFFECTIVE_CONTAINER_NAME}" "${EXISTING_INSTALL}"
+docker compose -p "${EFFECTIVE_PROJECT_NAME}" --env-file "${ENV_FILE}" up -d --no-build --pull never
 rm -f "${STAGED_MARKER}"
 
 check_ready_json() {
@@ -325,7 +563,7 @@ process.exit(ok ? 0 : 1);
     return $?
   else
     # Fallback to container's own Node.js runtime — NEVER downgrade to brittle regex/grep!
-    printf '%s' "$payload" | docker compose exec -T nebulaloom node -e '
+    printf '%s' "$payload" | docker compose -p "${EFFECTIVE_PROJECT_NAME}" --env-file "${ENV_FILE}" exec -T nebulaloom node -e '
 const fs = require("node:fs");
 const d = JSON.parse(fs.readFileSync(0, "utf8"));
 const exp = process.argv[1] || "";

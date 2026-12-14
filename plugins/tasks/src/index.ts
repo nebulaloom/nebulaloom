@@ -505,7 +505,7 @@ export const tasksPlugin = definePlugin({
         metadata: { title: hookOut.title, priority, assigneeId: assignee.id, channelId },
       });
 
-      ctx.events.publish('tasks.updated', { action: 'create', taskId: id });
+      ctx.events.publish('tasks.updated', { action: 'create', taskId: id, actorId: principal.id });
       const taskUri = buildResourceUri({
         workspaceId: principal.workspaceId,
         pluginId: 'official.tasks',
@@ -592,7 +592,7 @@ export const tasksPlugin = definePlugin({
         metadata: { from: existing.status, to: status },
       });
 
-      ctx.events.publish('tasks.updated', { action: 'status', taskId, status });
+      ctx.events.publish('tasks.updated', { action: 'status', taskId, status, actorId: principal.id });
       void ctx.domainEvents
         .emit({
           type: 'tasks.task.status_changed',
@@ -894,7 +894,7 @@ export const tasksPlugin = definePlugin({
           principal.workspaceId,
         ]
       );
-      ctx.events.publish('tasks.updated', { action: 'update', taskId });
+      ctx.events.publish('tasks.updated', { action: 'update', taskId, actorId: principal.id });
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
       return { task: formatTask(updated!) };
     });
@@ -917,7 +917,7 @@ export const tasksPlugin = definePlugin({
         'UPDATE tasks SET subtasks_json = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
         [JSON.stringify(next), taskId, principal.workspaceId]
       );
-      ctx.events.publish('tasks.updated', { action: 'subtask_added', taskId });
+      ctx.events.publish('tasks.updated', { action: 'subtask_added', taskId, actorId: principal.id });
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
       return { task: formatTask(updated!) };
     });
@@ -938,7 +938,7 @@ export const tasksPlugin = definePlugin({
         'UPDATE tasks SET subtasks_json = $1, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3',
         [JSON.stringify(next), taskId, principal.workspaceId]
       );
-      ctx.events.publish('tasks.updated', { action: 'subtask_toggled', taskId });
+      ctx.events.publish('tasks.updated', { action: 'subtask_toggled', taskId, actorId: principal.id });
       const [updated] = await ctx.db.query<TaskRow>('SELECT * FROM tasks WHERE id = $1', [taskId]);
       return { task: formatTask(updated!) };
     });

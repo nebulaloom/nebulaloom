@@ -1,7 +1,7 @@
 import { ScanQr } from './ScanQr';
 import { teamQrValue } from '../lib/scan';
 import { TeamInviteDialog } from './TeamInviteDialog';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Building2,
   Check,
@@ -51,6 +51,11 @@ export function WorkspaceSwitcherModal({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const [preview, setPreview] = useState('');
+  useEffect(() => {
+    if (open) {
+      onRefreshBootstrap();
+    }
+  }, [open]);
   if (!open) return null;
 
   const workspaces = bootstrap.workspaces ?? [];
@@ -410,18 +415,26 @@ export function WorkspaceSwitcherModal({
                         )}
                         {copiedCode ? l('已复制', 'Copied') : l('复制码', 'Code')}
                       </button>
-                      {bootstrap.localDomain && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleCopyInviteCode(teamQrValue(activeWs.inviteCode!, bootstrap.localDomain))
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 border border-emerald-500/35 hover:bg-emerald-600/30 text-xs text-emerald-300 cursor-pointer"
-                        >
-                          <Globe className="w-3 h-3" />
-                          {l('复制链接', 'Copy link')}
-                        </button>
-                      )}
+                      {(() => {
+                        const effectiveHost =
+                          bootstrap.localDomain ||
+                          (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+                            ? window.location.host
+                            : '');
+                        if (!effectiveHost) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyInviteCode(teamQrValue(activeWs.inviteCode!, effectiveHost))
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 border border-emerald-500/35 hover:bg-emerald-600/30 text-xs text-emerald-300 cursor-pointer"
+                          >
+                            <Globe className="w-3 h-3" />
+                            {l('复制链接', 'Copy link')}
+                          </button>
+                        );
+                      })()}
                     </div>
                   </div>
                   <details className="text-xs text-emerald-300">

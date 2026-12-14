@@ -894,38 +894,59 @@ export function OpenClawView({
                 )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
-                <input
-                  value={gatewayUrl}
-                  onChange={(e) => setGatewayUrl(e.target.value)}
-                  placeholder="http://127.0.0.1:18789"
-                  className="md:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-white"
-                />
-                <input
-                  type="password"
-                  value={gatewayToken}
-                  onChange={(e) => setGatewayToken(e.target.value)}
-                  placeholder={l('Gateway Token（AES-256 加密）', 'Gateway Token')}
-                  className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
-                />
-                <div className="flex gap-1.5 min-w-0">
+                <div className="md:col-span-2">
+                  <label className="block text-[10px] text-slate-400 mb-1">
+                    {l('Gateway 地址', 'Gateway URL')}
+                  </label>
                   <input
-                    value={gatewayAgentId}
-                    onChange={(e) => setGatewayAgentId(e.target.value)}
-                    placeholder="main"
-                    title="OpenClaw Agent ID"
-                    className="w-20 min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs font-mono text-white shrink-0"
+                    value={gatewayUrl}
+                    onChange={(e) => setGatewayUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:18789"
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-white"
                   />
-                  <select
-                    value={gatewayProtocol}
-                    onChange={(e) =>
-                      setGatewayProtocol(e.target.value as 'auto' | 'openai-chat' | 'hooks-agent')
-                    }
-                    className="flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white"
-                  >
-                    <option value="auto">Auto</option>
-                    <option value="openai-chat">/v1/chat</option>
-                    <option value="hooks-agent">/hooks/agent</option>
-                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">
+                    {l('Gateway Token', 'Gateway Token')}
+                  </label>
+                  <input
+                    type="password"
+                    value={gatewayToken}
+                    onChange={(e) => setGatewayToken(e.target.value)}
+                    placeholder={l('AES-256 加密存储', 'AES-256 encrypted')}
+                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 min-w-0">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] text-slate-400 mb-1">
+                      {l('Agent ID', 'Agent ID')}
+                    </label>
+                    <input
+                      value={gatewayAgentId}
+                      onChange={(e) => setGatewayAgentId(e.target.value)}
+                      placeholder="main"
+                      title="OpenClaw Agent ID"
+                      className="w-full min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] text-slate-400 mb-1">
+                      {l('协议模式', 'Protocol')}
+                    </label>
+                    <select
+                      value={gatewayProtocol}
+                      onChange={(e) =>
+                        setGatewayProtocol(e.target.value as 'auto' | 'openai-chat' | 'hooks-agent')
+                      }
+                      aria-label={l('OpenClaw 协议模式', 'OpenClaw Protocol Mode')}
+                      className="w-full min-w-0 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="auto">{l('自动 (Auto)', 'Auto')}</option>
+                      <option value="openai-chat">/v1/chat</option>
+                      <option value="hooks-agent">/hooks/agent</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </div>

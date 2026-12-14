@@ -365,41 +365,49 @@ export async function registerFederationConnectRoutes(
       const targetDomain = normalizeDomain(body.targetDomain || 'app.nebulaloom.com');
       const curId = await kernel.getInstanceIdentity();
 
-      // Auto-resolve & enable local federation with zero friction!
+      // Resolve local domain candidate (do NOT mutate federationEnabled until target discovery succeeds!)
       const headerHost = normalizeDomain(
         (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0] ?? ''
       );
       const nextLocalDomain = normalizeDomain(
         body.localPublicDomain || curId.publicDomain || headerHost
       );
-      if (!curId.federationEnabled || (nextLocalDomain && nextLocalDomain !== curId.publicDomain)) {
-        await kernel.updateInstanceIdentity(
-          {
-            federationEnabled: true,
-            ...(nextLocalDomain ? { publicDomain: nextLocalDomain } : {}),
-          },
-          principal
-        );
-      }
 
-      // Step 1: Outbound discovery of target site
+      // Step 1: Outbound discovery of target site BEFORE mutating local federation state
       let targetDoc: { domain: string; instanceFingerprint: string; publicKeyPem: string };
       try {
         targetDoc = await fetchWellKnown(targetDomain);
       } catch (err) {
+        const diagnosis = `无法访问目标站点 ${targetDomain} 的星云联邦发现文档：${
+          err instanceof Error ? err.message : String(err)
+        }`;
         return c.json(
           {
             ok: false,
+            error: diagnosis,
             outboundReachable: false,
             mutualVerified: false,
             targetDomain,
             localDomain: nextLocalDomain,
             latencyMs: Date.now() - startedAt,
-            diagnosis: `无法访问目标站点 ${targetDomain} 的星云联邦发现文档：${
-              err instanceof Error ? err.message : String(err)
-            }`,
+            diagnosis,
           },
           502
+        );
+      }
+
+      // Re-read latest identity right before updating to avoid overwriting concurrent admin updates
+      const latestId = await kernel.getInstanceIdentity();
+      const effectiveLocalDomain = normalizeDomain(
+        body.localPublicDomain || latestId.publicDomain || headerHost
+      );
+      if (!latestId.federationEnabled || (effectiveLocalDomain && effectiveLocalDomain !== latestId.publicDomain)) {
+        await kernel.updateInstanceIdentity(
+          {
+            federationEnabled: true,
+            ...(effectiveLocalDomain ? { publicDomain: effectiveLocalDomain } : {}),
+          },
+          principal
         );
       }
 

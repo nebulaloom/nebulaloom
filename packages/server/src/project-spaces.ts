@@ -1073,6 +1073,9 @@ export async function registerProjectSpaceRoutes(
         id: string;
         senderName: string;
         text: string;
+        type?: string;
+        cardTitle?: string;
+        cardBadge?: string;
         createdAt: string;
       }> = [];
       if (project.channel_id) {
@@ -1081,8 +1084,19 @@ export async function registerProjectSpaceRoutes(
             messages?: Array<{
               id: string;
               senderName?: string;
+              type?: string;
               text?: string;
               textContent?: string;
+              recalled?: boolean;
+              card?: {
+                header?: { title?: string; subtitle?: string; badge?: string };
+                blocks?: Array<{
+                  type?: string;
+                  content?: string;
+                  items?: Array<{ label?: string; value?: string }>;
+                }>;
+              };
+              attachments?: Array<{ name?: string }>;
               createdAt: string;
             }>;
           }>(
@@ -1092,12 +1106,49 @@ export async function registerProjectSpaceRoutes(
             principal
           )
           .catch(() => ({ messages: [] }));
-        recentMessages = (msgRes.messages ?? []).slice(-20).map((m) => ({
-          id: m.id,
-          senderName: m.senderName || '成员',
-          text: m.text ?? m.textContent ?? '',
-          createdAt: m.createdAt,
-        }));
+        recentMessages = (msgRes.messages ?? []).slice(-20).map((m) => {
+          if (m.recalled) {
+            return {
+              id: m.id,
+              senderName: m.senderName || '成员',
+              text: '[消息已撤回]',
+              type: 'recalled',
+              createdAt: m.createdAt,
+            };
+          }
+          const rawText = (m.text ?? m.textContent ?? '').trim();
+          const cardTitle = m.card?.header?.title?.trim() || undefined;
+          const cardBadge = m.card?.header?.badge?.trim() || undefined;
+          let text = rawText;
+          if (!text) {
+            if (m.card) {
+              const firstText = m.card.blocks?.find((b) => b.type === 'text' && b.content)?.content?.trim();
+              const firstField = m.card.blocks?.find((b) => b.type === 'fields' && b.items?.length)?.items
+                ?.slice(0, 2)
+                .map((it) => `${it.label ?? ''}: ${it.value ?? ''}`.trim())
+                .filter(Boolean)
+                .join(' · ');
+              const parts = [
+                cardTitle ? `[卡片] ${cardTitle}` : '[互动卡片]',
+                cardBadge,
+                firstText || firstField || m.card.header?.subtitle?.trim(),
+              ].filter(Boolean);
+              text = parts.join(' · ');
+            } else if (m.attachments && m.attachments.length > 0) {
+              const names = m.attachments.map((a) => a.name).filter(Boolean).join(', ');
+              text = names ? `[附件] ${names}` : `[附件 ×${m.attachments.length}]`;
+            }
+          }
+          return {
+            id: m.id,
+            senderName: m.senderName || '成员',
+            text,
+            type: m.type,
+            cardTitle,
+            cardBadge,
+            createdAt: m.createdAt,
+          };
+        });
       }
 
       // Enrich linked tasks with live status from official.tasks

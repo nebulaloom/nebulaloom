@@ -90,11 +90,13 @@ interface AuditEntry {
 
 export function PluginsAndSecurityView({
   bootstrap,
+  initialTab,
   onRefresh,
   onNavigate,
   onToast,
 }: {
   bootstrap: BootstrapData;
+  initialTab?: string;
   onRefresh: () => void;
   onNavigate?: (route: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
@@ -107,7 +109,19 @@ export function PluginsAndSecurityView({
       bootstrap.principal?.roles?.includes('admin') ||
       bootstrap.principal?.permissions?.includes('*')
   );
-  const [tab, setTab] = useState<'plugins' | 'hub' | 'security' | 'enterprise'>('plugins');
+  const resolveInitialTab = (t?: string): 'plugins' | 'hub' | 'security' | 'enterprise' => {
+    if (t === 'enterprise' && isWorkspaceAdmin) return 'enterprise';
+    if (t === 'hub' || t === 'security' || t === 'plugins') return t;
+    return 'plugins';
+  };
+  const [tab, setTab] = useState<'plugins' | 'hub' | 'security' | 'enterprise'>(() =>
+    resolveInitialTab(initialTab)
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setTab(resolveInitialTab(initialTab));
+    }
+  }, [initialTab, isWorkspaceAdmin]);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [auditScope, setAuditScope] = useState<'global' | 'sandbox'>('global');
   const [chainValid, setChainValid] = useState<{ valid: boolean; reason?: string }>({ valid: true });
@@ -885,7 +899,7 @@ export function PluginsAndSecurityView({
 
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5 overflow-y-auto h-full">
-      <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+      <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-lg sm:text-xl font-bold text-white">
             {l('插件生态与七层安全中心', 'Plugin Ecosystem & 7-Layer Security Center')}
