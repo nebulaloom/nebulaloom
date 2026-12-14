@@ -23,8 +23,10 @@ portal
 deploy
 scripts
 extensions
-apps/desktop
-apps/mobile
+apps/desktop/*
+!apps/desktop/package.json
+apps/mobile/*
+!apps/mobile/package.json
 *.log
 *.tar
 *.tar.gz
