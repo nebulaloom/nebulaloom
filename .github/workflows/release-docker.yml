@@ -1,0 +1,553 @@
+name: Release Multi-Arch Docker & Self-Host Lite Bundles
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing immutable Git tag to build & release (e.g. v2.9.1)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-docker-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/nebulaloom/nebulaloom
+
+jobs:
+  resolve-release:
+    name: Resolve & Verify Immutable Release Tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bind release tag to immutable commit & verify package.json parity
+        id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${REQUESTED_TAG:?Missing release_tag input}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "ERROR: Invalid release tag '${TAG}' (expected semver tag like v2.9.1)." >&2
+            exit 2
+          fi
+
+          # Ensure tag actually exists in Git and resolve its immutable commit SHA
+          COMMIT_SHA="$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
+          if [[ -z "$COMMIT_SHA" ]]; then
+            echo "ERROR: Git tag '${TAG}' does not exist in repository. Tag the release commit first." >&2
+            exit 1
+          fi
+
+          git checkout --detach "$COMMIT_SHA"
+
+          VER="${TAG#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [[ "$PKG_VER" != "$VER" ]]; then
+            echo "ERROR: package.json version '${PKG_VER}' does not match Git tag '${TAG}' (expected '${VER}')." >&2
+            echo "       Run 'node scripts/sync-client-version.mjs ${VER}' before tagging." >&2
+            exit 1
+          fi
+
+          cmp -s scripts/install.sh portal/install.sh || {
+            echo "ERROR: scripts/install.sh and portal/install.sh differ at ${TAG}." >&2
+            exit 1
+          }
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${TAG} -> ${COMMIT_SHA} (package.json=${PKG_VER})"
+
+  build-and-smoke-arch:
+    name: Build, Audit & Clean-Room Offline Smoke (${{ matrix.arch }})
+    needs: resolve-release
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local native ${{ matrix.arch }} image (PRE-PUSH audit & smoke)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_NAME }}:${{ needs.resolve-release.outputs.tag }}
+          build-args: |
+            NEBULALOOM_VERSION=${{ needs.resolve-release.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.resolve-release.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.resolve-release.outputs.version }}
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+
+      - name: Pre-push image hygiene, non-root & recovery CLI audit
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_REF="${IMAGE_NAME}:${TAG}"
+          echo "Auditing ${IMAGE_REF} (${{ matrix.platform }}) BEFORE any GHCR push..."
+
+          UID_OUT="$(docker run --rm --entrypoint sh "${IMAGE_REF}" -c 'id -u')"
+          [[ "$UID_OUT" == "1000" ]] || { echo "ERROR: Expected non-root uid=1000, got ${UID_OUT}" >&2; exit 1; }
+
+          docker run --rm --entrypoint sh "${IMAGE_REF}" -c '
+            set -eu
+            for forbidden in /app/.git /app/.env /app/tests /app/portal /app/docs /app/deploy; do
+              if [ -e "$forbidden" ]; then
+                echo "HYGIENE_FAIL: forbidden path present: $forbidden" >&2
+                exit 1
+              fi
+            done
+            BAD="$(find /app/packages /app/plugins /app/apps -type f \( -name ".env" -o -name ".env.*" -o -name ".npmrc" -o -name "*.key" -o -name "*.pem" \) ! -name ".env.example" -print; find /app -maxdepth 1 -type f \( -name ".env" -o -name ".env.*" -o -name ".npmrc" -o -name "*.key" -o -name "*.pem" \) ! -name ".env.example" -print)"
+            if [ -n "$BAD" ]; then
+              echo "HYGIENE_FAIL: sensitive files found inside image:" >&2
+              printf "%s\n" "$BAD" >&2
+              exit 1
+            fi
+            node packages/server/dist/reset-password.js --help >/dev/null
+            echo "PRE_PUSH_IMAGE_HYGIENE_AND_CLI=OK"
+          '
+
+      - name: Package self-contained offline bundle (${{ matrix.arch }}) & verify docs contract
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_REF="${IMAGE_NAME}:${TAG}"
+          IMG_TAR_NAME="nebulaloom-image-${TAG}-linux-${{ matrix.arch }}.tar"
+
+          # Producer-consumer contract assertion against docs & portal guide (for amd64 default snippet)
+          if [[ "${{ matrix.arch }}" == "amd64" ]]; then
+            grep -qF "${IMG_TAR_NAME}" docs/SELF_HOSTING.md || {
+              echo "CONTRACT_FAIL: docs/SELF_HOSTING.md does not reference ${IMG_TAR_NAME}" >&2
+              exit 1
+            }
+            grep -qF "${IMG_TAR_NAME}" portal/self-host/index.html || {
+              echo "CONTRACT_FAIL: portal/self-host/index.html does not reference ${IMG_TAR_NAME}" >&2
+              exit 1
+            }
+            echo "DOCS_OFFLINE_CONTRACT=OK (${IMG_TAR_NAME})"
+          fi
+
+          STAGE="$(mktemp -d)"
+          mkdir -p dist-offline
+          docker save -o "${STAGE}/${IMG_TAR_NAME}" "${IMAGE_REF}"
+          cp deploy/lite/docker-compose.yml "${STAGE}/docker-compose.yml"
+          cp scripts/install-selfhost.sh "${STAGE}/install-selfhost.sh"
+          cp scripts/upgrade-selfhost.sh "${STAGE}/upgrade-selfhost.sh"
+          chmod +x "${STAGE}/install-selfhost.sh" "${STAGE}/upgrade-selfhost.sh"
+          printf '%s\n' "${TAG}" > "${STAGE}/VERSION"
+          cat > "${STAGE}/README-OFFLINE.txt" <<EOF
+          NebulaLoom Self-Host Lite Air-Gapped Bundle (${TAG}, linux/${{ matrix.arch }})
+
+          Zero-internet installation:
+            sudo bash install-selfhost.sh \\
+              --offline-tar ./${IMG_TAR_NAME} \\
+              --image ${IMAGE_REF} \\
+              --expected-version ${TAG#v} \\
+              --dir /opt/nebulaloom
+          EOF
+
+          BUNDLE="dist-offline/nebulaloom-offline-${TAG}-linux-${{ matrix.arch }}.tar.gz"
+          tar -czf "${BUNDLE}" -C "${STAGE}" \
+            VERSION README-OFFLINE.txt docker-compose.yml install-selfhost.sh upgrade-selfhost.sh "${IMG_TAR_NAME}"
+          ls -lh "${BUNDLE}"
+          rm -rf "${STAGE}"
+
+      - name: Clean-room offline install, container recreate persistence & password-recovery smoke (${{ matrix.arch }})
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          VER: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          IMAGE_REF="${IMAGE_NAME}:${TAG}"
+          IMG_TAR_NAME="nebulaloom-image-${TAG}-linux-${{ matrix.arch }}.tar"
+          BUNDLE="dist-offline/nebulaloom-offline-${TAG}-linux-${{ matrix.arch }}.tar.gz"
+
+          # Strictly remove pre-built image and assert it is gone before offline load
+          docker rmi -f "${IMAGE_REF}"
+          if docker image inspect "${IMAGE_REF}" >/dev/null 2>&1; then
+            echo "ERROR: Expected local image ${IMAGE_REF} to be removed before offline smoke." >&2
+            exit 1
+          fi
+
+          UNPACK="$(mktemp -d)"
+          SMOKE_DIR="$(mktemp -d /tmp/nl-ci-smoke.XXXXXX)"
+          cleanup() {
+            (cd "${SMOKE_DIR}" && sudo docker compose down -v 2>/dev/null || true)
+            sudo rm -rf "${SMOKE_DIR}" "${UNPACK}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          tar -xzf "${BUNDLE}" -C "${UNPACK}"
+          sudo bash "${UNPACK}/install-selfhost.sh" \
+            --offline-tar "${UNPACK}/${IMG_TAR_NAME}" \
+            --image "${IMAGE_REF}" \
+            --expected-version "${VER}" \
+            --dir "${SMOKE_DIR}" \
+            --auth-mode team \
+            --bind 127.0.0.1 \
+            --port 3199
+
+          # Structured jq readiness assertions (zero brittle substring grep)
+          READY="$(curl -fsS http://127.0.0.1:3199/api/ready)"
+          echo "READY_INITIAL=${READY}"
+          printf '%s' "${READY}" | jq -e --arg ver "${VER}" '
+            .ready == true
+            and .version == $ver
+            and .workerSandboxEnabled == true
+            and .checks.db.ok == true
+            and .checks.storage.ok == true
+            and .checks.corePlugins.ok == true
+          ' >/dev/null
+
+          # Seed admin, project, doc, and real binary attachment with known SHA-256
+          COOKIE="${UNPACK}/cookie.txt"
+          curl -fsS -c "${COOKIE}" -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"SmokeTestPassword!2026","displayName":"CI Admin","orgName":"CI Smoke Org"}' \
+            http://127.0.0.1:3199/api/auth/setup >/dev/null
+
+          PROJ_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+            -d '{"name":"CI Multi-Arch Persistence Project"}' \
+            http://127.0.0.1:3199/api/projects | jq -er '.project.id')"
+
+          DOC_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+            -d '{"title":"CI Recreate Survival Doc","contentMd":"Verified across container recreation."}' \
+            http://127.0.0.1:3199/api/plugins/official.docs/actions/create_doc | jq -er '.doc.id')"
+
+          ATTACH_BIN="${UNPACK}/sentinel.bin"
+          printf 'NEBULALOOM-CI-BLOB-SENTINEL-%s-%s\n' "${TAG}" "${{ matrix.arch }}" > "${ATTACH_BIN}"
+          EXPECTED_BLOB_SHA="$(sha256sum "${ATTACH_BIN}" | awk '{print $1}')"
+          ATTACH_B64="$(base64 -w0 "${ATTACH_BIN}")"
+          BLOB_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+            -d "{\"filename\":\"sentinel.bin\",\"mimeType\":\"application/octet-stream\",\"dataBase64\":\"${ATTACH_B64}\"}" \
+            http://127.0.0.1:3199/api/storage/upload | jq -er '.file.id')"
+
+          # TRUE container recreation (not just restart!) to prove bind-mount durability
+          OLD_CID="$(sudo docker inspect -f '{{.Id}}' nebulaloom-lite)"
+          (cd "${SMOKE_DIR}" && sudo docker compose up -d --force-recreate --pull never --no-build)
+          NEW_CID="$(sudo docker inspect -f '{{.Id}}' nebulaloom-lite)"
+          [[ "${OLD_CID}" != "${NEW_CID}" ]] || {
+            echo "ERROR: Container ID did not change after --force-recreate (${OLD_CID})" >&2
+            exit 1
+          }
+
+          READY_OK="false"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3199/api/ready | jq -e --arg ver "${VER}" '.ready == true and .version == $ver' >/dev/null 2>&1; then
+              READY_OK="true"
+              break
+            fi
+            sleep 1
+          done
+          [[ "${READY_OK}" == "true" ]] || {
+            echo "ERROR: Container did not become ready after --force-recreate" >&2
+            (cd "${SMOKE_DIR}" && sudo docker compose logs --tail 60)
+            exit 1
+          }
+
+          # Verify project, doc, and attachment bytes survive recreation verbatim
+          curl -fsS -b "${COOKIE}" "http://127.0.0.1:3199/api/projects/${PROJ_ID}" | jq -e --arg id "${PROJ_ID}" '.project.id == $id' >/dev/null
+          curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' -d "{\"docId\":\"${DOC_ID}\"}" \
+            http://127.0.0.1:3199/api/plugins/official.docs/actions/get_doc | jq -e --arg id "${DOC_ID}" '.doc.id == $id' >/dev/null
+          DL_SHA="$(curl -fsS -b "${COOKIE}" "http://127.0.0.1:3199/api/storage/files/${BLOB_ID}" | sha256sum | awk '{print $1}')"
+          [[ "${DL_SHA}" == "${EXPECTED_BLOB_SHA}" ]] || {
+            echo "ERROR: Restored blob SHA-256 mismatch (${DL_SHA} != ${EXPECTED_BLOB_SHA})" >&2
+            exit 1
+          }
+
+          # Verify documented container-local password reset CLI works in production image
+          sudo docker exec nebulaloom-lite node packages/server/dist/reset-password.js \
+            --username admin --password 'SmokeResetPass!2026' --no-force-change >/dev/null
+          NEW_COOKIE="${UNPACK}/cookie-reset.txt"
+          curl -fsS -c "${NEW_COOKIE}" -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"SmokeResetPass!2026"}' \
+            http://127.0.0.1:3199/api/auth/login | jq -e '.ok == true or .authenticated == true or .principal != null' >/dev/null
+
+          echo "SMOKE_OFFLINE_RECREATE_AND_RECOVERY_${{ matrix.arch }}=OK"
+
+      - name: Log in to GitHub Container Registry (ONLY after audit & smoke pass)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push audited ${{ matrix.arch }} image to GHCR & capture immutable digest
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_REF="${IMAGE_NAME}:${TAG}"
+          ARCH_REF="${IMAGE_NAME}:${TAG}-linux-${{ matrix.arch }}"
+          docker tag "${IMAGE_REF}" "${ARCH_REF}"
+          docker push "${ARCH_REF}"
+          REPO_DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "${ARCH_REF}")"
+          DIGEST="${REPO_DIGEST##*@}"
+          [[ "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+            echo "ERROR: Invalid pushed RepoDigest '${REPO_DIGEST}'" >&2
+            exit 1
+          }
+          mkdir -p digests
+          printf '%s\n' "${DIGEST}" > "digests/digest-${{ matrix.arch }}.txt"
+          echo "Pushed ${ARCH_REF} -> ${DIGEST}"
+
+      - name: Upload digest & offline bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-arch-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            digests/digest-${{ matrix.arch }}.txt
+            dist-offline/nebulaloom-offline-${{ needs.resolve-release.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 7
+
+  publish-manifest-and-release:
+    name: Assemble Multi-Arch Manifest, Candidate Release Bundles & SHA256SUMS
+    needs: [resolve-release, build-and-smoke-arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Download per-arch digests & offline bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: release-arch-*
+          merge-multiple: true
+
+      - name: Verify downloaded artifact layout contract (R3-P0-01)
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          find artifacts -type f -print
+          for arch in amd64 arm64; do
+            test -s "artifacts/digests/digest-${arch}.txt"
+            test -s "artifacts/dist-offline/nebulaloom-offline-${TAG}-linux-${arch}.tar.gz"
+            grep -Exq 'sha256:[a-f0-9]{64}' "artifacts/digests/digest-${arch}.txt"
+          done
+          echo "ARTIFACT_LAYOUT_CONTRACT=OK"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create & verify multi-arch GHCR manifest FIRST (amd64 + arm64 digest assertion)
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          VER: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          AMD64_DIGEST="$(tr -d '[:space:]' < artifacts/digests/digest-amd64.txt)"
+          ARM64_DIGEST="$(tr -d '[:space:]' < artifacts/digests/digest-arm64.txt)"
+          echo "Assembling multi-arch manifest for ${IMAGE_NAME}:${TAG} (${AMD64_DIGEST} + ${ARM64_DIGEST})"
+
+          docker buildx imagetools create \
+            -t "${IMAGE_NAME}:${TAG}" \
+            -t "${IMAGE_NAME}:${VER}" \
+            "${IMAGE_NAME}@${AMD64_DIGEST}" \
+            "${IMAGE_NAME}@${ARM64_DIGEST}"
+
+          RAW_MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}:${TAG}")"
+          printf '%s\n' "${RAW_MANIFEST}" | jq -e \
+            --arg amd "${AMD64_DIGEST}" \
+            --arg arm "${ARM64_DIGEST}" '
+            ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64" and .digest == $amd)] | length) == 1
+            and
+            ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64" and .digest == $arm)] | length) == 1
+          ' >/dev/null
+          echo "MULTIARCH_MANIFEST_ASSERTION=OK (amd64=${AMD64_DIGEST}, arm64=${ARM64_DIGEST})"
+
+      - name: Package online Lite bundle, install.sh & SHA256SUMS-selfhost.txt
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          mkdir -p release-assets
+
+          cp deploy/lite/docker-compose.yml "${STAGE}/docker-compose.yml"
+          cp scripts/install-selfhost.sh "${STAGE}/install-selfhost.sh"
+          cp scripts/upgrade-selfhost.sh "${STAGE}/upgrade-selfhost.sh"
+          chmod +x "${STAGE}/install-selfhost.sh" "${STAGE}/upgrade-selfhost.sh"
+          printf '%s\n' "${TAG}" > "${STAGE}/VERSION"
+
+          LITE_TAR="release-assets/nebulaloom-lite-${TAG}.tar.gz"
+          tar -czf "${LITE_TAR}" -C "${STAGE}" \
+            VERSION docker-compose.yml install-selfhost.sh upgrade-selfhost.sh
+          rm -rf "${STAGE}"
+
+          cp scripts/install.sh release-assets/install.sh
+          cp "artifacts/dist-offline/nebulaloom-offline-${TAG}-linux-amd64.tar.gz" release-assets/
+          cp "artifacts/dist-offline/nebulaloom-offline-${TAG}-linux-arm64.tar.gz" release-assets/
+
+          (
+            cd release-assets
+            sha256sum \
+              "install.sh" \
+              "nebulaloom-lite-${TAG}.tar.gz" \
+              "nebulaloom-offline-${TAG}-linux-amd64.tar.gz" \
+              "nebulaloom-offline-${TAG}-linux-arm64.tar.gz" \
+              > SHA256SUMS-selfhost.txt
+          )
+          cat release-assets/SHA256SUMS-selfhost.txt
+
+      - name: Upload self-host bundles & checksums to candidate prerelease (Fail-Closed REST 404/200 guard)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          REL_JSON="$(mktemp)"
+          trap 'rm -f "$REL_JSON"' EXIT
+          HTTP_CODE="$(curl -sS -o "$REL_JSON" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+
+          if [[ "${HTTP_CODE}" == "404" ]]; then
+            # Confirmed non-existent: create prerelease candidate (latest=false) until both Docker G5 and Client gates pass
+            gh release create "${TAG}" \
+              --verify-tag \
+              --prerelease \
+              --latest=false \
+              --title "NebulaLoom ${TAG}" \
+              --notes "Multi-arch GHCR image (\`ghcr.io/nebulaloom/nebulaloom:${TAG}\`, linux/amd64 + linux/arm64) and standalone Self-Host Lite online & air-gapped bundles."
+          elif [[ "${HTTP_CODE}" == "200" ]]; then
+            IS_PRE="$(jq -er '.prerelease' "$REL_JSON")"
+            if [[ "${IS_PRE}" != "true" ]]; then
+              echo "ERROR: Official non-prerelease Release '${TAG}' already exists; refusing to overwrite published assets." >&2
+              exit 1
+            fi
+          else
+            echo "ERROR: GitHub REST API release check failed with HTTP ${HTTP_CODE} (fail-closed)." >&2
+            exit 1
+          fi
+          gh release upload "${TAG}" \
+            "release-assets/install.sh" \
+            "release-assets/nebulaloom-lite-${TAG}.tar.gz" \
+            "release-assets/nebulaloom-offline-${TAG}-linux-amd64.tar.gz" \
+            "release-assets/nebulaloom-offline-${TAG}-linux-arm64.tar.gz" \
+            "release-assets/SHA256SUMS-selfhost.txt" \
+            --clobber
+
+  verify-external-distribution:
+    name: Verify Anonymous GHCR Pull & Real Online Zero-Source Install (G5)
+    needs: [resolve-release, publish-manifest-and-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit_sha }}
+
+      - name: Verify anonymous (unauthenticated) GHCR pull & real online zero-source container boot
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          VER: ${{ needs.resolve-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          EXT_DIR="$(mktemp -d /tmp/nl-ext-g5.XXXXXX)"
+          ANON_DOCKER_CFG="$(mktemp -d /tmp/nl-anon-docker.XXXXXX)"
+          STACK_DIR="${EXT_DIR}/stack"
+          cleanup() {
+            (cd "${STACK_DIR}" && sudo docker compose down -v 2>/dev/null || true)
+            sudo rm -rf "${EXT_DIR}" "${ANON_DOCKER_CFG}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          # 1. Anonymous unauthenticated GHCR pull with isolated empty DOCKER_CONFIG
+          export DOCKER_CONFIG="${ANON_DOCKER_CFG}"
+          if ! docker pull "${IMAGE_NAME}:${TAG}"; then
+            echo "ERROR: Unauthenticated docker pull failed for ${IMAGE_NAME}:${TAG}." >&2
+            echo "       Ensure GHCR package visibility is set to PUBLIC in GitHub org/repo Packages settings!" >&2
+            exit 1
+          fi
+          echo "ANONYMOUS_GHCR_PULL=OK (${IMAGE_NAME}:${TAG})"
+
+          # 2. Download install.sh & SHA256SUMS from real GitHub Release and verify parity against Git tag
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          curl -fsSL "${BASE}/install.sh" -o "${EXT_DIR}/install.sh"
+          curl -fsSL "${BASE}/SHA256SUMS-selfhost.txt" -o "${EXT_DIR}/SHA256SUMS-selfhost.txt"
+          cmp -s "${EXT_DIR}/install.sh" scripts/install.sh || {
+            echo "ERROR: Released install.sh differs from tag scripts/install.sh" >&2
+            exit 1
+          }
+          (cd "${EXT_DIR}" && awk '$2 == "install.sh" || $2 == "*install.sh" { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS-selfhost.txt | sha256sum -c -)
+
+          # 3. Execute REAL non-dry-run zero-source online install from /tmp using anonymously pulled public image!
+          (
+            cd /tmp
+            sudo DOCKER_CONFIG="${ANON_DOCKER_CFG}" bash "${EXT_DIR}/install.sh" \
+              --version "${TAG}" \
+              --dir "${STACK_DIR}" \
+              --auth-mode team \
+              --bind 127.0.0.1 \
+              --port 3198
+          )
+          curl -fsS http://127.0.0.1:3198/api/ready | jq -e --arg ver "${VER}" '
+            .ready == true
+            and .version == $ver
+            and .workerSandboxEnabled == true
+            and .checks.db.ok == true
+            and .checks.storage.ok == true
+            and .checks.corePlugins.ok == true
+          ' >/dev/null
+          echo "EXTERNAL_REAL_ONLINE_INSTALL_G5=OK (${TAG})"

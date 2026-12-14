@@ -3,7 +3,7 @@
 # For multi-node/HA deployments (PostgreSQL + Redis + SeaweedFS + Caddy), see deploy/cloud-ha/docker-compose.yml.
 services:
   nebulaloom:
-    image: ${NEBULALOOM_IMAGE:-nebulaloom-app:2.9.0}
+    image: ${NEBULALOOM_IMAGE:-ghcr.io/nebulaloom/nebulaloom:v2.9.1}
     container_name: ${NEBULALOOM_CONTAINER_NAME:-nebulaloom-lite}
     restart: unless-stopped
     security_opt:
@@ -33,7 +33,7 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:3100/api/ready').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))",
+          "fetch('http://127.0.0.1:3100/api/ready').then(r=>r.ok?r.json():Promise.reject()).then(d=>process.exit(d&&d.ready===true?0:1)).catch(()=>process.exit(1))",
         ]
       interval: 15s
       timeout: 5s

@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createNebulaLoomServer } from '../packages/server/src/index.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
+const BOOTSTRAP_INSTALL_SCRIPT = join(REPO_ROOT, 'scripts/install.sh');
+const PORTAL_INSTALL_SCRIPT = join(REPO_ROOT, 'portal/install.sh');
 const INSTALL_SCRIPT = join(REPO_ROOT, 'scripts/install-selfhost.sh');
 const UPGRADE_SCRIPT = join(REPO_ROOT, 'scripts/upgrade-selfhost.sh');
 
@@ -1002,5 +1006,330 @@ describe('v2.9.0 Self-Host Lite, Plugin Safe Exit, Data Sovereignty & Growth Met
     expect(s6.status).toBe('insufficient_data');
     expect(s6.workspaceCrossOrgActiveProjects7d).toBe(0);
     expect(s6.weeklyActiveCrossOrgTeams).toBe(0);
+  }, 45_000);
+
+  // =========================================================================
+  // v2.9.1 Public Distribution: Producer-Consumer Contract, Version Sync Idempotency,
+  //                             Verified Bootstrap Integrity & Existing-Install Guard
+  // =========================================================================
+
+  it('v2.9.1 Distribution: enforces offline filename contract, safe idempotent version sync, strict --bundle/HTTP integrity + VERSION/symlink checks, temp cleanup, and existing-install protection', async () => {
+    // 1. Producer-consumer contract: scripts/install.sh == portal/install.sh, offline image filename matches CI verbatim
+    expect(existsSync(BOOTSTRAP_INSTALL_SCRIPT)).toBe(true);
+    expect(existsSync(PORTAL_INSTALL_SCRIPT)).toBe(true);
+    expect(readFileSync(BOOTSTRAP_INSTALL_SCRIPT).equals(readFileSync(PORTAL_INSTALL_SCRIPT))).toBe(true);
+
+    const selfHostDoc = readFileSync(join(REPO_ROOT, 'docs/SELF_HOSTING.md'), 'utf8');
+    const selfHostPortal = readFileSync(join(REPO_ROOT, 'portal/self-host/index.html'), 'utf8');
+    const dockerWorkflow = readFileSync(join(REPO_ROOT, '.github/workflows/release-docker.yml'), 'utf8');
+    expect(selfHostDoc).not.toContain('--profile ha');
+    expect(selfHostDoc).not.toContain('test.nebulaloom.com');
+    expect(selfHostPortal).not.toContain('test.nebulaloom.com');
+    expect(selfHostPortal).toContain('ghcr.io/nebulaloom/nebulaloom:');
+    // P0-01: Exact offline image tar filename contract across CI, docs, and portal!
+    expect(dockerWorkflow).toContain('nebulaloom-image-${TAG}-linux-${{ matrix.arch }}.tar');
+    expect(selfHostDoc).toContain('nebulaloom-image-v2.9.1-linux-amd64.tar');
+    expect(selfHostPortal).toContain('nebulaloom-image-v2.9.1-linux-amd64.tar');
+    expect(selfHostDoc).not.toContain('--offline-tar ./nebulaloom-v2.9.');
+    expect(selfHostPortal).not.toContain('--offline-tar ./nebulaloom-v2.9.');
+    // R3-P0-01: Exact GitHub Actions upload/download artifact directory layout contract!
+    expect(dockerWorkflow).toContain('artifacts/digests/digest-amd64.txt');
+    expect(dockerWorkflow).toContain('artifacts/digests/digest-arm64.txt');
+    expect(dockerWorkflow).toContain('artifacts/dist-offline/nebulaloom-offline-${TAG}-linux-amd64.tar.gz');
+    expect(dockerWorkflow).toContain('artifacts/dist-offline/nebulaloom-offline-${TAG}-linux-arm64.tar.gz');
+    expect(dockerWorkflow).toContain('if-no-files-found: error');
+    expect(dockerWorkflow).not.toContain('< artifacts/digest-');
+    expect(dockerWorkflow).not.toContain('cp "artifacts/nebulaloom-offline-');
+
+    // 2. P0-02: sync-client-version.mjs idempotency, filename preservation & valid JS syntax in isolated temp sandbox
+    const syncTmp = mkTmp('nl-v291-sync-test-');
+    const syncFiles = [
+      'package.json',
+      'deploy/lite/docker-compose.yml',
+      'scripts/install-selfhost.sh',
+      'scripts/install.sh',
+      'portal/install.sh',
+      'portal/i18n-packs.js',
+      'portal/index.html',
+      'portal/self-host/index.html',
+      'docs/SELF_HOSTING.md',
+    ];
+    for (const rel of syncFiles) {
+      const dst = join(syncTmp, rel);
+      mkdirSync(join(dst, '..'), { recursive: true });
+      copyFileSync(join(REPO_ROOT, rel), dst);
+    }
+    const syncScript = join(REPO_ROOT, 'scripts/sync-client-version.mjs');
+    // 2a. Sync to 2.9.1 then re-sync to 2.9.1 -> second run must be 100% byte-idempotent
+    execFileSync('node', [syncScript, '2.9.1'], { cwd: syncTmp, encoding: 'utf8' });
+    const snap291 = Object.fromEntries(syncFiles.map((f) => [f, readFileSync(join(syncTmp, f), 'utf8')]));
+    execFileSync('node', [syncScript, '2.9.1'], { cwd: syncTmp, encoding: 'utf8' });
+    for (const f of syncFiles) {
+      expect(readFileSync(join(syncTmp, f), 'utf8')).toBe(snap291[f]);
+    }
+    // 2b. Sync 2.9.1 -> 2.9.5: must NOT strip .tar.gz or -linux-amd64, must keep valid JS in i18n-packs.js,
+    //     and must NOT overwrite the future upgrade example v2.9.2 in #cmd-upgrade-online!
+    execFileSync('node', [syncScript, '2.9.5'], { cwd: syncTmp, encoding: 'utf8' });
+    execFileSync('node', ['--check', join(syncTmp, 'portal/i18n-packs.js')], { encoding: 'utf8' });
+    const syncedPortal = readFileSync(join(syncTmp, 'portal/self-host/index.html'), 'utf8');
+    expect(syncedPortal).toContain('nebulaloom-lite-v2.9.5.tar.gz');
+    expect(syncedPortal).toContain('nebulaloom-offline-v2.9.5-linux-amd64.tar.gz');
+    expect(syncedPortal).toContain('nebulaloom-offline-v2.9.5-linux-arm64.tar.gz');
+    expect(syncedPortal).toContain('nebulaloom-image-v2.9.5-linux-amd64.tar');
+    expect(syncedPortal).toContain("const DEFAULT_TAG = 'v2.9.5'");
+    expect(syncedPortal).toContain('ghcr.io/nebulaloom/nebulaloom:v2.9.X'); // future upgrade placeholder preserved!
+    expect(syncedPortal).toContain('./nebulaloom-image-v2.9.X-linux-amd64.tar');
+    expect(readFileSync(join(syncTmp, 'scripts/install.sh')).equals(readFileSync(join(syncTmp, 'portal/install.sh')))).toBe(true);
+    // Re-syncing 2.9.5 is idempotent
+    const snap295 = Object.fromEntries(syncFiles.map((f) => [f, readFileSync(join(syncTmp, f), 'utf8')]));
+    execFileSync('node', [syncScript, '2.9.5'], { cwd: syncTmp, encoding: 'utf8' });
+    for (const f of syncFiles) {
+      expect(readFileSync(join(syncTmp, f), 'utf8')).toBe(snap295[f]);
+    }
+
+    // 3. Reject invalid / mutable --version tags cleanly
+    const badVer = spawnSync('bash', [BOOTSTRAP_INSTALL_SCRIPT, '--version', 'latest', '--dry-run'], {
+      encoding: 'utf8',
+    });
+    expect(badVer.status).toBe(2);
+    expect(badVer.stderr).toContain('Invalid --version');
+
+    // 4. Build realistic standalone nebulaloom-lite-v2.9.1.tar.gz (WITH VERSION!) matching release-docker.yml
+    const stageDir = mkTmp('nl-v291-bundle-stage-');
+    const makeBundle = (
+      name: string,
+      opts?: { versionText?: string | null; symlinkInstaller?: boolean; hardlinkInstaller?: boolean; extraFile?: string }
+    ) => {
+      const fdir = join(stageDir, `dir-${name}`);
+      mkdirSync(fdir, { recursive: true });
+      copyFileSync(join(REPO_ROOT, 'deploy/lite/docker-compose.yml'), join(fdir, 'docker-compose.yml'));
+      copyFileSync(UPGRADE_SCRIPT, join(fdir, 'upgrade-selfhost.sh'));
+      const members = ['docker-compose.yml', 'upgrade-selfhost.sh'];
+      if (opts?.symlinkInstaller) {
+        symlinkSync('/etc/passwd', join(fdir, 'install-selfhost.sh'));
+      } else if (opts?.hardlinkInstaller) {
+        linkSync(join(fdir, 'upgrade-selfhost.sh'), join(fdir, 'install-selfhost.sh'));
+      } else {
+        copyFileSync(INSTALL_SCRIPT, join(fdir, 'install-selfhost.sh'));
+      }
+      members.push('install-selfhost.sh');
+      if (opts?.versionText !== null) {
+        writeFileSync(join(fdir, 'VERSION'), `${opts?.versionText ?? 'v2.9.1'}\n`, 'utf8');
+        members.push('VERSION');
+      }
+      if (opts?.extraFile) {
+        writeFileSync(join(fdir, opts.extraFile), 'unexpected-payload\n', 'utf8');
+        members.push(opts.extraFile);
+      }
+      const tarPath = join(stageDir, `${name}.tar.gz`);
+      execFileSync('tar', ['-czf', tarPath, '-C', fdir, ...members]);
+      const sha = createHash('sha256').update(readFileSync(tarPath)).digest('hex');
+      return { tarPath, sha };
+    };
+
+    const goodBundle = makeBundle('good');
+    const noVerBundle = makeBundle('nover', { versionText: null });
+    const wrongVerBundle = makeBundle('wrongver', { versionText: 'v2.9.0' });
+    const symlinkBundle = makeBundle('symlink', { symlinkInstaller: true });
+    const hardlinkBundle = makeBundle('hardlink', { hardlinkInstaller: true });
+    const extraMemberBundle = makeBundle('extra', { extraFile: 'unexpected-script.sh' });
+    const spaceMemberBundle = makeBundle('space', { extraFile: 'evil VERSION' });
+
+    // 4a. P0-04: --bundle WITHOUT --bundle-sha256 or --checksums MUST be rejected!
+    const unverifiedDir = mkTmp('nl-v291-unverified-');
+    const unverifiedRes = spawnSync(
+      'bash',
+      [BOOTSTRAP_INSTALL_SCRIPT, '--version', 'v2.9.1', '--bundle', goodBundle.tarPath, '--dir', unverifiedDir, '--dry-run'],
+      { cwd: tmpdir(), encoding: 'utf8' }
+    );
+    expect(unverifiedRes.status).toBe(2);
+    expect(unverifiedRes.stderr).toContain('requires --bundle-sha256');
+    expect(existsSync(join(unverifiedDir, '.env'))).toBe(false);
+
+    // 4b. --bundle WITH tampered --bundle-sha256 MUST fail before extraction!
+    const badShaRes = spawnSync(
+      'bash',
+      [
+        BOOTSTRAP_INSTALL_SCRIPT,
+        '--version', 'v2.9.1',
+        '--bundle', goodBundle.tarPath,
+        '--bundle-sha256', '0'.repeat(64),
+        '--dir', unverifiedDir,
+        '--dry-run',
+      ],
+      { cwd: tmpdir(), encoding: 'utf8' }
+    );
+    expect(badShaRes.status).not.toBe(0);
+    expect(badShaRes.stderr).toContain('SHA-256 checksum mismatch');
+
+    // 4c. Missing VERSION, wrong VERSION, symlinked installer (pre-extract!), hardlinked installer (pre-extract!),
+    //     and unexpected extra archive member MUST ALL be rejected!
+    for (const [b, expectedErr] of [
+      [noVerBundle, 'must contain exactly 1 each of VERSION'],
+      [wrongVerBundle, "Bundle VERSION 'v2.9.0' does not match"],
+      [symlinkBundle, 'Non-regular archive member rejected before extraction'],
+      [hardlinkBundle, 'rejected before extraction'],
+      [extraMemberBundle, 'Unexpected or unsafe archive member'],
+      [spaceMemberBundle, 'Unexpected or unsafe archive member'],
+    ] as const) {
+      const r = spawnSync(
+        'bash',
+        [
+          BOOTSTRAP_INSTALL_SCRIPT,
+          '--version', 'v2.9.1',
+          '--bundle', b.tarPath,
+          '--bundle-sha256', b.sha,
+          '--dir', unverifiedDir,
+          '--dry-run',
+        ],
+        { cwd: tmpdir(), encoding: 'utf8' }
+      );
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain(expectedErr);
+    }
+
+    // 4d. Verified --bundle (with valid --bundle-sha256) succeeds AND cleans up TMPDIR bootstrap dir (P1-04!)
+    const isolatedTmp = mkTmp('nl-v291-clean-tmpdir-');
+    const offlineStackDir = mkTmp('nl-v291-offline-stack-');
+    const offlineRes = spawnSync(
+      'bash',
+      [
+        BOOTSTRAP_INSTALL_SCRIPT,
+        '--version', 'v2.9.1',
+        '--bundle', goodBundle.tarPath,
+        '--bundle-sha256', goodBundle.sha,
+        '--dir', offlineStackDir,
+        '--domain', 'lite-standalone.example.test',
+        '--dry-run',
+      ],
+      { cwd: tmpdir(), env: { ...process.env, TMPDIR: isolatedTmp }, encoding: 'utf8' }
+    );
+    expect(offlineRes.status).toBe(0);
+    expect(offlineRes.stdout).toContain('DRY-RUN CONFIG GENERATED');
+    expect(readdirSync(isolatedTmp)).toEqual([]); // P1-04: zero leaked /tmp/nebulaloom-bootstrap.* dirs!
+    const offlineEnv = readFileSync(join(offlineStackDir, '.env'), 'utf8');
+    expect(offlineEnv).toContain('NEBULALOOM_IMAGE=ghcr.io/nebulaloom/nebulaloom:v2.9.1');
+    expect(offlineEnv).toContain('NEBULALOOM_WORKER_SANDBOX=true');
+    expect(offlineEnv).toContain('NEBULALOOM_TELEMETRY_ENABLED=false');
+    expect(statSync(join(offlineStackDir, '.env')).mode & 0o777).toBe(0o600);
+
+    // 4e. R4-02: Truly read-only --dry-run on existing dir (ZERO writes even when only docker-compose.yml exists,
+    //            --dry-run + --force-reconfigure rejected, file content & mode unchanged!)
+    const composeOnlyDir = mkTmp('nl-v291-compose-only-');
+    const composeOnlyPath = join(composeOnlyDir, 'docker-compose.yml');
+    writeFileSync(composeOnlyPath, '# EXISTING-CUSTOM-COMPOSE\n', 'utf8');
+    const beforeStat = statSync(composeOnlyPath);
+    const roDry = spawnSync(
+      'bash',
+      [INSTALL_SCRIPT, '--dir', composeOnlyDir, '--image', 'ghcr.io/nebulaloom/nebulaloom:v2.9.1', '--dry-run'],
+      { encoding: 'utf8' }
+    );
+    expect(roDry.status).toBe(0);
+    expect(roDry.stdout).toContain('DRY-RUN READ-ONLY CHECK');
+    expect(readdirSync(composeOnlyDir)).toEqual(['docker-compose.yml']);
+    expect(readFileSync(composeOnlyPath, 'utf8')).toBe('# EXISTING-CUSTOM-COMPOSE\n');
+    expect(statSync(composeOnlyPath).mode).toBe(beforeStat.mode);
+    expect(statSync(composeOnlyPath).mtimeMs).toBe(beforeStat.mtimeMs);
+
+    // Reject --dry-run combined with --force-reconfigure (exit 2)
+    const comboRes = spawnSync(
+      'bash',
+      [INSTALL_SCRIPT, '--dir', composeOnlyDir, '--image', 'ghcr.io/nebulaloom/nebulaloom:v2.9.1', '--dry-run', '--force-reconfigure'],
+      { encoding: 'utf8' }
+    );
+    expect(comboRes.status).toBe(2);
+    expect(comboRes.stderr).toContain('cannot be combined');
+    expect(readdirSync(composeOnlyDir)).toEqual(['docker-compose.yml']);
+
+    // Simulate an already-booted real installation (remove staged dry-run marker)
+    rmSync(join(offlineStackDir, '.nebulaloom-staged-dryrun'), { force: true });
+    const composePath = join(offlineStackDir, 'docker-compose.yml');
+    const customMarker = '# OPERATOR-CUSTOM-NETWORK-PRESERVED\n';
+    writeFileSync(composePath, customMarker + readFileSync(composePath, 'utf8'), 'utf8');
+    const rerunDry = spawnSync(
+      'bash',
+      [INSTALL_SCRIPT, '--dir', offlineStackDir, '--image', 'ghcr.io/nebulaloom/nebulaloom:v2.9.1', '--dry-run'],
+      { encoding: 'utf8' }
+    );
+    expect(rerunDry.status).toBe(0);
+    expect(rerunDry.stdout).toContain('DRY-RUN READ-ONLY CHECK');
+    expect(readFileSync(composePath, 'utf8')).toContain(customMarker);
+    const rerunLive = spawnSync(
+      'bash',
+      [INSTALL_SCRIPT, '--dir', offlineStackDir, '--image', 'ghcr.io/nebulaloom/nebulaloom:v2.9.1'],
+      { encoding: 'utf8' }
+    );
+    expect(rerunLive.status).toBe(1);
+    expect(rerunLive.stderr).toContain('Existing installation detected');
+    expect(readFileSync(composePath, 'utf8')).toContain(customMarker);
+
+    // 5. Online HTTP download + strict unique SHA-256 verification (valid passes; tampered & duplicate fail loudly!)
+    let checksumMode: 'valid' | 'tampered' | 'duplicate' = 'valid';
+    const server = createServer((req, res) => {
+      if (req.url === '/nebulaloom-lite-v2.9.1.tar.gz') {
+        res.writeHead(200, { 'Content-Type': 'application/gzip' });
+        res.end(readFileSync(goodBundle.tarPath));
+        return;
+      }
+      if (req.url === '/SHA256SUMS-selfhost.txt') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        if (checksumMode === 'duplicate') {
+          res.end(`${goodBundle.sha}  nebulaloom-lite-v2.9.1.tar.gz\n${goodBundle.sha}  nebulaloom-lite-v2.9.1.tar.gz\n`);
+        } else {
+          const hash = checksumMode === 'valid' ? goodBundle.sha : '0'.repeat(64);
+          res.end(`${hash}  nebulaloom-lite-v2.9.1.tar.gz\n`);
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+    closers.push(() => new Promise<void>((r) => server.close(() => r())));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const runBashAsync = (args: string[], cwd: string): Promise<{ status: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolveProc) => {
+        const child = spawn('bash', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += String(d); });
+        child.stderr.on('data', (d) => { stderr += String(d); });
+        child.on('close', (status) => resolveProc({ status, stdout, stderr }));
+      });
+
+    // 5a. Valid checksum passes
+    const onlineOkDir = mkTmp('nl-v291-http-ok-');
+    const okRes = await runBashAsync(
+      [BOOTSTRAP_INSTALL_SCRIPT, '--version', 'v2.9.1', '--release-base-url', baseUrl, '--dir', onlineOkDir, '--dry-run'],
+      tmpdir()
+    );
+    expect(okRes.status).toBe(0);
+    expect(okRes.stdout).toContain(`SHA-256 verified: ${goodBundle.sha}`);
+    expect(existsSync(join(onlineOkDir, '.env'))).toBe(true);
+
+    // 5b. Tampered SHA-256 MUST abort BEFORE writing .env
+    checksumMode = 'tampered';
+    const tamperedDir = mkTmp('nl-v291-http-tampered-');
+    const tamperedRes = await runBashAsync(
+      [BOOTSTRAP_INSTALL_SCRIPT, '--version', 'v2.9.1', '--release-base-url', baseUrl, '--dir', tamperedDir, '--dry-run'],
+      tmpdir()
+    );
+    expect(tamperedRes.status).not.toBe(0);
+    expect(tamperedRes.stderr).toContain('SHA-256 checksum mismatch');
+    expect(existsSync(join(tamperedDir, '.env'))).toBe(false);
+
+    // 5c. Duplicate checksum entry MUST abort loudly
+    checksumMode = 'duplicate';
+    const dupDir = mkTmp('nl-v291-http-dup-');
+    const dupRes = await runBashAsync(
+      [BOOTSTRAP_INSTALL_SCRIPT, '--version', 'v2.9.1', '--release-base-url', baseUrl, '--dir', dupDir, '--dry-run'],
+      tmpdir()
+    );
+    expect(dupRes.status).not.toBe(0);
+    expect(dupRes.stderr).toContain('Could not find unique valid SHA-256');
+    expect(existsSync(join(dupDir, '.env'))).toBe(false);
   }, 45_000);
 });

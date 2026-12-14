@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>私有化自部署指南 (Self-Host Lite) — 星织 · NebulaLoom</title>
+  <meta name="description" content="NebulaLoom Self-Host Lite 一页式部署指南：零源码可验证安装、官方多架构 GHCR 镜像 (amd64/arm64)、严格离线内网包、冷备份真实回滚升级与诚实运维边界说明。" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #050816;
+      --bg-surface: rgba(13, 20, 39, 0.82);
+      --bg-card: rgba(15, 23, 42, 0.68);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(129, 140, 248, 0.48);
+      --text: #f8fafc;
+      --text-soft: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #6366f1;
+      --accent-2: #38bdf8;
+      --success: #34d399;
+      --warn: #fbbf24;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .nebula-bg {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      background:
+        radial-gradient(ellipse 72% 48% at 15% -4%, rgba(99, 102, 241, 0.26), transparent 60%),
+        radial-gradient(ellipse 58% 44% at 86% 10%, rgba(56, 189, 248, 0.16), transparent 58%),
+        var(--bg);
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      background: rgba(5, 8, 22, 0.8);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 12px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+    .brand span em { font-style: normal; color: #818cf8; }
+    .nav-right { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #6366f1, #4f46e5);
+      color: #fff;
+      box-shadow: 0 10px 26px -10px rgba(99, 102, 241, 0.7);
+    }
+    .btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-secondary {
+      background: rgba(30, 41, 59, 0.85);
+      border-color: var(--border-strong);
+      color: #e2e8f0;
+    }
+    .btn-secondary:hover { background: rgba(51, 65, 85, 0.9); color: #fff; }
+    .btn-ghost {
+      background: rgba(15, 23, 42, 0.6);
+      border-color: var(--border);
+      color: var(--text-soft);
+    }
+    .btn-ghost:hover { border-color: var(--border-strong); color: #fff; }
+
+    main { padding: 48px 0 80px; }
+    .hero { text-align: center; max-width: 820px; margin: 0 auto 40px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.14);
+      border: 1px solid rgba(129, 140, 248, 0.38);
+      color: #c7d2fe;
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+    h1 {
+      font-size: clamp(1.85rem, 4.2vw, 2.75rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.2;
+      margin-bottom: 14px;
+    }
+    .hero p { color: var(--text-soft); font-size: 1rem; }
+
+    .choice-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      margin-bottom: 36px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      backdrop-filter: blur(12px);
+    }
+    .card.featured {
+      border-color: rgba(129, 140, 248, 0.5);
+      background: linear-gradient(155deg, rgba(30, 27, 75, 0.65), rgba(15, 23, 42, 0.82));
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #818cf8;
+      margin-bottom: 8px;
+    }
+    .eyebrow.ok { color: var(--success); }
+    .eyebrow.warn { color: var(--warn); }
+    .card h2, .card h3 { font-size: 1.15rem; font-weight: 700; margin-bottom: 8px; }
+    .card p { font-size: 0.9rem; color: var(--text-soft); margin-bottom: 14px; }
+
+    .spec-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .chip {
+      font-size: 0.76rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .chip.ok { border-color: rgba(52, 211, 153, 0.35); color: #a7f3d0; }
+
+    .tabs-wrap {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      margin-bottom: 32px;
+    }
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(5, 8, 22, 0.55);
+    }
+    .tab-btn {
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: #fff; background: rgba(30, 41, 59, 0.65); }
+    .tab-btn.active {
+      background: rgba(99, 102, 241, 0.22);
+      border-color: rgba(129, 140, 248, 0.45);
+      color: #fff;
+    }
+    .tab-panel { display: none; padding: 24px; }
+    .tab-panel.active { display: block; }
+    .panel-lead { color: var(--text-soft); font-size: 0.92rem; margin-bottom: 14px; }
+    .sub-heading { font-size: 0.84rem; font-weight: 700; color: #c7d2fe; margin: 14px 0 8px; }
+
+    .code-box {
+      position: relative;
+      background: #020617;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+      overflow-x: auto;
+    }
+    .code-box pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.83rem;
+      line-height: 1.65;
+      color: #e2e8f0;
+      white-space: pre;
+      padding-right: 78px;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(30, 41, 59, 0.92);
+      border: 1px solid rgba(129, 140, 248, 0.4);
+      color: #e2e8f0;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(99, 102, 241, 0.35); color: #fff; }
+
+    .note {
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 0.84rem;
+      color: var(--text-soft);
+      background: rgba(99, 102, 241, 0.1);
+      border: 1px solid rgba(129, 140, 248, 0.26);
+      margin-top: 10px;
+    }
+    .note strong { color: #e2e8f0; }
+    .note code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #a5b4fc;
+      font-size: 0.8rem;
+    }
+
+    .dl-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 14px 0 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 32px;
+    }
+    .mini-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .mini-card h4 { font-size: 0.95rem; font-weight: 700; margin-bottom: 6px; color: #f8fafc; }
+    .mini-card p { font-size: 0.84rem; color: var(--text-soft); margin: 0; }
+
+    .boundaries {
+      background: rgba(30, 20, 14, 0.45);
+      border: 1px solid rgba(251, 191, 36, 0.32);
+      border-radius: var(--radius);
+      padding: 24px;
+      margin-bottom: 32px;
+    }
+    .boundaries h3 { font-size: 1.08rem; font-weight: 700; margin-bottom: 12px; color: #fef3c7; }
+    .boundaries ul {
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px 20px;
+    }
+    .boundaries li {
+      font-size: 0.86rem;
+      color: #e2e8f0;
+      padding-left: 18px;
+      position: relative;
+    }
+    .boundaries li::before {
+      content: "•";
+      position: absolute;
+      left: 4px;
+      color: var(--warn);
+      font-weight: 800;
+    }
+    .boundaries li strong { color: #fde68a; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 26px 0 42px;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    .footer-links a:hover { color: #fff; }
+
+    @media (max-width: 820px) {
+      .choice-grid, .grid-3, .boundaries ul { grid-template-columns: 1fr; }
+      .hide-xs { display: none; }
+    }
+    @media (max-width: 480px) {
+      .container { padding: 0 14px; }
+      .nav { gap: 8px; }
+      .brand { font-size: 0.92rem; gap: 7px; min-width: 0; }
+      .brand svg { width: 24px; height: 24px; flex-shrink: 0; }
+      .nav-right { gap: 6px; flex-shrink: 0; }
+      .nav-right .btn { padding: 6px 10px; font-size: 0.78rem; }
+      .pill { font-size: 0.72rem; padding: 5px 11px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="nebula-bg"></div>
+
+  <header>
+    <div class="container nav">
+      <a class="brand" href="/">
+        <svg width="28" height="28" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="nl-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#312E81"/>
+              <stop offset="100%" stop-color="#6366F1"/>
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="120" fill="url(#nl-bg)"/>
+          <g transform="translate(256 256) rotate(-45)"><rect x="-136" y="-60" width="272" height="120" rx="40" stroke="#E0E7FF" stroke-width="36"/></g>
+          <g transform="translate(256 256) rotate(45)"><rect x="-136" y="-60" width="272" height="120" rx="40" stroke="#38BDF8" stroke-width="36"/></g>
+          <circle cx="256" cy="256" r="16" fill="#7DD3FC"/>
+        </svg>
+        <span id="brandText">星织 · Nebula<em>Loom</em></span>
+      </a>
+      <div class="nav-right">
+        <a class="btn btn-ghost hide-xs" href="/" data-zh="← 返回首页" data-en="← Back Home">← 返回首页</a>
+        <button id="langToggle" class="btn btn-ghost" type="button">EN</button>
+        <a class="btn btn-primary" href="https://app.nebulaloom.com" target="_blank" rel="noopener" data-zh="打开官方云 →" data-en="Open Cloud →">打开官方云 →</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="pill">
+        <span class="pill-dot"></span>
+        <span id="versionPill">Self-Host Lite · v2.9.1 · linux/amd64 + linux/arm64 · Zero Source Checkout</span>
+      </div>
+      <h1 data-zh="把星织 NebulaLoom 部署到你自己的服务器" data-en="Self-Host NebulaLoom on Your Own Server">把星织 NebulaLoom 部署到你自己的服务器</h1>
+      <p data-zh="无需克隆源码或本机编译。拉取官方多架构公开镜像或离线内网包，默认开启插件 Worker 线程隔离、零遥测与停机冷备份回滚，并如实说明全部运维与授权边界。"
+         data-en="No git clone or local build required. Deploy with our public multi-arch GHCR image or air-gapped offline bundle — Worker-thread isolation ON, zero telemetry, cold-backup rollback, and transparent operational &amp; licensing boundaries.">
+        无需克隆源码或本机编译。拉取官方多架构公开镜像或离线内网包，默认开启插件 Worker 线程隔离、零遥测与停机冷备份回滚，并如实说明全部运维与授权边界。
+      </p>
+    </section>
+
+    <!-- Two Clear Starting Paths -->
+    <section class="choice-grid">
+      <div class="card">
+        <span class="eyebrow ok" data-zh="路径 A · 零运维最快起步" data-en="PATH A · ZERO OPS">路径 A · 零运维最快起步</span>
+        <h2 data-zh="直接使用官方云站（app.nebulaloom.com）" data-en="Start on Official Cloud (app.nebulaloom.com)">直接使用官方云站（app.nebulaloom.com）</h2>
+        <p data-zh="无需准备服务器，快速注册创建独立隔离组织，托管在 PostgreSQL 16 + Redis + SeaweedFS S3 与每日定时备份之上，支持跨站项目邀请。"
+           data-en="No server setup needed. Register an isolated organization on managed PostgreSQL 16 + Redis + SeaweedFS S3 with daily scheduled backups and cross-site project invites.">
+          无需准备服务器，快速注册创建独立隔离组织，托管在 PostgreSQL 16 + Redis + SeaweedFS S3 与每日定时备份之上，支持跨站项目邀请。
+        </p>
+        <a class="btn btn-primary" href="https://app.nebulaloom.com" target="_blank" rel="noopener" data-zh="前往 app.nebulaloom.com 免费开始 →" data-en="Start Free on app.nebulaloom.com →">前往 app.nebulaloom.com 免费开始 →</a>
+      </div>
+
+      <div class="card featured">
+        <span class="eyebrow" data-zh="路径 B · 自有主机数据掌控（单机 LITE）" data-en="PATH B · SELF-HOSTED DATA CONTROL (LITE)">路径 B · 自有主机数据掌控（单机 LITE）</span>
+        <h2 data-zh="Self-Host Lite 单机部署（建议 1–50 人团队 / 内网）" data-en="Self-Host Lite Single-Node (Suggested 1–50 Users / Intranet)">Self-Host Lite 单机部署（建议 1–50 人团队 / 内网）</h2>
+        <p data-zh="内置 PGlite + local-fs 文件直存，最低建议配置 2 vCPU / 2 GB RAM + Docker 24+。默认核心数据与主密钥留在自有基础设施。"
+           data-en="Built-in PGlite + local-fs storage with a minimum suggested 2 vCPU / 2 GB RAM Linux host and Docker 24+. Core data and Vault keys stay on your own infrastructure by default.">
+          内置 PGlite + local-fs 文件直存，最低建议配置 2 vCPU / 2 GB RAM + Docker 24+。默认核心数据与主密钥留在自有基础设施。
+        </p>
+        <div class="spec-strip">
+          <span class="chip ok">ghcr.io/nebulaloom/nebulaloom:<span class="v-tag">v2.9.1</span></span>
+          <span class="chip">linux/amd64</span>
+          <span class="chip">linux/arm64</span>
+          <span class="chip">SHA-256 Verified</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Deployment Tabs (ARIA-compliant) -->
+    <section class="tabs-wrap" id="install">
+      <div class="tab-bar" role="tablist" aria-label="Deployment Modes">
+        <button class="tab-btn active" id="tab-online" role="tab" aria-selected="true" aria-controls="panel-online" data-tab="online" type="button" data-zh="1. 在线可验证安装" data-en="1. Verified Online Install">1. 在线可验证安装</button>
+        <button class="tab-btn" id="tab-offline" role="tab" aria-selected="false" aria-controls="panel-offline" data-tab="offline" type="button" data-zh="2. 严格离线内网包" data-en="2. Air-Gapped Offline Bundle">2. 严格离线内网包</button>
+        <button class="tab-btn" id="tab-upgrade" role="tab" aria-selected="false" aria-controls="panel-upgrade" data-tab="upgrade" type="button" data-zh="3. 升级与真实回滚" data-en="3. Upgrade &amp; Rollback">3. 升级与真实回滚</button>
+        <button class="tab-btn" id="tab-tls" role="tab" aria-selected="false" aria-controls="panel-tls" data-tab="tls" type="button" data-zh="4. HTTPS 反向代理" data-en="4. HTTPS Reverse Proxy">4. HTTPS 反向代理</button>
+      </div>
+
+      <!-- Tab 1: Online Verified Install -->
+      <div class="tab-panel active" id="panel-online" role="tabpanel" aria-labelledby="tab-online">
+        <p class="panel-lead"
+           data-zh="推荐先下载并审阅脚本再执行（非盲目 curl | sh）。脚本自动下载当前版本 Lite 包与 SHA256SUMS，校验唯一 SHA-256 与包内 VERSION 后启动并检查 /api/ready："
+           data-en="Download, inspect, then execute (no blind curl | sh). The bootstrapper downloads the pinned Lite release bundle + SHA256SUMS, verifies unique SHA-256 &amp; bundle VERSION, boots Docker, and checks /api/ready:">
+          推荐先下载并审阅脚本再执行（非盲目 curl | sh）。脚本自动下载当前版本 Lite 包与 SHA256SUMS，校验唯一 SHA-256 与包内 VERSION 后启动并检查 /api/ready：
+        </p>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy="cmd-online" data-zh="复制" data-en="Copy">复制</button>
+          <pre id="cmd-online">curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh
+less install-nebulaloom.sh
+sudo bash install-nebulaloom.sh --version v2.9.1 --domain work.example.com</pre>
+        </div>
+        <div class="dl-row">
+          <a class="btn btn-secondary" href="/install.sh" target="_blank" rel="noopener" data-zh="审阅 install.sh 源码 ↗" data-en="Inspect install.sh ↗">审阅 install.sh 源码 ↗</a>
+          <a id="liteBundleLink" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.9.1/nebulaloom-lite-v2.9.1.tar.gz" target="_blank" rel="noopener">nebulaloom-lite-<span class="v-tag">v2.9.1</span>.tar.gz</a>
+          <a id="sumsLink1" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.9.1/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
+        </div>
+        <div class="note"
+             data-zh="<strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.9.1.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。"
+             data-en="<strong>Dry-Run &amp; Pre-Downloaded Bundle Tip:</strong> Pass <code>--dry-run</code> to stage a <code>chmod 600 .env</code> (read-only on existing installs). Using a local Lite tarball requires <code>--checksums ./SHA256SUMS-selfhost.txt</code> (or <code>--bundle-sha256</code>) and still pulls the Docker image unless paired with <code>--offline-tar</code>.">
+          <strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.9.1.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。
+        </div>
+      </div>
+
+      <!-- Tab 2: Air-Gapped Offline -->
+      <div class="tab-panel" id="panel-offline" role="tabpanel" aria-labelledby="tab-offline">
+        <p class="panel-lead"
+           data-zh="适用于完全无外网访问的内网机房。每个正式发行版均由原生 Linux amd64 / arm64 CI 构建打包并附带 SHA-256 校验清单，内置完整镜像 tar、Compose 配置及安装/升级脚本："
+           data-en="Built on native Linux amd64 &amp; arm64 CI with published SHA-256 checksums. Includes the full Docker image tar, Compose config, and install/upgrade scripts for zero-internet hosts:">
+          适用于完全无外网访问的内网机房。每个正式发行版均由原生 Linux amd64 / arm64 CI 构建打包并附带 SHA-256 校验清单，内置完整镜像 tar、Compose 配置及安装/升级脚本：
+        </p>
+        <div class="dl-row">
+          <a id="offlineAmd64Link" class="btn btn-primary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.9.1/nebulaloom-offline-v2.9.1-linux-amd64.tar.gz" target="_blank" rel="noopener">Linux x86_64 / amd64 (.tar.gz)</a>
+          <a id="offlineArm64Link" class="btn btn-secondary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.9.1/nebulaloom-offline-v2.9.1-linux-arm64.tar.gz" target="_blank" rel="noopener">Linux ARM64 (.tar.gz)</a>
+          <a id="sumsLink2" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.9.1/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
+        </div>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy="cmd-offline" data-zh="复制" data-en="Copy">复制</button>
+          <pre id="cmd-offline"># 1. 严格核验目标离线包的唯一 SHA-256（ARM64 请替换为 linux-arm64）
+set -euo pipefail
+FILE="nebulaloom-offline-v2.9.1-linux-amd64.tar.gz"
+test -f "$FILE"
+awk -v f="$FILE" '$2 == f || $2 == "*" f { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS-selfhost.txt | sha256sum -c -
+
+# 2. 拷贝到离线主机后解压并零联网安装
+mkdir -p nebulaloom-offline &amp;&amp; tar -xzf "$FILE" -C nebulaloom-offline
+cd nebulaloom-offline
+sudo bash install-selfhost.sh \
+  --offline-tar ./nebulaloom-image-v2.9.1-linux-amd64.tar \
+  --image ghcr.io/nebulaloom/nebulaloom:v2.9.1 \
+  --expected-version 2.9.1 \
+  --dir /opt/nebulaloom \
+  --domain work.intranet.local</pre>
+        </div>
+      </div>
+
+      <!-- Tab 3: Upgrade & Rollback -->
+      <div class="tab-panel" id="panel-upgrade" role="tabpanel" aria-labelledby="tab-upgrade">
+        <p class="panel-lead"
+           data-zh="安装目录内置维护窗口冷备份升级脚本。升级前先完整停服并备份 data/ + .env；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）："
+           data-en="Every Lite install ships with a maintenance-window cold-backup upgrader. It stops the service first, snapshots data/ + .env, verifies /api/ready on the new pinned image, and restores pre-upgrade bytes on failure (replace placeholder v2.9.X below with the target future version):">
+          安装目录内置维护窗口冷备份升级脚本。升级前先完整停服并备份 data/ + .env；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）：
+        </p>
+        <div class="sub-heading" data-zh="方式 A：在线镜像升级（将 v2.9.X 替换为目标新版本）" data-en="Option A: Online Image Upgrade (Replace v2.9.X with Target Release)">方式 A：在线镜像升级（将 v2.9.X 替换为目标新版本）</div>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy="cmd-upgrade-online" data-zh="复制" data-en="Copy">复制</button>
+          <pre id="cmd-upgrade-online">sudo bash /opt/nebulaloom/scripts/upgrade-selfhost.sh \
+  ghcr.io/nebulaloom/nebulaloom:v2.9.X \
+  --dir /opt/nebulaloom</pre>
+        </div>
+        <div class="sub-heading" data-zh="方式 B：严格离线包升级与回执检查" data-en="Option B: Air-Gapped Offline Upgrade &amp; Receipt Check">方式 B：严格离线包升级与回执检查</div>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy="cmd-upgrade-offline" data-zh="复制" data-en="Copy">复制</button>
+          <pre id="cmd-upgrade-offline">sudo bash /opt/nebulaloom/scripts/upgrade-selfhost.sh \
+  ghcr.io/nebulaloom/nebulaloom:v2.9.X \
+  --offline-tar ./nebulaloom-image-v2.9.X-linux-amd64.tar \
+  --dir /opt/nebulaloom
+
+cat /opt/nebulaloom/backups/last-upgrade-receipt.json</pre>
+        </div>
+      </div>
+
+      <!-- Tab 4: HTTPS Reverse Proxy -->
+      <div class="tab-panel" id="panel-tls" role="tabpanel" aria-labelledby="tab-tls">
+        <p class="panel-lead"
+           data-zh="Lite 容器默认仅绑定 127.0.0.1:3100（建议先在本机/隧道完成首位 Owner 初始化再开放公网）。推荐使用 Caddy 3 行自动签发并续期 HTTPS 证书："
+           data-en="Lite binds 127.0.0.1:3100 by default (complete initial Owner setup over loopback/SSH tunnel before exposing publicly). Front it with Caddy for automatic Let's Encrypt HTTPS in 3 lines:">
+          Lite 容器默认仅绑定 127.0.0.1:3100（建议先在本机/隧道完成首位 Owner 初始化再开放公网）。推荐使用 Caddy 3 行自动签发并续期 HTTPS 证书：
+        </p>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy="cmd-caddy" data-zh="复制" data-en="Copy">复制</button>
+          <pre id="cmd-caddy">work.example.com {
+    reverse_proxy 127.0.0.1:3100
+}</pre>
+        </div>
+        <div class="note"
+             data-zh="使用 Nginx 时请确保为 <code>/ws</code> 透传 <code>Upgrade</code> / <code>Connection: upgrade</code> 并设置 <code>client_max_body_size 64m</code>（完整 Nginx 片段见 <a href=&quot;https://github.com/nebulaloom/nebulaloom/blob/main/docs/SELF_HOSTING.md&quot; target=&quot;_blank&quot; rel=&quot;noopener&quot; style=&quot;color:#a5b4fc;text-decoration:underline;&quot;>docs/SELF_HOSTING.md</a>）。"
+             data-en="Using Nginx? Forward WebSocket headers on <code>/ws</code> and set <code>client_max_body_size 64m</code> (full Nginx snippet in <a href=&quot;https://github.com/nebulaloom/nebulaloom/blob/main/docs/SELF_HOSTING.md&quot; target=&quot;_blank&quot; rel=&quot;noopener&quot; style=&quot;color:#a5b4fc;text-decoration:underline;&quot;>docs/SELF_HOSTING.md</a>).">
+          使用 Nginx 时请确保为 <code>/ws</code> 透传 <code>Upgrade</code> / <code>Connection: upgrade</code> 并设置 <code>client_max_body_size 64m</code>（完整 Nginx 片段见 <a href="https://github.com/nebulaloom/nebulaloom/blob/main/docs/SELF_HOSTING.md" target="_blank" rel="noopener" style="color:#a5b4fc;text-decoration:underline;">docs/SELF_HOSTING.md</a>）。
+        </div>
+      </div>
+    </section>
+
+    <!-- Security & Operational Defaults -->
+    <section class="grid-3">
+      <div class="mini-card">
+        <span class="eyebrow ok">SECURE BY DEFAULT</span>
+        <h4 data-zh="默认安全与零遥测" data-en="Zero Telemetry &amp; Worker Isolation">默认安全与零遥测</h4>
+        <p data-zh="默认开启第三方插件 Worker 线程隔离、关闭一切外部遥测、自动生成 chmod 600 随机 64 位 Vault 主密钥、仅绑定本机回环端口。"
+           data-en="Worker-thread plugin isolation ON, telemetry OFF, chmod 600 random 64-hex Vault master key, and 127.0.0.1 loopback bind by default.">
+          默认开启第三方插件 Worker 线程隔离、关闭一切外部遥测、自动生成 chmod 600 随机 64 位 Vault 主密钥、仅绑定本机回环端口。
+        </p>
+      </div>
+      <div class="mini-card">
+        <span class="eyebrow">REAL READINESS</span>
+        <h4 data-zh="/api/ready 实探验活" data-en="Real /api/ready Verification">/api/ready 实探验活</h4>
+        <p data-zh="安装与升级均校验真实数据库探活、存储目录写删探针、核心官方插件加载及精确版本号匹配，杜绝假绿灯。"
+           data-en="Install and upgrade verify real DB health, live storage write/unlink probes, required core plugins, and exact deployed version match.">
+          安装与升级均校验真实数据库探活、存储目录写删探针、核心官方插件加载及精确版本号匹配，杜绝假绿灯。
+        </p>
+      </div>
+      <div class="mini-card">
+        <span class="eyebrow">DATA CONTROL</span>
+        <h4 data-zh="零锁定导出与密码恢复" data-en="Zero Lock-In &amp; Password Recovery">零锁定导出与密码恢复</h4>
+        <p data-zh="支持 REPEATABLE READ 一致性核心数据 JSON 导出（严格保护成员私聊隐私），内置本机容器管理员密码重置 CLI 与安全模式。"
+           data-en="Snapshot-consistent core JSON export (strictly excluding private DM content/metadata), plus container-local reset-password CLI and Safe Mode.">
+          支持 REPEATABLE READ 一致性核心数据 JSON 导出（严格保护成员私聊隐私），内置本机容器管理员密码重置 CLI 与安全模式。
+        </p>
+      </div>
+    </section>
+
+    <!-- Honest Known Boundaries -->
+    <section class="boundaries">
+      <span class="eyebrow warn">HONEST OPERATIONAL &amp; LICENSE BOUNDARIES</span>
+      <h3 data-zh="上线前请了解的真实能力与授权边界（不隐瞒、不夸大）" data-en="Honest Operational &amp; License Boundaries (Read Before Production)">上线前请了解的真实能力与授权边界（不隐瞒、不夸大）</h3>
+      <ul>
+        <li data-zh="<strong>Lite 仅限单机部署：</strong>内置 PGlite 建议面向个人与 1–50 人小团队（视负载而定），不支持多节点横向扩缩容；版本升级存在短暂维护窗口（小规模参考 15–60 秒）。"
+            data-en="<strong>Lite is single-node only:</strong> Built-in PGlite is recommended for personal use and ~1–50 user teams (workload-dependent); upgrades use a brief cold-backup maintenance window.">
+          <strong>Lite 仅限单机部署：</strong>内置 PGlite 建议面向个人与 1–50 人小团队（视负载而定），不支持多节点横向扩缩容；版本升级存在短暂维护窗口（小规模参考 15–60 秒）。
+        </li>
+        <li data-zh="<strong>企业 HA 由专业运维自行托管：</strong>外置 PostgreSQL 16 + Redis + S3 参考编排位于 <code>deploy/cloud-ha/docker-compose.yml</code>，不在 Lite 脚本覆盖范围，也非“改一行 .env 零停机热切换”。"
+            data-en="<strong>Enterprise HA is operator-managed:</strong> External PG16 + Redis + S3 reference stack lives in <code>deploy/cloud-ha/docker-compose.yml</code>; migrating from PGlite requires a planned window, not a live .env flip.">
+          <strong>企业 HA 由专业运维自行托管：</strong>外置 PostgreSQL 16 + Redis + S3 参考编排位于 <code>deploy/cloud-ha/docker-compose.yml</code>，不在 Lite 脚本覆盖范围，也非“改一行 .env 零停机热切换”。
+        </li>
+        <li data-zh="<strong>务必异地备份 .env 主密钥：</strong><code>NEBULALOOM_VAULT_MASTER_KEY</code> 默认仅存于你的主机，丢失将无法解密 Vault 凭据与加密私聊记录；启用外部 LLM/联邦时数据流向取决于配置。"
+            data-en="<strong>Back up your .env Vault key:</strong> <code>NEBULALOOM_VAULT_MASTER_KEY</code> stays on your host by default; losing it permanently locks Vault secrets and encrypted DMs. External LLM/federation flows depend on your config.">
+          <strong>务必异地备份 .env 主密钥：</strong><code>NEBULALOOM_VAULT_MASTER_KEY</code> 默认仅存于你的主机，丢失将无法解密 Vault 凭据与加密私聊记录；启用外部 LLM/联邦时数据流向取决于配置。
+        </li>
+        <li data-zh="<strong>许可与跨站联邦边界：</strong>源码公开可审计，个人与非商用遵循 <code>PolyForm-Noncommercial-1.0.0</code>（企业商用请获取商业授权）；纯内网可运行全部核心内部协作，跨站联邦需双方有效 HTTPS。"
+            data-en="<strong>Licensing &amp; Federation:</strong> Source-available &amp; auditable under <code>PolyForm-Noncommercial-1.0.0</code> (commercial license required for business production); air-gapped sites run core collaboration locally while cross-site federation requires HTTPS.">
+          <strong>许可与跨站联邦边界：</strong>源码公开可审计，个人与非商用遵循 <code>PolyForm-Noncommercial-1.0.0</code>（企业商用请获取商业授权）；纯内网可运行全部核心内部协作，跨站联邦需双方有效 HTTPS。
+        </li>
+      </ul>
+    </section>
+
+    <!-- Full Docs & Enterprise HA Reference -->
+    <section class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;">
+      <div>
+        <span class="eyebrow" data-zh="完整运维手册与企业参考" data-en="FULL RUNBOOK &amp; ENTERPRISE REFERENCE">完整运维手册与企业参考</span>
+        <h3 data-zh="需要完整 Nginx 配置、密码重置或 Cloud-HA (PG16 + Redis + S3) 编排？" data-en="Need full Nginx config, password reset CLI, or Cloud-HA (PG16 + Redis + S3)?">需要完整 Nginx 配置、密码重置或 Cloud-HA (PG16 + Redis + S3) 编排？</h3>
+        <p style="margin-bottom:0;" data-zh="全部脚本与编排文件源码公开可审计，可直接查阅 GitHub 仓库、商用协议与发行版校验和。" data-en="Every script, Compose file, commercial license guide, and SHA-256 checksum is published for audit on GitHub.">全部脚本与编排文件源码公开可审计，可直接查阅 GitHub 仓库、商用协议与发行版校验和。</p>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;">
+        <a class="btn btn-secondary" href="https://github.com/nebulaloom/nebulaloom/blob/main/docs/SELF_HOSTING.md" target="_blank" rel="noopener" data-zh="阅读 docs/SELF_HOSTING.md ↗" data-en="Read docs/SELF_HOSTING.md ↗">阅读 docs/SELF_HOSTING.md ↗</a>
+        <a class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/blob/main/deploy/cloud-ha/docker-compose.yml" target="_blank" rel="noopener">deploy/cloud-ha/ ↗</a>
+        <a class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong style="color:#f8fafc;">NebulaLoom</strong> · Self-Host Lite Guide</div>
+      <div class="footer-links">
+        <a href="/">nebulaloom.com</a>
+        <a href="https://app.nebulaloom.com" target="_blank" rel="noopener">app.nebulaloom.com</a>
+        <a href="https://hub.nebulaloom.com" target="_blank" rel="noopener">hub.nebulaloom.com</a>
+        <a href="/install.sh" target="_blank" rel="noopener">install.sh</a>
+        <a href="https://github.com/nebulaloom/nebulaloom/blob/main/COMMERCIAL-LICENSE.md" target="_blank" rel="noopener" data-zh="商用授权" data-en="Commercial License">商用授权</a>
+        <a href="https://github.com/nebulaloom/nebulaloom" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const DEFAULT_TAG = 'v2.9.1';
+      const STORAGE_KEY = 'nebulaloom_portal_locale';
+      let currentTag = DEFAULT_TAG;
+
+      function offlineImageName(tag, arch) {
+        return `nebulaloom-image-${tag}-linux-${arch}.tar`;
+      }
+
+      function detectLang() {
+        try {
+          const qs = (new URLSearchParams(window.location.search).get('lang') || '').toLowerCase();
+          if (qs.startsWith('zh')) return 'zh';
+          if (qs) return 'en';
+        } catch {}
+        try {
+          const saved = (window.localStorage.getItem(STORAGE_KEY) || '').toLowerCase();
+          if (saved.startsWith('zh')) return 'zh';
+          if (saved) return 'en';
+        } catch {}
+        return (navigator.language || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      }
+
+      let lang = detectLang();
+      const langToggle = document.getElementById('langToggle');
+      const brandText = document.getElementById('brandText');
+      const versionPill = document.getElementById('versionPill');
+
+      function applyVersion(tag) {
+        currentTag = tag;
+        const plain = tag.replace(/^v/i, '');
+        document.querySelectorAll('.v-tag').forEach((el) => { el.textContent = tag; });
+        if (versionPill) {
+          versionPill.textContent = lang === 'zh'
+            ? `Self-Host Lite · ${tag} · linux/amd64 + linux/arm64 · 零源码可验证安装`
+            : `Self-Host Lite · ${tag} · linux/amd64 + linux/arm64 · Zero Source Checkout`;
+        }
+        const base = `https://github.com/nebulaloom/nebulaloom/releases/download/${tag}`;
+        const setHref = (id, file) => {
+          const el = document.getElementById(id);
+          if (el) el.href = `${base}/${file}`;
+        };
+        setHref('liteBundleLink', `nebulaloom-lite-${tag}.tar.gz`);
+        setHref('offlineAmd64Link', `nebulaloom-offline-${tag}-linux-amd64.tar.gz`);
+        setHref('offlineArm64Link', `nebulaloom-offline-${tag}-linux-arm64.tar.gz`);
+        setHref('sumsLink1', 'SHA256SUMS-selfhost.txt');
+        setHref('sumsLink2', 'SHA256SUMS-selfhost.txt');
+
+        const cmdOnline = document.getElementById('cmd-online');
+        if (cmdOnline) {
+          cmdOnline.textContent =
+            `curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh\n` +
+            `less install-nebulaloom.sh\n` +
+            `sudo bash install-nebulaloom.sh --version ${tag} --domain work.example.com`;
+        }
+        const cmdOffline = document.getElementById('cmd-offline');
+        if (cmdOffline) {
+          cmdOffline.textContent =
+            (lang === 'zh'
+              ? `# 1. 严格核验目标离线包的唯一 SHA-256（ARM64 请替换为 linux-arm64）\n`
+              : `# 1. Strictly verify the unique SHA-256 entry for this offline bundle (use linux-arm64 on ARM64)\n`) +
+            `set -euo pipefail\n` +
+            `FILE="nebulaloom-offline-${tag}-linux-amd64.tar.gz"\n` +
+            `test -f "$FILE"\n` +
+            `awk -v f="$FILE" '$2 == f || $2 == "*" f { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS-selfhost.txt | sha256sum -c -\n\n` +
+            (lang === 'zh'
+              ? `# 2. 拷贝到离线主机后解压并零联网安装\n`
+              : `# 2. Copy to the air-gapped host, unpack, and install offline\n`) +
+            `mkdir -p nebulaloom-offline && tar -xzf "$FILE" -C nebulaloom-offline\n` +
+            `cd nebulaloom-offline\n` +
+            `sudo bash install-selfhost.sh \\\n` +
+            `  --offline-tar ./${offlineImageName(tag, 'amd64')} \\\n` +
+            `  --image ghcr.io/nebulaloom/nebulaloom:${tag} \\\n` +
+            `  --expected-version ${plain} \\\n` +
+            `  --dir /opt/nebulaloom \\\n` +
+            `  --domain work.intranet.local`;
+        }
+      }
+
+      function applyLang() {
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        document.title = lang === 'zh'
+          ? '私有化自部署指南 (Self-Host Lite) — 星织 · NebulaLoom'
+          : 'Self-Host Lite Guide — NebulaLoom';
+        if (brandText) {
+          brandText.innerHTML = lang === 'zh' ? '星织 · Nebula<em>Loom</em>' : 'Nebula<em>Loom</em>';
+        }
+        if (langToggle) {
+          langToggle.textContent = lang === 'zh' ? 'EN' : '中文';
+        }
+        document.querySelectorAll('[data-zh][data-en]').forEach((el) => {
+          const val = el.getAttribute(lang === 'zh' ? 'data-zh' : 'data-en');
+          if (val !== null) {
+            if (val.includes('<')) el.innerHTML = val;
+            else el.textContent = val;
+          }
+        });
+        applyVersion(currentTag);
+      }
+
+      langToggle.addEventListener('click', () => {
+        lang = lang === 'zh' ? 'en' : 'zh';
+        try {
+          window.localStorage.setItem(STORAGE_KEY, lang === 'zh' ? 'zh-CN' : 'en');
+        } catch {}
+        applyLang();
+      });
+
+      const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+      function activateTab(targetBtn, moveFocus) {
+        const key = targetBtn.getAttribute('data-tab');
+        tabButtons.forEach((b) => {
+          const isAct = b === targetBtn;
+          b.classList.toggle('active', isAct);
+          b.setAttribute('aria-selected', String(isAct));
+          b.setAttribute('tabindex', isAct ? '0' : '-1');
+        });
+        document.querySelectorAll('.tab-panel').forEach((p) => {
+          p.classList.toggle('active', p.id === `panel-${key}`);
+        });
+        if (moveFocus) targetBtn.focus();
+      }
+      tabButtons.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activateTab(btn, false));
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : tabButtons.length - 1)) % tabButtons.length;
+            activateTab(tabButtons[nextIdx], true);
+          }
+        });
+      });
+
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = document.getElementById(btn.getAttribute('data-copy'));
+          if (!target) return;
+          try {
+            if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('clipboard_unavailable');
+            await navigator.clipboard.writeText(target.textContent.trim());
+            btn.textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+          } catch {
+            btn.textContent = lang === 'zh' ? '请手动复制' : 'Select & Copy';
+          }
+          setTimeout(() => {
+            btn.textContent = lang === 'zh' ? '复制' : 'Copy';
+          }, 1800);
+        });
+      });
+
+      applyLang();
+
+      function cmpSemver(a, b) {
+        const ma = /^v(\d+)\.(\d+)\.(\d+)$/.exec(String(a || ''));
+        const mb = /^v(\d+)\.(\d+)\.(\d+)$/.exec(String(b || ''));
+        if (!ma || !mb) return -1;
+        for (let i = 1; i <= 3; i++) {
+          const diff = Number(ma[i]) - Number(mb[i]);
+          if (diff !== 0) return diff;
+        }
+        return 0;
+      }
+
+      function isUsableSelfHostRelease(rel) {
+        if (!rel || rel.draft || rel.prerelease) return false;
+        const tag = String(rel.tag_name || '');
+        if (!/^v\d+\.\d+\.\d+$/.test(tag)) return false;
+        const assets = new Set((rel.assets || []).filter((a) => a && a.size > 0).map((a) => a.name));
+        return [
+          'install.sh',
+          `nebulaloom-lite-${tag}.tar.gz`,
+          `nebulaloom-offline-${tag}-linux-amd64.tar.gz`,
+          `nebulaloom-offline-${tag}-linux-arm64.tar.gz`,
+          'SHA256SUMS-selfhost.txt',
+        ].every((name) => assets.has(name));
+      }
+
+      fetch('https://api.github.com/repos/nebulaloom/nebulaloom/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rel) => {
+          if (isUsableSelfHostRelease(rel) && cmpSemver(rel.tag_name, DEFAULT_TAG) >= 0) {
+            applyVersion(rel.tag_name);
+          }
+        })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>

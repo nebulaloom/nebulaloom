@@ -16,16 +16,21 @@ RUN pnpm install --frozen-lockfile --filter=!@nebulaloom/desktop --filter=!@nebu
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 
+ARG NEBULALOOM_VERSION=""
+
 RUN corepack enable && corepack prepare pnpm@11.9.0 --activate \
   && mkdir -p /data/pgdata /data/blobs /data/hub-pgdata \
   && chown -R node:node /data /app
 
 ENV NODE_ENV=production
+ENV NEBULALOOM_VERSION=${NEBULALOOM_VERSION}
 ENV NEBULALOOM_HOST=0.0.0.0
 ENV NEBULALOOM_PORT=3100
 ENV NEBULALOOM_DATA_DIR=/data/pgdata
 ENV NEBULALOOM_BLOB_DIR=/data/blobs
 ENV NEBULALOOM_STORAGE_DRIVER=auto
+ENV NEBULALOOM_WORKER_SANDBOX=true
+ENV NEBULALOOM_TELEMETRY_ENABLED=false
 
 COPY --chown=node:node package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY --chown=node:node apps/web/package.json ./apps/web/package.json
@@ -44,7 +49,7 @@ USER node
 VOLUME ["/data"]
 EXPOSE 3100 3200
 
-HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.NEBULALOOM_PORT || 3100) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+HEALTHCHECK --interval=20s --timeout=5s --start-period=25s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.NEBULALOOM_PORT||3100)+'/api/ready').then(r=>r.ok?r.json():Promise.reject()).then(d=>process.exit(d&&d.ready===true?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "packages/server/dist/cli.js"]

@@ -25,6 +25,9 @@ describe('NebulaLoom Phase 3 Production Hardening', () => {
     expect(ddl.roleName).toBe('ol_role_vendor_erp_sync');
     expect(ddl.statements.some((s) => s.includes('REVOKE ALL ON SCHEMA public'))).toBe(true);
     expect(ddl.statements.some((s) => s.includes('NOLOGIN NOSUPERUSER NOCREATEDB'))).toBe(true);
+    // DR resilience: reconciles table/sequence ownership after pg_restore --no-owner
+    expect(ddl.statements.some((s) => s.includes('ALTER TABLE %I.%I OWNER TO %I'))).toBe(true);
+    expect(ddl.statements.some((s) => s.includes('ALTER SEQUENCE %I.%I OWNER TO %I'))).toBe(true);
 
     const executedSql: string[] = [];
     const mockPool: ExternalPgPoolLike = {

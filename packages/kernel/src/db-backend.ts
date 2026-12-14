@@ -72,13 +72,31 @@ export function generatePluginRoleIsolationDdl(pluginId: string, schemaName: str
   roleName: string;
   statements: string[];
 } {
+  if (!/^[a-z0-9_]+$/i.test(schemaName)) {
+    throw new Error(`Invalid plugin schema name for role isolation: ${schemaName}`);
+  }
   const roleName = sanitizeRoleName(pluginId);
   const statements = [
     `CREATE SCHEMA IF NOT EXISTS "${schemaName}"`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${roleName}') THEN CREATE ROLE "${roleName}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT; END IF; END $$`,
+    `DO $$ BEGIN EXECUTE format('GRANT %I TO %I', '${roleName}', current_user); EXCEPTION WHEN duplicate_object OR insufficient_privilege THEN NULL; END $$`,
     `REVOKE ALL ON SCHEMA public FROM "${roleName}"`,
     `GRANT USAGE, CREATE ON SCHEMA "${schemaName}" TO "${roleName}"`,
+    `GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${schemaName}" TO "${roleName}"`,
+    `GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA "${schemaName}" TO "${roleName}"`,
     `ALTER DEFAULT PRIVILEGES IN SCHEMA "${schemaName}" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "${roleName}"`,
+    // Reconcile ownership of pre-existing objects in this plugin's schema (essential after pg_restore --no-owner DR!)
+    `DO $$ DECLARE r RECORD; BEGIN
+      FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = '${schemaName}' AND tableowner <> '${roleName}' LOOP
+        EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', '${schemaName}', r.tablename, '${roleName}');
+      END LOOP;
+      FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = '${schemaName}' AND sequenceowner <> '${roleName}' LOOP
+        EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', '${schemaName}', r.sequencename, '${roleName}');
+      END LOOP;
+      FOR r IN SELECT viewname FROM pg_views WHERE schemaname = '${schemaName}' AND viewowner <> '${roleName}' LOOP
+        EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '${schemaName}', r.viewname, '${roleName}');
+      END LOOP;
+    END $$`,
   ];
   return { roleName, statements };
 }

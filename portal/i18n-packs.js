@@ -108,7 +108,7 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
   };
 
   function buildBadge(uiLocale, tag) {
-    const v = tag || 'v2.4.0';
+    const v = tag || 'v2.9.1';
     const map = {
       'zh-CN': `星织 NebulaLoom ${v} · 跨站项目空间 · 个人身份迁移 · AI 项目经理 · 企业治理`,
       'zh-TW': `星織 NebulaLoom ${v} · 跨站專案空間 · 個人身分遷移 · AI 專案經理 · 企業治理`,
@@ -126,17 +126,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     'zh-CN': {
       title: '星织 · NebulaLoom — AI 原生模块化组织操作系统',
       brandHtml: '星织 · Nebula<em>Loom</em>',
-      nav: { demo: '实机演示', showcase: '六大场景', plugins: '14+ 模块', federation: '星云互联', calculator: '成本对比', download: '客户端下载', liveDemo: '免费开始使用 →' },
+      nav: { demo: '实机演示', showcase: '六大场景', plugins: '14+ 模块', federation: '星云互联', selfHost: '私有自部署', calculator: '成本对比', download: '客户端下载', liveDemo: '免费开始使用 →' },
       hero: {
-        h1: '官方云端开箱即用，也可 1 分钟私有自部署的 AI 协作平台',
-        sub: '一个统一客户端融合跨站项目空间、消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织，也可 1 分钟私有化部署，并通过加密联邦跨组织、跨站点安全协作。',
+        h1: '官方云端开箱即用，也可私有自部署的 AI 协作平台',
+        sub: '一个统一客户端融合跨站项目空间、消息、文档与真公式表格、免登录扫码高清会议、零代码 AI 插件工坊及多主体 OpenClaw 智能体。既可在官方云站 10 秒建组织，也可零源码部署单机 Lite Docker 或离线内网包，并通过加密联邦跨组织协作。',
         ctaCloud: '10 秒免费建组织（官方云）',
-        ctaSandbox: '1 分钟私有自部署',
+        ctaSandbox: '私有自部署 (Lite)',
         ctaDownload: '下载七端客户端',
       },
       paths: [
         { tag: '路径 1 · 零运维直接开用', h3: '官方云端创建组织', p: '10 秒注册创建专属隔离组织，组织级独立启停插件与自带 AI Key (BYOK)，长期持久化并支持跨站点星云互联。', btn: '前往 app.nebulaloom.com 建组织 →' },
-        { tag: '路径 2 · 100% 数据主权', h3: '1 分钟 Docker 私有自部署', p: '单条命令部署到自有服务器或纯内网，内置 PGlite 零外置依赖，按需横向扩展 PostgreSQL + Redis + S3。', btn: '查看部署命令与文档 →' },
+        { tag: '路径 2 · 100% 数据主权', h3: 'Docker 私有自部署 (Lite)', p: '无需克隆源码，拉取官方 amd64/arm64 公开镜像或离线内网包即可部署单机 Lite 版，内置冷备份可回滚升级。', btn: '查看部署指南与离线包 →' },
         { tag: '路径 3 · 扩展无限业务', h3: 'AI 插件工坊 & Hub 市场', p: '用自然语言生成可运行的完整业务模块并连本机真数据实测，或从 Hub 一键安装带 Ed25519 签名的生态插件。', btn: '浏览 hub.nebulaloom.com →' },
       ],
       cinema: {
@@ -174,11 +174,11 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         calcNl: 'NebulaLoom 自部署（仅自有云主机 + 自带 AI Token BYOK）',
         calcSavedTitle: '预计每年可节省软件席位开销',
         calcSavedDesc: '无需为每个员工按月叠加支付 4–5 套独立 SaaS 席位费，数据 100% 留在自有数据库，并可免费使用内置 P2P 与 TyTalk 会议。',
-        calcTry: '10 秒体验完整套件 →',
-        calcSelfHost: '一键自部署',
+        calcTry: '10 秒免费建组织 →',
+        calcSelfHost: '查看私有自部署指南',
         archH2: '面向真实企业办公的隐私与纵深安全架构',
-        archSub: '从个人单机零配置启动，到多团队企业级高可用私有化部署，数据主权始终掌握在自己手中。',
-        copyCmd: '复制一键自部署命令',
+        archSub: '官方云端零运维开用，单机 Lite 零源码可验证部署并支持离线内网包与冷备份回滚，企业级 PG + Redis + S3 编排开源可审计。',
+        copyCmd: '复制可验证部署命令',
         copiedCmd: '已复制 ✓',
         dlH2: '全平台原生客户端下载',
         dlSub: '一个客户端自由切换多个自部署服务器；支持启动、切回前台与定时检测新版本，主动展示更新摘要并一键应用内更新。',
@@ -188,17 +188,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     'zh-TW': {
       title: '星織 · NebulaLoom — AI 原生模組化組織作業系統',
       brandHtml: '星織 · Nebula<em>Loom</em>',
-      nav: { demo: '實機展示', showcase: '六大場景', plugins: '14+ 模組', federation: '星雲互聯', calculator: '成本對比', download: '用戶端下載', liveDemo: '免費開始使用 →' },
+      nav: { demo: '實機展示', showcase: '六大場景', plugins: '14+ 模組', federation: '星雲互聯', selfHost: '私有自部署', calculator: '成本對比', download: '用戶端下載', liveDemo: '免費開始使用 →' },
       hero: {
-        h1: '官方雲端開箱即用，亦可 1 分鐘私有自部署的 AI 協作平台',
-        sub: '單一用戶端整合團隊訊息、協同文件與真公式試算表、免登入掃碼高畫質會議、零程式碼 AI 外掛工坊與多主體 OpenClaw 智慧體。10 秒雲端建組織或 1 分鐘 Docker 私有部署，並透過加密聯邦跨站互聯。',
+        h1: '官方雲端開箱即用，亦可私有自部署的 AI 協作平台',
+        sub: '單一用戶端整合團隊訊息、協同文件與真公式試算表、免登入掃碼高畫質會議、零程式碼 AI 外掛工坊與多主體 OpenClaw 智慧體。10 秒雲端建組織或零原始碼部署單機 Lite Docker / 離線內網包，並透過加密聯邦跨站互聯。',
         ctaCloud: '10 秒免費建組織（官方雲）',
-        ctaSandbox: '1 分鐘私有自部署',
+        ctaSandbox: '私有自部署 (Lite)',
         ctaDownload: '下載七端用戶端',
       },
       paths: [
         { tag: '路徑 1 · 零維運直接開用', h3: '官方雲端建立組織', p: '10 秒註冊建立專屬隔離組織，組織級獨立啟停外掛與自備 AI Key (BYOK)，長期持久化並支援跨站星雲互聯。', btn: '前往 app.nebulaloom.com 建組織 →' },
-        { tag: '路徑 2 · 100% 資料主權', h3: '1 分鐘 Docker 私有自部署', p: '單一指令部署至自有伺服器或純內網，內建 PGlite 零外部依賴，按需水平擴展 PostgreSQL + Redis + S3。', btn: '檢視部署指令與文件 →' },
+        { tag: '路徑 2 · 100% 資料主權', h3: 'Docker 私有自部署 (Lite)', p: '免複製原始碼，拉取官方 amd64/arm64 公開映像或離線內網包即可部署單機 Lite 版，內建冷備份可回滾升級。', btn: '檢視部署指南與離線包 →' },
         { tag: '路徑 3 · 擴展無限業務', h3: 'AI 外掛工坊 & Hub 市集', p: '以自然語言生成完整業務模組並於本機真實資料實測，或從 Hub 一鍵安裝 Ed25519 簽章生態外掛。', btn: '瀏覽 hub.nebulaloom.com →' },
       ],
       cinema: {
@@ -236,11 +236,11 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         calcNl: 'NebulaLoom 自部署（僅自有雲主機 + 自備 AI Token BYOK）',
         calcSavedTitle: '預計每年可節省軟體席位開銷',
         calcSavedDesc: '無須為每位成員按月疊加支付 4–5 套獨立 SaaS 訂閱費，資料 100% 留在自有資料庫。',
-        calcTry: '10 秒體驗完整套件 →',
-        calcSelfHost: '一鍵自部署',
+        calcTry: '10 秒免費建組織 →',
+        calcSelfHost: '檢視私有自部署指南',
         archH2: '面向真實企業辦公的隱私與縱深安全架構',
-        archSub: '從個人單機零設定啟動，到多團隊企業級高可用私有化部署，資料主權始終掌握在自己手中。',
-        copyCmd: '複製一鍵自部署指令',
+        archSub: '官方雲端零維運開用，單機 Lite 免原始碼可驗證部署並支援離線內網包與冷備份回滾，企業級 PG + Redis + S3 編排開源可稽核。',
+        copyCmd: '複製可驗證部署指令',
         copiedCmd: '已複製 ✓',
         dlH2: '全平台原生用戶端下載',
         dlSub: '單一用戶端自由切換多個自部署伺服器，內建自動版本偵測、更新摘要與一鍵應用內更新。',
@@ -250,17 +250,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ja: {
       title: 'NebulaLoom — AI ネイティブ・モジュラー協働ワークスペース',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'デモ動画', showcase: '6 つの機能', plugins: '14+ モジュール', federation: 'フェデレーション', calculator: 'コスト比較', download: 'ダウンロード', liveDemo: '無料で始める →' },
+      nav: { demo: 'デモ動画', showcase: '6 つの機能', plugins: '14+ モジュール', federation: 'フェデレーション', selfHost: 'セルフホスト', calculator: 'コスト比較', download: 'ダウンロード', liveDemo: '無料で始める →' },
       hero: {
-        h1: 'クラウドで 10 秒開始、1 分で自社構築できる AI 協働プラットフォーム',
-        sub: 'メッセージ、ドキュメント・数式対応 Excel、ログイン不要の QR ビデオ会議、ノーコード AI プラグインスタジオ、マルチオーナー OpenClaw エージェントを単一アプリに統合。クラウドでもオンプレミスでも、暗号化フェデレーションで安全につながります。',
+        h1: 'クラウドで 10 秒開始、自社サーバーでも運用できる AI 協働プラットフォーム',
+        sub: 'メッセージ、ドキュメント・数式対応 Excel、ログイン不要の QR ビデオ会議、ノーコード AI プラグインスタジオ、マルチオーナー OpenClaw エージェントを単一アプリに統合。クラウドでも Self-Host Lite でも、暗号化フェデレーションで安全につながります。',
         ctaCloud: '無料でクラウド組織を作成',
-        ctaSandbox: '1 分セルフホスト構築',
+        ctaSandbox: 'セルフホスト (Lite)',
         ctaDownload: 'クライアントをダウンロード',
       },
       paths: [
         { tag: 'ルート 1 · 運用ゼロで即開始', h3: '公式クラウドでワークスペース作成', p: '10 秒で独立ワークスペースを作成。組織ごとのプラグイン切替・BYOK AI キー・拠点間フェデレーションに対応。', btn: 'app.nebulaloom.com を開く →' },
-        { tag: 'ルート 2 · 100% データ主権', h3: '1 分 Docker セルフホスティング', p: '自社サーバーや閉域網に単一コマンドで構築。PGlite 内蔵で即起動し、PostgreSQL + Redis + S3 へ無停止拡張。', btn: '構築コマンドを見る →' },
+        { tag: 'ルート 2 · 100% データ主権', h3: 'Docker セルフホスティング (Lite)', p: 'ソース取得不要。公式 amd64/arm64 イメージまたは完全オフライン閉域バンドルで構築、コールドバックアップ・ロールバック対応。', btn: 'セルフホスト手順を見る →' },
         { tag: 'ルート 3 · 無限の業務拡張', h3: 'AI プラグインスタジオ & Hub', p: '自然言語で業務アプリを生成しローカル実データで即時検証、または Ed25519 署名済みプラグインを Hub から導入。', btn: 'hub.nebulaloom.com を探索 →' },
       ],
       cinema: {
@@ -312,17 +312,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ko: {
       title: 'NebulaLoom — AI 네이티브 모듈형 조직 협업 운영체제',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: '실기 데모', showcase: '6대 핵심 시나리오', plugins: '14+ 모듈', federation: '크로스사이트 연합', calculator: '비용 비교', download: '다운로드', liveDemo: '무료로 시작 →' },
+      nav: { demo: '실기 데모', showcase: '6대 핵심 시나리오', plugins: '14+ 모듈', federation: '크로스사이트 연합', selfHost: '자체 호스팅', calculator: '비용 비교', download: '다운로드', liveDemo: '무료로 시작 →' },
       hero: {
-        h1: '클라우드에서 10초 시작, 1분 만에 자체 호스팅하는 AI 협업 플랫폼',
-        sub: '팀 메시징, 협업 문서 및 수식 지원 Excel, 로그인 없는 QR 화상 회의, 노코드 AI 플러그인 스튜디오, 멀티 오너 OpenClaw 에이전트를 하나의 클라이언트에 통합했습니다. 클라우드 또는 사내 서버에서 암호화 연합으로 안전하게 연결하세요.',
+        h1: '클라우드에서 10초 시작, 자체 서버에도 간편 배포하는 AI 협업 플랫폼',
+        sub: '팀 메시징, 협업 문서 및 수식 지원 Excel, 로그인 없는 QR 화상 회의, 노코드 AI 플러그인 스튜디오, 멀티 오너 OpenClaw 에이전트를 하나의 클라이언트에 통합했습니다. 클라우드 또는 Self-Host Lite로 안전하게 연결하세요.',
         ctaCloud: '10초 무료 클라우드 워크스페이스',
-        ctaSandbox: '1분 자체 호스팅',
+        ctaSandbox: '자체 호스팅 (Lite)',
         ctaDownload: '클라이언트 다운로드',
       },
       paths: [
         { tag: '경로 1 · 운영 부담 제로', h3: '공식 클라우드에서 조직 생성', p: '10초 만에 독립된 워크스페이스를 개설하고 조직별 플러그인 제어, BYOK AI 키 및 크로스사이트 연합을 바로 사용하세요.', btn: 'app.nebulaloom.com 열기 →' },
-        { tag: '경로 2 · 100% 데이터 주권', h3: '1분 Docker 자체 호스팅', p: '단 한 줄 명령으로 자체 서버나 폐쇄망에 배포하세요. PGlite 내장으로 즉시 시작하고 PostgreSQL + Redis + S3로 확장됩니다.', btn: '배포 가이드 보기 →' },
+        { tag: '경로 2 · 100% 데이터 주권', h3: 'Docker 자체 호스팅 (Lite)', p: '소스 복제 없이 공식 amd64/arm64 이미지나 폐쇄망 오프라인 패키지로 배포하고 콜드 백업 롤백 업그레이드를 지원합니다.', btn: '배포 가이드 보기 →' },
         { tag: '경로 3 · 무한한 업무 확장', h3: 'AI 플러그인 스튜디오 & Hub', p: '자연어로 팀 전용 업무 앱을 생성해 실제 데이터로 검증하거나, Ed25519 서명된 플러그인을 Hub에서 원클릭 설치하세요.', btn: 'hub.nebulaloom.com 둘러보기 →' },
       ],
       cinema: {
@@ -374,17 +374,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     id: {
       title: 'NebulaLoom — OS Kolaborasi Organisasi Modular Berbasis AI',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Demo Video', showcase: '6 Fitur Utama', plugins: '14+ Modul', federation: 'Federasi', calculator: 'Hitung Biaya', download: 'Unduh', liveDemo: 'Mulai Gratis →' },
+      nav: { demo: 'Demo Video', showcase: '6 Fitur Utama', plugins: '14+ Modul', federation: 'Federasi', selfHost: 'Self-Host', calculator: 'Hitung Biaya', download: 'Unduh', liveDemo: 'Mulai Gratis →' },
       hero: {
-        h1: 'Kolaborasi Modular Berbasis AI — Siap di Cloud atau Self-Host 1 Menit',
-        sub: 'Satu aplikasi terpadu untuk pesan tim, dokumen & Excel rumus nyata, rapat video QR tanpa login di Chrome, Studio Plugin AI tanpa kode, serta agen OpenClaw multi-pemilik. Mulai di cloud dalam 10 detik atau deploy mandiri dengan federasi terenkripsi.',
+        h1: 'Kolaborasi Modular Berbasis AI — Siap di Cloud atau Self-Host Lite',
+        sub: 'Satu aplikasi terpadu untuk pesan tim, dokumen & Excel rumus nyata, rapat video QR tanpa login di Chrome, Studio Plugin AI tanpa kode, serta agen OpenClaw multi-pemilik. Mulai di cloud dalam 10 detik atau deploy Self-Host Lite tanpa clone kode sumber.',
         ctaCloud: 'Buat Ruang Kerja Cloud Gratis',
-        ctaSandbox: 'Self-Host 1 Menit',
+        ctaSandbox: 'Self-Host Lite',
         ctaDownload: 'Unduh Aplikasi',
       },
       paths: [
         { tag: 'JALUR 1 · TANPA SETUP', h3: 'Buat Ruang Kerja di Cloud Resmi', p: 'Aktifkan ruang kerja terisolasi dalam 10 detik dengan kontrol plugin per tim, kunci AI BYOK, dan federasi lintas server.', btn: 'Buka app.nebulaloom.com →' },
-        { tag: 'JALUR 2 · 100% KEDAULATAN DATA', h3: 'Self-Host Docker dalam 1 Menit', p: 'Deploy di server sendiri atau intranet tertutup dalam 60 detik; berkembang mulus ke PostgreSQL + Redis + S3.', btn: 'Lihat Panduan Self-Host →' },
+        { tag: 'JALUR 2 · 100% KEDAULATAN DATA', h3: 'Docker Self-Host (Lite)', p: 'Tanpa git clone: gunakan image GHCR amd64/arm64 resmi atau paket offline intranet lengkap dengan rollback cold-backup.', btn: 'Lihat Panduan Self-Host →' },
         { tag: 'JALUR 3 · EKOSISTEM TERBUKA', h3: 'Studio Plugin AI & Hub', p: 'Jelaskan alat bisnis dalam bahasa alami, uji dengan data nyata, atau pasang plugin bertanda tangan Ed25519 dari Hub.', btn: 'Jelajahi Plugin Hub →' },
       ],
       cinema: {
@@ -436,17 +436,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     hi: {
       title: 'NebulaLoom — AI-नेटिव मॉड्यूलर संगठन सहयोग प्लेटफ़ॉर्म',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'डेमो वीडियो', showcase: '6 मुख्य दृश्य', plugins: '14+ मॉड्यूल', federation: 'फ़ेडरेशन', calculator: 'लागत तुलना', download: 'डाउनलोड', liveDemo: 'मुफ़्त शुरू करें →' },
+      nav: { demo: 'डेमो वीडियो', showcase: '6 मुख्य दृश्य', plugins: '14+ मॉड्यूल', federation: 'फ़ेडरेशन', selfHost: 'सेल्फ़-होस्ट', calculator: 'लागत तुलना', download: 'डाउनलोड', liveDemo: 'मुफ़्त शुरू करें →' },
       hero: {
-        h1: 'AI-नेटिव मॉड्यूलर सहयोग — क्लाउड पर तुरंत या 1 मिनट में सेल्फ़-होस्ट',
-        sub: 'एक ही ऐप में टीम चैट, सहयोगी दस्तावेज़ व फ़ॉर्मूला Excel, बिना लॉगिन Chrome QR वीडियो मीटिंग्स, ज़ीरो-कोड AI प्लगइन स्टूडियो और मल्टी-ओनर OpenClaw एजेंट्स। 10 सेकंड में क्लाउड वर्कस्पेस बनाएँ या 1 मिनट में अपना सर्वर होस्ट करें।',
+        h1: 'AI-नेटिव मॉड्यूलर सहयोग — क्लाउड पर तुरंत या सेल्फ़-होस्ट Lite',
+        sub: 'एक ही ऐप में टीम चैट, सहयोगी दस्तावेज़ व फ़ॉर्मूला Excel, बिना लॉगिन Chrome QR वीडियो मीटिंग्स, ज़ीरो-कोड AI प्लगइन स्टूडियो और मल्टी-ओनर OpenClaw एजेंट्स। 10 सेकंड में क्लाउड वर्कस्पेस बनाएँ या बिना सोर्स क्लोन किए Self-Host Lite चलाएँ।',
         ctaCloud: 'मुफ़्त क्लाउड वर्कस्पेस बनाएँ',
-        ctaSandbox: '1-मिनट सेल्फ़-होस्टिंग',
+        ctaSandbox: 'सेल्फ़-होस्ट Lite',
         ctaDownload: 'ऐप डाउनलोड करें',
       },
       paths: [
         { tag: 'मार्ग 1 · शून्य सेटअप', h3: 'क्लाउड वर्कस्पेस तुरंत शुरू करें', p: '10 सेकंड में अपना अलग संगठन बनाएँ — प्रति-टीम प्लगइन नियंत्रण, BYOK AI कुंजियाँ और क्रॉस-साइट फ़ेडरेशन के साथ।', btn: 'app.nebulaloom.com खोलें →' },
-        { tag: 'मार्ग 2 · 100% डेटा स्वामित्व', h3: '1-मिनट Docker सेल्फ़-होस्टिंग', p: 'अपने सर्वर या निजी इंट्रानेट पर 60 सेकंड में डिप्लॉय करें; आवश्यकता होने पर PostgreSQL + Redis + S3 तक बढ़ाएँ।', btn: 'सेल्फ़-होस्ट गाइड देखें →' },
+        { tag: 'मार्ग 2 · 100% डेटा स्वामित्व', h3: 'Docker सेल्फ़-होस्टिंग (Lite)', p: 'बिना git clone के आधिकारिक amd64/arm64 इमेज या ऑफ़लाइन बंडल से सिंगल-नोड Lite डिप्लॉय करें, कोल्ड-बैकअप रोलबैक सहित।', btn: 'सेल्फ़-होस्ट गाइड देखें →' },
         { tag: 'मार्ग 3 · असीमित विस्तार', h3: 'AI प्लगइन स्टूडियो व Hub', p: 'सामान्य भाषा में कस्टम बिज़नेस ऐप बनाएँ और लाइव डेटा पर जाँचें, या Hub से Ed25519-हस्ताक्षरित प्लगइन इंस्टॉल करें।', btn: 'Plugin Hub देखें →' },
       ],
       cinema: {
@@ -498,17 +498,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     ru: {
       title: 'NebulaLoom — AI-нативная модульная платформа для совместной работы',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Видео-демо', showcase: '6 сценариев', plugins: '14+ модулей', federation: 'Федерация', calculator: 'Сравнение TCO', download: 'Скачать', liveDemo: 'Начать бесплатно →' },
+      nav: { demo: 'Видео-демо', showcase: '6 сценариев', plugins: '14+ модулей', federation: 'Федерация', selfHost: 'Self-Host', calculator: 'Сравнение TCO', download: 'Скачать', liveDemo: 'Начать бесплатно →' },
       hero: {
-        h1: 'AI-нативная модульная платформа — готова в облаке или Self-Host за 1 минуту',
-        sub: 'Единый клиент для командного чата, совместных документов и Excel с формулами, HD-встреч по QR в Chrome без регистрации, ИИ-студии плагинов без кода и мульти-владельческих агентов OpenClaw. Облако за 10 секунд или свой сервер с шифрованной федерацией.',
+        h1: 'AI-нативная модульная платформа — готова в облаке или Self-Host Lite',
+        sub: 'Единый клиент для командного чата, совместных документов и Excel с формулами, HD-встреч по QR в Chrome без регистрации, ИИ-студии плагинов без кода и мульти-владельческих агентов OpenClaw. Облако за 10 секунд или свой сервер без клонирования исходников.',
         ctaCloud: 'Создать бесплатное облако',
-        ctaSandbox: 'Self-Host за 1 минуту',
+        ctaSandbox: 'Self-Host Lite',
         ctaDownload: 'Скачать клиенты',
       },
       paths: [
         { tag: 'ПУТЬ 1 · БЕЗ НАСТРОЙКИ', h3: 'Рабочее пространство в облаке', p: 'Запустите изолированную организацию за 10 секунд с независимыми модулями, своими AI-ключами (BYOK) и федерацией.', btn: 'Открыть app.nebulaloom.com →' },
-        { tag: 'ПУТЬ 2 · 100% СУВЕРЕНИТЕТ ДАННЫХ', h3: 'Docker Self-Host за 1 минуту', p: 'Разверните на своём сервере или в закрытом контуре одной командой; масштабируйтесь на PostgreSQL + Redis + S3.', btn: 'Инструкция по установке →' },
+        { tag: 'ПУТЬ 2 · 100% СУВЕРЕНИТЕТ ДАННЫХ', h3: 'Docker Self-Host (Lite)', p: 'Без git clone: публичный образ GHCR amd64/arm64 или офлайн-пакет для закрытого контура с холодным бэкапом и откатом.', btn: 'Инструкция по установке →' },
         { tag: 'ПУТЬ 3 · ОТКРЫТАЯ ЭКОСИСТЕМА', h3: 'ИИ-студия плагинов и Hub', p: 'Опишите бизнес-модуль обычным текстом, проверьте на реальных данных или установите подписанные плагины из Hub.', btn: 'Открыть Plugin Hub →' },
       ],
       cinema: {
@@ -560,17 +560,17 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
     en: {
       title: 'NebulaLoom — AI-Native Modular Organization OS',
       brandHtml: 'Nebula<em>Loom</em>',
-      nav: { demo: 'Demo', showcase: '6 Workflows', plugins: '14+ Modules', federation: 'Federation', calculator: 'TCO', download: 'Download', liveDemo: 'Start Free →' },
+      nav: { demo: 'Demo', showcase: '6 Workflows', plugins: '14+ Modules', federation: 'Federation', selfHost: 'Self-Host', calculator: 'TCO', download: 'Download', liveDemo: 'Start Free →' },
       hero: {
-        h1: 'AI-Native Modular Collaboration — Cloud Ready or 1-Min Self-Hosted',
-        sub: 'One unified client for Cross-Site Project Spaces, team messaging, collaborative docs & formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or self-host in 1 minute with encrypted federation.',
+        h1: 'AI-Native Modular Collaboration — Cloud Ready or Self-Host Lite',
+        sub: 'One unified client for Cross-Site Project Spaces, team messaging, collaborative docs & formula spreadsheets, zero-login Chrome QR meetings, zero-code AI Plugin Studio, and multi-owner OpenClaw agents. Start in 10 seconds on cloud or deploy Self-Host Lite without cloning source code.',
         ctaCloud: 'Create Free Cloud Workspace',
-        ctaSandbox: '1-Min Self-Hosting',
+        ctaSandbox: 'Self-Host Lite',
         ctaDownload: 'Download Clients',
       },
       paths: [
         { tag: 'PATH 1 · ZERO SETUP', h3: 'Create Cloud Workspace', p: 'Spin up a persistent isolated workspace in 10s with per-workspace plugin switches, BYOK AI keys, and cross-site federation.', btn: 'Open app.nebulaloom.com →' },
-        { tag: 'PATH 2 · 100% DATA SOVEREIGNTY', h3: '1-Min Docker Self-Hosting', p: 'Deploy on your own server or air-gapped intranet in 60 seconds; scale smoothly to PostgreSQL + Redis + S3.', btn: 'View Self-Host Guide →' },
+        { tag: 'PATH 2 · 100% DATA SOVEREIGNTY', h3: 'Docker Self-Hosting (Lite)', p: 'No git clone required: deploy our public multi-arch GHCR image or air-gapped offline bundle with verified cold-backup rollback.', btn: 'Open Self-Host Guide →' },
         { tag: 'PATH 3 · OPEN ECOSYSTEM', h3: 'AI Plugin Studio & Hub', p: 'Describe any custom business tool in plain language, test it on live workspace data, or install Ed25519-signed plugins from Hub.', btn: 'Explore Plugin Hub →' },
       ],
       cinema: {
@@ -608,11 +608,11 @@ window.NEBULALOOM_PORTAL_I18N = (function () {
         calcNl: 'NebulaLoom Self-Hosted (Own VPS + BYOK AI Usage)',
         calcSavedTitle: 'Estimated Annual Seat Cost Saved',
         calcSavedDesc: 'Stop paying 4–5 stacked per-seat SaaS subscriptions per employee while keeping 100% of your data on your own infrastructure.',
-        calcTry: 'Try Full Suite Free →',
-        calcSelfHost: 'Self-Host Now',
+        calcTry: 'Create Free Workspace →',
+        calcSelfHost: 'Self-Host Guide',
         archH2: 'Privacy-First Architecture Built for Real Organizations',
-        archSub: 'Start locally with zero setup, scale smoothly to HA PostgreSQL + Redis + S3 — always keeping full data sovereignty.',
-        copyCmd: 'Copy Quickstart',
+        archSub: 'Start zero-ops on Official Cloud, deploy Self-Host Lite via verified multi-arch GHCR or air-gapped bundles, or audit our open Cloud-HA reference stack.',
+        copyCmd: 'Copy Verified Command',
         copiedCmd: 'Copied ✓',
         dlH2: 'Native Clients for Every Device',
         dlSub: 'Switch freely between self-hosted servers in one unified app, with automatic update detection, release highlights, and 1-click in-app installation.',

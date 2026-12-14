@@ -21,6 +21,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -1334,6 +1335,15 @@ export function ProjectsView({
                         </span>
                       ))}
                     </div>
+                    <div className="pt-2 border-t border-indigo-500/20 flex items-start gap-2 text-[11px] text-emerald-200/90 leading-relaxed">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        {l(
+                          '无需配置 API Key，即可使用内置规则引擎完成任务提取、审批执行与进度检查。在「AI Studio」连接自定义大模型后，可解锁开放式问答与深度语义分析。',
+                          'No API key is required for built-in rule-based task extraction, approvals, and progress checks. Connect an LLM in AI Studio for open-ended Q&A.'
+                        )}
+                      </span>
+                    </div>
                   </div>
 
                   {/* AI Conversation History */}
@@ -1633,17 +1643,41 @@ export function ProjectsView({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex flex-col items-center gap-3 py-2">
+            <div className="flex flex-col items-center gap-3 py-1">
               <ScanQr
                 value={projectQrValue(detail.project.inviteCode, detail.project.hostDomain || localDomain)}
                 label={detail.project.name}
               />
-              <p className="text-[11px] text-slate-400 text-center">
-                {l(
-                  '对方使用星织 App「扫一扫」或直接粘贴下方链接，即可不换账号、免注册加入本项目协作。',
-                  'Partners can scan with NebulaLoom or paste the invite link below to join with their own account.'
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-2 text-[11px] text-slate-300">
+              <div className="flex items-start justify-between gap-2">
+                <span>
+                  <strong className="text-white">{l('1. 本组织同事：', '1. Same-Org Teammates: ')}</strong>
+                  {detail.project.canManage
+                    ? l('直接在「成员」页添加已有同事，无需发链接。', 'Add existing colleagues directly in the Members tab.')
+                    : l('请联系项目管理员在「成员」页直接添加已有同事。', 'Ask a project manager to add existing colleagues in the Members tab.')}
+                </span>
+                {detail.project.canManage && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareOpen(false);
+                      setActiveTab('members');
+                    }}
+                    className="text-indigo-300 hover:text-indigo-200 hover:underline shrink-0 cursor-pointer"
+                  >
+                    {l('去添加 →', 'Open →')}
+                  </button>
                 )}
-              </p>
+              </div>
+              <div>
+                <strong className="text-cyan-300">{l('2. 其他组织 / 自建站伙伴：', '2. External / Self-Hosted Partners: ')}</strong>
+                {l('扫上方二维码或粘贴下方链接，使用自己的星织账号免注册直接加入（跨站协作需双方启用 HTTPS 联邦）。', 'Scan the QR code or paste the link below to join with their own account (cross-site federation requires HTTPS).')}
+              </div>
+              <div>
+                <strong className="text-emerald-300">{l('3. 对方还没有星织账号：', '3. New Collaborators: ')}</strong>
+                {l('发送下方链接即可，对方打开后会自动记住本项目并按站点注册策略引导注册直达项目空间。', 'Send the link below — opening it remembers this project and guides registration (when open on the host site) straight in.')}
+              </div>
             </div>
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">

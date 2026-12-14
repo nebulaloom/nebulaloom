@@ -546,9 +546,9 @@ jobs:
           cat "$GITHUB_WORKSPACE/release-summary.md" >> "$GITHUB_WORKSPACE/release-notes.md"
           cat <<EOF >> "$GITHUB_WORKSPACE/release-notes.md"
 
-          One unified client for your entire organization — connect to **any self-hosted NebulaLoom server** (or try the live demo at \`https://test.nebulaloom.com\`) with built-in multi-server switching, cross-origin Bearer + WebSocket authentication, and mobile-first responsive UI.
+          One unified client for your entire organization — connect to **any self-hosted NebulaLoom server** (see \`https://nebulaloom.com/self-host/\`) or start directly on the official cloud at \`https://app.nebulaloom.com\` with built-in multi-server switching, cross-origin Bearer + WebSocket authentication, and mobile-first responsive UI.
 
-          一个组织只需一个客户端 — 支持直连任意自部署 NebulaLoom 组织服务器（亦可一键连接官方体验集群 \`https://test.nebulaloom.com\`），支持多组织切换、跨端音视频会议、多格式协同知识库与 AI Harness。
+          一个组织只需一个客户端 — 支持直连任意自部署 NebulaLoom 组织服务器（部署指南见 \`https://nebulaloom.com/self-host/\`），亦可直接在官方云站 \`https://app.nebulaloom.com\` 创建隔离组织，支持跨站项目空间、多格式协同知识库、高清会议与 AI 项目经理。
 
           ### Downloads / 全平台客户端下载
 
@@ -588,11 +588,37 @@ jobs:
           > **Tip**: You can also install NebulaLoom as a **PWA** directly from your self-hosted web URL on iOS Safari, Android Chrome, or desktop browsers. See `docs/CLIENTS.md` for full installation and Apple signing/notarization instructions.
           EOF_NOTE
 
-      - name: Create or update GitHub Release
+      - name: Guard against overwriting an already-published official Release (Fail-Closed REST 404/200)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REL_JSON="$(mktemp)"
+          trap 'rm -f "$REL_JSON"' EXIT
+          HTTP_CODE="$(curl -sS -o "$REL_JSON" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")"
+          if [[ "${HTTP_CODE}" == "404" ]]; then
+            echo "Release ${RELEASE_TAG} does not exist yet (HTTP 404); safe to create candidate prerelease."
+          elif [[ "${HTTP_CODE}" == "200" ]]; then
+            IS_PRE="$(jq -er '.prerelease' "$REL_JSON")"
+            if [[ "${IS_PRE}" != "true" ]]; then
+              echo "ERROR: Official non-prerelease Release '${RELEASE_TAG}' already exists; refusing to overwrite published client assets." >&2
+              exit 1
+            fi
+          else
+            echo "ERROR: GitHub REST API release check failed with HTTP ${HTTP_CODE} (fail-closed)." >&2
+            exit 1
+          fi
+
+      - name: Create or update candidate GitHub Release (promoted to latest after both client & docker G5 gates pass)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: NebulaLoom ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
           files: release-dist/*
-          make_latest: true
+          prerelease: true
+          make_latest: false
