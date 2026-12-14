@@ -32,13 +32,13 @@
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; overflow-x: clip; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
       background-color: var(--bg);
       color: var(--text);
       line-height: 1.6;
-      overflow-x: hidden;
+      overflow-x: clip;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -138,6 +138,7 @@
       top: calc(100% + 8px);
       right: 0;
       width: 280px;
+      max-width: calc(100vw - 24px);
       max-height: 76vh;
       overflow-y: auto;
       padding: 8px;
@@ -262,10 +263,13 @@
       font-size: 0.82rem;
       font-weight: 600;
       margin-bottom: 22px;
+      max-width: 100%;
+      text-align: left;
     }
     .pill-dot {
       width: 8px;
       height: 8px;
+      flex-shrink: 0;
       border-radius: 50%;
       background: var(--success);
       box-shadow: 0 0 10px var(--success);
@@ -488,6 +492,8 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      min-width: 0;
+      max-width: 100%;
     }
     .tour-tab {
       text-align: left;
@@ -545,6 +551,7 @@
       background: #090f23;
       overflow: hidden;
       box-shadow: var(--shadow);
+      min-width: 0;
     }
     .tour-stage-media {
       position: relative;
@@ -831,6 +838,8 @@
       padding: 22px;
       margin-bottom: 24px;
       overflow-x: auto;
+      max-width: 100%;
+      min-width: 0;
     }
     .dual-paths {
       display: grid;
@@ -873,7 +882,7 @@
     .path-card h3 { font-size: 1rem; font-weight: 750; color: #fff; margin-bottom: 4px; }
     .path-card p { font-size: 0.82rem; color: var(--text-muted); line-height: 1.55; }
     @media (max-width: 960px) {
-      .calc-shell, .dual-paths { grid-template-columns: 1fr; }
+      .calc-shell, .dual-paths { grid-template-columns: minmax(0, 1fr); }
     }
 
     /* Footer */
@@ -895,16 +904,31 @@
 
     @media (max-width: 1020px) {
       .nav-links { display: none; }
-      .tour-shell { grid-template-columns: 1fr; }
+      .tour-shell { grid-template-columns: minmax(0, 1fr); }
       .tour-tabs { flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
       .tour-tab { min-width: 220px; flex-shrink: 0; }
-      .cluster-grid, .grid-3 { grid-template-columns: 1fr; }
+      .cluster-grid, .grid-3 { grid-template-columns: minmax(0, 1fr); }
       .metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 640px) {
+      .container { padding: 0 16px; }
+      .nav { gap: 8px; }
+      .brand { font-size: 0.96rem; gap: 7px; min-width: 0; }
+      .brand svg { width: 26px; height: 26px; flex-shrink: 0; }
+      .brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .nav-actions { gap: 6px; flex-shrink: 0; }
+      .lang-trigger { padding: 6px 8px; font-size: 0.76rem; gap: 4px; }
+      .nav-actions .btn-sm { padding: 6px 10px; font-size: 0.76rem; }
+      .btn { white-space: normal; text-align: center; }
+      .nav-actions .btn { white-space: nowrap; }
       .hero { padding: 44px 0 36px; }
       section { padding: 56px 0; }
-      .grid-2, .plugin-list { grid-template-columns: 1fr; }
+      .grid-2, .plugin-list { grid-template-columns: minmax(0, 1fr); }
+      .card, .cluster-card, .calc-panel, .path-card, .entry-card, .deploy-bar, .dl-meta { min-width: 0; max-width: 100%; }
+      .dl-meta code { word-break: break-all; }
+      .cinema-glow { inset: -16px 0 -20px; }
+      .cinema-bar { padding: 10px 12px; }
+      .fed-diagram { padding: 14px; }
       .nav-actions .hide-sm { display: none; }
       .cinema-controls { padding: 10px 12px; }
     }
@@ -1342,7 +1366,7 @@
             <rect x="20" y="38" width="250" height="174" rx="16" fill="url(#fed-node)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
             <text x="42" y="72" fill="#7dd3fc" font-size="12" font-family="ui-monospace,monospace" font-weight="700">SELF-HOSTED NODE</text>
             <text x="42" y="98" fill="#f8fafc" font-size="16" font-weight="700">home.alice.dev</text>
-            <text x="42" y="124" fill="#cbd5e1" font-size="12">@alice@home.alice.dev</text>
+            <!--email_off--><text x="42" y="124" fill="#cbd5e1" font-size="12"><tspan>@alice</tspan><tspan>&#64;</tspan><tspan>home.alice.dev</tspan></text><!--/email_off-->
             <text x="42" y="148" fill="#94a3b8" font-size="11.5">• Personal Docs &amp; OpenClaw</text>
             <text x="42" y="168" fill="#94a3b8" font-size="11.5">• Local PGlite / Own API Keys</text>
             <text x="42" y="190" fill="#34d399" font-size="11.5">● Ed25519 Signed Federation</text>
