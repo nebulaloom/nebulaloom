@@ -159,7 +159,7 @@ export function OpenClawView({
   const [showBridgeLogs, setShowBridgeLogs] = useState(false);
 
   const serverOrigin =
-    getActiveServerUrl() || (typeof window !== 'undefined' ? window.location.origin : 'https://test.nebulaloom.com');
+    getActiveServerUrl() || (typeof window !== 'undefined' ? window.location.origin : 'https://app.nebulaloom.com');
 
   const loadAll = async () => {
     setLoading(true);

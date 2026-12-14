@@ -93,7 +93,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: '零代码 AI 插件工坊', desc: '自然语言生成完整插件 · 连本机真实数据验收 · 一键热安装即用' },
     ],
     outroTitle: '10 秒云端建组织，或 1 分钟 Docker 私有自部署',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   'zh-TW': {
     brand: '星織 · NebulaLoom',
@@ -134,7 +134,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: '零程式碼 AI 外掛工坊', desc: '自然語言生成完整外掛 · 本機真實資料驗收 · 一鍵熱安裝即用' },
     ],
     outroTitle: '10 秒雲端建立組織，或 1 分鐘 Docker 私有自部署',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   ja: {
     brand: 'NebulaLoom',
@@ -175,7 +175,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: 'ノーコード AI プラグインスタジオ', desc: '自然言語で業務アプリ生成 · 実データ連携テスト · ワンクリック導入' },
     ],
     outroTitle: 'クラウドで 10 秒開始、または 1 分で自社 Docker 構築',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   ko: {
     brand: 'NebulaLoom',
@@ -216,7 +216,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: '노코드 AI 플러그인 스튜디오', desc: '자연어로 앱 자동 생성 · 실제 워크스페이스 데이터 테스트 · 원클릭 설치' },
     ],
     outroTitle: '클라우드 10초 시작 또는 1분 Docker 자체 호스팅',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   id: {
     brand: 'NebulaLoom',
@@ -257,7 +257,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: 'Studio Plugin AI Tanpa Kode', desc: 'Buat modul kerja dari teks alami · Uji data lokal nyata · Instal 1 klik' },
     ],
     outroTitle: 'Mulai di Cloud dalam 10 Detik, atau Self-Host Docker 1 Menit',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   hi: {
     brand: 'NebulaLoom',
@@ -298,7 +298,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: 'ज़ीरो-कोड AI प्लगइन स्टूडियो', desc: 'सामान्य भाषा से प्लगइन बनाएँ · लाइव लोकल डेटा जाँच · 1-क्लिक इंस्टॉल' },
     ],
     outroTitle: '10 सेकंड में क्लाउड वर्कस्पेस, या 1 मिनट में Docker सेल्फ़-होस्ट',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   ru: {
     brand: 'NebulaLoom',
@@ -339,7 +339,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: 'ИИ-студия плагинов без кода', desc: 'Создание модулей текстом · Проверка на реальных данных · Установка в 1 клик' },
     ],
     outroTitle: 'Облако за 10 секунд или свой Docker-сервер за 1 минуту',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
   en: {
     brand: 'NebulaLoom',
@@ -380,7 +380,7 @@ const LOCALE_CONFIG = {
       { key: 'studio', num: '06', title: 'Zero-Code AI Plugin Studio', desc: 'Generate plugins in plain English · Test with live local data · 1-click install' },
     ],
     outroTitle: 'Start on Cloud in 10s — or Self-Host with Docker in 1 Min',
-    outroSub: 'app.nebulaloom.com · test.nebulaloom.com · github.com/nebulaloom',
+    outroSub: 'app.nebulaloom.com · github.com/nebulaloom',
   },
 };
 
@@ -915,7 +915,6 @@ function buildOutroSlideHtml(cfg) {
     <h1>${escapeHtml(cfg.outroTitle)}</h1>
     <div class="urls">
       <div class="url-box primary">app.nebulaloom.com</div>
-      <div class="url-box">test.nebulaloom.com</div>
       <div class="url-box">hub.nebulaloom.com</div>
     </div>
     <div class="badge">${escapeHtml(cfg.badge)}</div>

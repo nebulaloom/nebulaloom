@@ -1038,7 +1038,7 @@ export function SettingsView({
                 setServerUrl(e.target.value);
                 setProbeResult(null);
               }}
-              placeholder={l('例如 https://test.nebulaloom.com', 'e.g. https://test.nebulaloom.com')}
+              placeholder={l('例如 https://app.nebulaloom.com', 'e.g. https://app.nebulaloom.com')}
               className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
             />
           </div>

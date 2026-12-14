@@ -3466,7 +3466,7 @@ function AuthenticatedWorkspaceApp() {
           </div>
         )}
 
-        {/* Public Demo Banner (shown only on public sandbox servers like test.nebulaloom.com) */}
+        {/* Public Demo Banner (shown only on public sandbox servers when enabled) */}
         {bootstrap.demoBanner && (
           <div className="px-3 sm:px-4 py-1.5 bg-indigo-950/60 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[11px] text-indigo-100 shrink-0">
             <div className="flex items-center gap-1.5 min-w-0 flex-1">

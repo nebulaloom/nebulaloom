@@ -50,7 +50,7 @@ NebulaLoom native Desktop and Mobile clients are **server-agnostic**:
 
 1. Launch **NebulaLoom**.
 2. On first launch, the **Server Connection Gate** opens automatically:
-   - Enter any self-hosted server URL (e.g., `https://nebulaloom.company.com`, `http://192.168.1.20:3100`, or `http://127.0.0.1:3100`), or tap **Official Demo Server (`https://test.nebulaloom.com`)**.
+   - Enter any self-hosted server URL (e.g., `https://nebulaloom.company.com`, `http://192.168.1.20:3100`, or `http://127.0.0.1:3100`), or tap **Official Cloud (`https://app.nebulaloom.com`)**.
    - Click **Test Health** to verify `/api/health` (displays version, authentication mode, enabled plugins, and latency).
    - Click **Save & Connect Server**.
 3. Sign in with your organization account (or enter directly if the server runs in Personal Zero-Config mode).

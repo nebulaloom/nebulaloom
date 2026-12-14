@@ -13,7 +13,7 @@
       },
       "serverUrl": {
         "type": "string",
-        "description": "Base URL of your NebulaLoom server (e.g. https://test.nebulaloom.com)"
+        "description": "Base URL of your NebulaLoom server (e.g. https://app.nebulaloom.com)"
       },
       "botToken": {
         "type": "string",
@@ -54,7 +54,7 @@
           "enabled": { "type": "boolean", "default": true },
           "serverUrl": {
             "type": "string",
-            "description": "Base URL of your NebulaLoom server (e.g. https://test.nebulaloom.com)"
+            "description": "Base URL of your NebulaLoom server (e.g. https://app.nebulaloom.com)"
           },
           "botToken": {
             "type": "string",
@@ -90,7 +90,7 @@
       "uiHints": {
         "channels.nebulaloom.serverUrl": {
           "label": "NebulaLoom Server URL",
-          "help": "你的 NebulaLoom 组织服务器地址，例如 https://test.nebulaloom.com"
+          "help": "你的 NebulaLoom 组织服务器地址，例如 https://app.nebulaloom.com"
         },
         "channels.nebulaloom.botToken": {
           "label": "Bot Token",

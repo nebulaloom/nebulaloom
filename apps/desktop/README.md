@@ -29,7 +29,7 @@ See [docs/CLIENTS.md](../../docs/CLIENTS.md) for full details and optional Apple
 
 ## Features
 
-- **Multi-Server Switcher**: Connect to `https://test.nebulaloom.com`, `http://127.0.0.1:3100`, or any private corporate self-hosted NebulaLoom instance with live `/api/health` probing.
+- **Multi-Server Switcher**: Connect to `https://app.nebulaloom.com`, `http://127.0.0.1:3100`, or any private corporate self-hosted NebulaLoom instance with live `/api/health` probing.
 - **Cross-Origin Token + WebSocket Auth**: Uses `Authorization: Bearer` headers and `/ws?token=` streams with full native media preview support.
 - **Full Workplace Suite**: Team IM, Knowledge Base (Rich Text / Word `.docx` / Univer Excel `.xlsx` / PDF), Approvals, Kanban Tasks, TyTalk Video Meetings, AI Harness & Plugin Studio.
 
