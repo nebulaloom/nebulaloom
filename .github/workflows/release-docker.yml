@@ -245,24 +245,23 @@ jobs:
           ' >/dev/null
 
           # Seed admin, project, doc, and real binary attachment with known SHA-256
-          COOKIE="${UNPACK}/cookie.txt"
-          curl -fsS -c "${COOKIE}" -H 'Content-Type: application/json' \
-            -d '{"username":"admin","password":"SmokeTestPassword!2026","displayName":"CI Admin","orgName":"CI Smoke Org"}' \
-            http://127.0.0.1:3199/api/auth/setup >/dev/null
+          TOKEN="$(curl -fsS -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"SmokeTestPassword!2026","displayName":"CI Admin"}' \
+            http://127.0.0.1:3199/api/auth/setup-admin | jq -er '.session.token')"
 
-          PROJ_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+          PROJ_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
             -d '{"name":"CI Multi-Arch Persistence Project"}' \
             http://127.0.0.1:3199/api/projects | jq -er '.project.id')"
 
-          DOC_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+          DOC_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
             -d '{"title":"CI Recreate Survival Doc","contentMd":"Verified across container recreation."}' \
-            http://127.0.0.1:3199/api/plugins/official.docs/actions/create_doc | jq -er '.doc.id')"
+            http://127.0.0.1:3199/api/plugins/official.docs/actions/create_doc | jq -er '.result.doc.id')"
 
           ATTACH_BIN="${UNPACK}/sentinel.bin"
           printf 'NEBULALOOM-CI-BLOB-SENTINEL-%s-%s\n' "${TAG}" "${{ matrix.arch }}" > "${ATTACH_BIN}"
           EXPECTED_BLOB_SHA="$(sha256sum "${ATTACH_BIN}" | awk '{print $1}')"
           ATTACH_B64="$(base64 -w0 "${ATTACH_BIN}")"
-          BLOB_ID="$(curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' \
+          BLOB_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
             -d "{\"filename\":\"sentinel.bin\",\"mimeType\":\"application/octet-stream\",\"dataBase64\":\"${ATTACH_B64}\"}" \
             http://127.0.0.1:3199/api/storage/upload | jq -er '.file.id')"
 
@@ -290,10 +289,10 @@ jobs:
           }
 
           # Verify project, doc, and attachment bytes survive recreation verbatim
-          curl -fsS -b "${COOKIE}" "http://127.0.0.1:3199/api/projects/${PROJ_ID}" | jq -e --arg id "${PROJ_ID}" '.project.id == $id' >/dev/null
-          curl -fsS -b "${COOKIE}" -H 'Content-Type: application/json' -d "{\"docId\":\"${DOC_ID}\"}" \
-            http://127.0.0.1:3199/api/plugins/official.docs/actions/get_doc | jq -e --arg id "${DOC_ID}" '.doc.id == $id' >/dev/null
-          DL_SHA="$(curl -fsS -b "${COOKIE}" "http://127.0.0.1:3199/api/storage/files/${BLOB_ID}" | sha256sum | awk '{print $1}')"
+          curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:3199/api/projects/${PROJ_ID}" | jq -e --arg id "${PROJ_ID}" '.project.id == $id' >/dev/null
+          curl -fsS -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' -d "{\"docId\":\"${DOC_ID}\"}" \
+            http://127.0.0.1:3199/api/plugins/official.docs/actions/get_doc | jq -e --arg id "${DOC_ID}" '.result.doc.id == $id' >/dev/null
+          DL_SHA="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:3199/api/storage/files/${BLOB_ID}" | sha256sum | awk '{print $1}')"
           [[ "${DL_SHA}" == "${EXPECTED_BLOB_SHA}" ]] || {
             echo "ERROR: Restored blob SHA-256 mismatch (${DL_SHA} != ${EXPECTED_BLOB_SHA})" >&2
             exit 1
@@ -302,10 +301,9 @@ jobs:
           # Verify documented container-local password reset CLI works in production image
           sudo docker exec nebulaloom-lite node packages/server/dist/reset-password.js \
             --username admin --password 'SmokeResetPass!2026' --no-force-change >/dev/null
-          NEW_COOKIE="${UNPACK}/cookie-reset.txt"
-          curl -fsS -c "${NEW_COOKIE}" -H 'Content-Type: application/json' \
+          curl -fsS -H 'Content-Type: application/json' \
             -d '{"username":"admin","password":"SmokeResetPass!2026"}' \
-            http://127.0.0.1:3199/api/auth/login | jq -e '.ok == true or .authenticated == true or .principal != null' >/dev/null
+            http://127.0.0.1:3199/api/auth/login | jq -e '.session.token != null and .session.principal != null' >/dev/null
 
           echo "SMOKE_OFFLINE_RECREATE_AND_RECOVERY_${{ matrix.arch }}=OK"
 
