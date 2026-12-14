@@ -83,6 +83,8 @@ const replaceRules = [
     rel: 'portal/index.html',
     rules: [
       [new RegExp(`(i18n-packs\\.js\\?v=)${VER_CORE}`, 'g'), `$1${version}`],
+      [new RegExp(`(const MEDIA_VER = ')${VER_CORE}(')`, 'g'), `$1${version}$2`],
+      [new RegExp(`(/(?:videos|screens)/[^"'?\\s]+\\?v=)${VER_CORE}`, 'g'), `$1${version}`],
       [new RegExp(`(let latestTag = ')${TAG_RE}(')`, 'g'), `$1${tag}$2`],
       [new RegExp(`(<span id="releaseBadge">NebulaLoom )${TAG_RE}`, 'g'), `$1${tag}`],
       [new RegExp(`(install-nebulaloom\\.sh --version )${TAG_RE}(?=[\\s<]|$)`, 'g'), `$1${tag}`],

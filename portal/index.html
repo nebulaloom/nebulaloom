@@ -1105,8 +1105,8 @@
               <div class="cinema-stage">
                 <video
                   id="demoVideo"
-                  src="/videos/demo-en.mp4"
-                  poster="/videos/poster-en.webp"
+                  src="/videos/demo-en.mp4?v=2.10.0"
+                  poster="/videos/poster-en.webp?v=2.10.0"
                   playsinline
                   muted
                   loop
@@ -1114,7 +1114,7 @@
                   preload="metadata"
                   crossorigin="anonymous"
                 >
-                  <track id="demoSubTrack" kind="subtitles" srclang="en" label="English" src="/videos/subs-en.vtt" default />
+                  <track id="demoSubTrack" kind="subtitles" srclang="en" label="English" src="/videos/subs-en.vtt?v=2.10.0" default />
                 </video>
               </div>
               <div class="cinema-controls">
@@ -1145,7 +1145,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                     <span data-i18n="cinema.fullscreen" data-zh="全屏" data-en="Fullscreen">全屏</span>
                   </button>
-                  <a id="downloadMp4Link" class="ctrl-btn" href="/videos/demo-en.mp4" download="NebulaLoom-Demo-1080p.mp4">
+                  <a id="downloadMp4Link" class="ctrl-btn" href="/videos/demo-en.mp4?v=2.10.0" download="NebulaLoom-Demo-1080p.mp4">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     <span data-i18n="cinema.downloadMp4" data-zh="下载 MP4" data-en="Download MP4">下载 MP4</span>
                   </a>
@@ -1252,7 +1252,7 @@
 
           <div class="tour-stage">
             <div class="tour-stage-media">
-              <img id="tourImg" src="/screens/en/workbench.webp" alt="NebulaLoom Workspace Preview" />
+              <img id="tourImg" src="/screens/en/workbench.webp?v=2.10.0" alt="NebulaLoom Workspace Preview" />
             </div>
             <div class="tour-stage-foot">
               <div class="tour-pills" id="tourPills"></div>
@@ -1776,7 +1776,8 @@
         video.removeAttribute('autoplay');
         video.pause();
       }
-      fetch('/videos/timeline.json')
+      const MEDIA_VER = '2.10.0';
+      fetch(`/videos/timeline.json?v=${MEDIA_VER}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((tl) => {
           if (tl && Array.isArray(tl.chapters) && tl.chapters.length > 0) {
@@ -1875,7 +1876,7 @@
         const opt = getOpt();
         const pack = getPack();
         const fileKey = TOUR_FILE_MAP[activeTour] || 'workbench';
-        const targetSrc = `/screens/${opt.media}/${fileKey}.webp`;
+        const targetSrc = `/screens/${opt.media}/${fileKey}.webp?v=${MEDIA_VER}`;
         if (tourImg.getAttribute('src') !== targetSrc) {
           tourImg.src = targetSrc;
         }
@@ -1940,9 +1941,9 @@
       function syncVideoMedia() {
         const opt = getOpt();
         const mediaLoc = opt.media;
-        const targetMp4 = `/videos/demo-${mediaLoc}.mp4`;
-        const targetPoster = `/videos/poster-${mediaLoc}.webp`;
-        const targetSub = `/videos/subs-${activeLocale}.vtt`;
+        const targetMp4 = `/videos/demo-${mediaLoc}.mp4?v=${MEDIA_VER}`;
+        const targetPoster = `/videos/poster-${mediaLoc}.webp?v=${MEDIA_VER}`;
+        const targetSub = `/videos/subs-${activeLocale}.vtt?v=${MEDIA_VER}`;
 
         if (downloadMp4Link) {
           downloadMp4Link.href = targetMp4;
