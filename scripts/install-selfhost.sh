@@ -14,7 +14,7 @@ DOMAIN=""
 BIND_HOST="127.0.0.1"
 PORT="3100"
 CONTAINER_NAME=""
-IMAGE="ghcr.io/nebulaloom/nebulaloom:v2.10.0"
+IMAGE="ghcr.io/nebulaloom/nebulaloom:v2.10.1"
 EXPECTED_VERSION=""
 OFFLINE_TAR=""
 DRY_RUN="false"
@@ -29,7 +29,7 @@ Usage: install-selfhost.sh [options]
   --bind <ip>                  Host bind IP (default: 127.0.0.1; use 0.0.0.0 only with --auth-mode team + firewall/TLS)
   --port <port>                HTTP port (default: 3100)
   --name <container>           Custom Docker container name (optional; auto-disambiguates if nebulaloom-lite is in use)
-  --image <image:tag>          Concrete versioned image tag (default: ghcr.io/nebulaloom/nebulaloom:v2.10.0, never :latest)
+  --image <image:tag>          Concrete versioned image tag (default: ghcr.io/nebulaloom/nebulaloom:v2.10.1, never :latest)
   --expected-version <semver>  Verify /api/ready reports this exact version (optional)
   --offline-tar <file>         Strict air-gapped install from local image tarball (ZERO network pulls)
   --force-reconfigure          Allow updating docker-compose.yml & upgrade script in an existing install dir (preserves .env)
@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
     --bind) BIND_HOST="${2:-127.0.0.1}"; shift 2 ;;
     --port) PORT="${2:-3100}"; shift 2 ;;
     --name) CONTAINER_NAME="${2:-}"; shift 2 ;;
-    --image) IMAGE="${2:-ghcr.io/nebulaloom/nebulaloom:v2.10.0}"; shift 2 ;;
+    --image) IMAGE="${2:-ghcr.io/nebulaloom/nebulaloom:v2.10.1}"; shift 2 ;;
     --expected-version) EXPECTED_VERSION="${2:-}"; shift 2 ;;
     --offline-tar) OFFLINE_TAR="${2:-}"; shift 2 ;;
     --force-reconfigure) FORCE_RECONFIGURE="true"; shift ;;

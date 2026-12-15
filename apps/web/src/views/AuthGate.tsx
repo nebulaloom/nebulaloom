@@ -29,7 +29,12 @@ import { ClientUpdateStrip } from '../components/ClientUpdateStrip';
 import { TurnstileWidget, isWebTurnstileSupported } from '../components/TurnstileWidget';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
 import { describeIntentForUser, type UserIntent } from '../lib/intent-router';
-import { getActiveServerProfile, getActiveServerUrl } from '../lib/server-connection';
+import {
+  nativeOAuthCoordinator,
+  type NativeOAuthSnapshot,
+  type OAuthProvider,
+} from '../lib/native-oauth';
+import { getActiveServerProfile, getActiveServerUrl, isNativeClient } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 
@@ -70,6 +75,7 @@ export function AuthGate({
   oauthProviders?: {
     google: boolean;
     github: boolean;
+    nativeHandoff?: boolean;
   };
   emailVerificationRequired?: boolean;
   onAuthenticated: () => void;
@@ -110,6 +116,11 @@ export function AuthGate({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
+  const [nativeOAuthSnap, setNativeOAuthSnap] = useState<NativeOAuthSnapshot>(() =>
+    nativeOAuthCoordinator.getSnapshot()
+  );
+  const [showManualOAuthCode, setShowManualOAuthCode] = useState(false);
+  const [manualOAuthCode, setManualOAuthCode] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [adaptiveChallengeRequired, setAdaptiveChallengeRequired] = useState(false);
@@ -150,23 +161,86 @@ export function AuthGate({
   const activeProfile = getActiveServerProfile();
   const activeUrl = getActiveServerUrl();
   const macDesktop = isMacDesktop();
+  const nativeClient = isNativeClient();
+  const serverSupportsNativeOAuth = oauthProviders?.nativeHandoff === true;
+  const nativeOAuthPending = nativeOAuthSnap.pending;
+  const nativeOAuthBusy =
+    nativeOAuthSnap.phase === 'initializing' || nativeOAuthSnap.phase === 'exchanging';
 
-  const buildOAuthStartUrl = (provider: 'google' | 'github') => {
-    const qs = new URLSearchParams();
-    if (isRegisterMode) {
-      if (orgMode === 'join' && inviteCode.trim()) {
-        qs.set('createOrg', 'false');
-      } else if (orgMode === 'create' && orgName.trim()) {
-        qs.set('orgName', orgName.trim());
-      } else if (orgMode === 'none') {
-        qs.set('createOrg', 'false');
+  useEffect(() => {
+    if (!nativeClient) return;
+    nativeOAuthCoordinator.ensureNativeListeners();
+    const unsubSnap = nativeOAuthCoordinator.subscribeSnapshot((snap) => {
+      setNativeOAuthSnap(snap);
+      if (snap.error) {
+        setError(snap.error);
       }
-    } else if (inviteCode.trim()) {
-      qs.set('createOrg', 'false');
+      if (snap.phase === 'completed' || snap.phase === 'idle') {
+        setShowManualOAuthCode(false);
+        setManualOAuthCode('');
+      }
+    });
+    void nativeOAuthCoordinator.checkBufferedCallbacks();
+    return () => {
+      unsubSnap();
+    };
+  }, [nativeClient]);
+
+  const getOAuthSignupParams = () => {
+    let createOrg = true;
+    let chosenOrgName: string | undefined;
+    let effectiveInvite: string | undefined;
+    const trimmedInvite = inviteCode.trim() || undefined;
+    if (isRegisterMode) {
+      if (orgMode === 'join' && trimmedInvite) {
+        createOrg = false;
+        effectiveInvite = trimmedInvite;
+      } else if (orgMode === 'create') {
+        createOrg = true;
+        if (orgName.trim()) chosenOrgName = orgName.trim();
+      } else if (orgMode === 'none') {
+        createOrg = false;
+      }
+    } else if (trimmedInvite) {
+      createOrg = false;
+      effectiveInvite = trimmedInvite;
     }
+    return { createOrg, orgName: chosenOrgName, inviteCode: effectiveInvite };
+  };
+
+  const buildOAuthStartUrl = (provider: OAuthProvider) => {
+    const { createOrg, orgName: chosenOrgName, inviteCode: effectiveInvite } = getOAuthSignupParams();
+    const qs = new URLSearchParams();
+    if (!createOrg) qs.set('createOrg', 'false');
+    if (chosenOrgName) qs.set('orgName', chosenOrgName);
+    if (effectiveInvite) qs.set('inviteCode', effectiveInvite);
     const base = resolveApiUrl(`/api/auth/oauth/${provider}`);
     const query = qs.toString();
     return query ? `${base}?${query}` : base;
+  };
+
+  const handleStartNativeOAuth = async (provider: OAuthProvider) => {
+    setError('');
+    setInfoMsg('');
+    setShowManualOAuthCode(false);
+    setManualOAuthCode('');
+    await nativeOAuthCoordinator.start({
+      provider,
+      ...getOAuthSignupParams(),
+    });
+  };
+
+  const handleCancelNativeOAuth = () => {
+    setShowManualOAuthCode(false);
+    setManualOAuthCode('');
+    setError('');
+    nativeOAuthCoordinator.invalidate('cancelled');
+  };
+
+  const handleManualNativeOAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    await nativeOAuthCoordinator.submitManualCode(manualOAuthCode);
   };
 
   const handleVerifyEmailSubmit = async (e: React.FormEvent) => {
@@ -617,44 +691,173 @@ export function AuthGate({
             {/* 1-Click Google & GitHub OAuth Buttons */}
             {hasOAuth && (
               <div className="mb-4 space-y-2.5">
+                {nativeClient && nativeOAuthPending && (
+                  <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/35 px-3.5 py-3 text-xs space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-indigo-100">
+                          {l(
+                            `正在系统浏览器中完成 ${nativeOAuthPending.provider === 'google' ? 'Google' : 'GitHub'} 登录…`,
+                            `Finishing ${nativeOAuthPending.provider === 'google' ? 'Google' : 'GitHub'} sign-in in your browser…`
+                          )}
+                        </div>
+                        <div className="text-[11px] text-indigo-200/80 mt-0.5 leading-relaxed">
+                          {l(
+                            '授权完成后将自动切回星织客户端并进入工作台，无需留在网页端。',
+                            'You will be returned directly to NebulaLoom once authorization completes.'
+                          )}
+                        </div>
+                        {nativeOAuthSnap.storageWarning && (
+                          <div className="text-[11px] text-amber-300 mt-1 leading-relaxed">
+                            {l(
+                              '提示：当前系统存储受限，登录期间请保持星织客户端运行，勿强制关闭。',
+                              'Note: local storage is restricted; please keep NebulaLoom open until sign-in completes.'
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {nativeOAuthSnap.canRetryExchange && (
+                        <button
+                          type="button"
+                          disabled={nativeOAuthBusy}
+                          onClick={() => void nativeOAuthCoordinator.retryLastExchange()}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          {l('重试完成登录', 'Retry Sign-In')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void nativeOAuthCoordinator.reopenBrowser()}
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        {l('重新打开浏览器', 'Reopen Browser')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualOAuthCode((v) => !v)}
+                        className="px-2.5 py-1.5 rounded-lg border border-indigo-500/30 bg-slate-950/60 hover:bg-slate-900 text-indigo-200 text-[11px] cursor-pointer"
+                      >
+                        {l('未自动跳回？粘贴登录码', 'Paste Login Code')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelNativeOAuth}
+                        className="ml-auto px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 text-[11px] cursor-pointer"
+                      >
+                        {l('取消', 'Cancel')}
+                      </button>
+                    </div>
+                    {showManualOAuthCode && (
+                      <form onSubmit={handleManualNativeOAuthSubmit} className="flex items-center gap-1.5 pt-1">
+                        <input
+                          type="text"
+                          value={manualOAuthCode}
+                          onChange={(e) => setManualOAuthCode(e.target.value)}
+                          placeholder={l('粘贴浏览器中的一次性登录码', 'Paste one-time code from browser')}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-mono text-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={nativeOAuthBusy || !manualOAuthCode.trim()}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          {l('确认', 'Verify')}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+                {nativeClient && !serverSupportsNativeOAuth && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-200/90 leading-relaxed">
+                    {l(
+                      '当前连接的服务端尚未升级至 v2.10.1+，暂不支持客户端第三方登录自动回跳，请先使用邮箱/密码登录或升级服务端。',
+                      'This server version does not yet support native app OAuth return (requires v2.10.1+). Please sign in with email/password or upgrade the server.'
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2">
-                  {oauthProviders?.google && (
-                    <a
-                      href={buildOAuthStartUrl('google')}
-                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
-                    >
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                          fill="#4285F4"
-                          d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.4 14.33A7.22 7.22 0 0 1 5.02 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l4-3.09Z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l4 3.09A7.16 7.16 0 0 1 12 4.77Z"
-                        />
-                      </svg>
-                      <span>Google</span>
-                    </a>
-                  )}
-                  {oauthProviders?.github && (
-                    <a
-                      href={buildOAuthStartUrl('github')}
-                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
-                    >
-                      <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.07.78 2.16v3.2c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
-                      </svg>
-                      <span>GitHub</span>
-                    </a>
-                  )}
+                  {oauthProviders?.google &&
+                    (nativeClient ? (
+                      <button
+                        type="button"
+                        disabled={nativeOAuthBusy || busy || !serverSupportsNativeOAuth}
+                        onClick={() => void handleStartNativeOAuth('google')}
+                        className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-slate-100 transition cursor-pointer"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.4 14.33A7.22 7.22 0 0 1 5.02 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l4-3.09Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l4 3.09A7.16 7.16 0 0 1 12 4.77Z"
+                          />
+                        </svg>
+                        <span>Google</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={buildOAuthStartUrl('google')}
+                        className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.4 14.33A7.22 7.22 0 0 1 5.02 12c0-.81.14-1.6.38-2.33V6.58H1.4A12 12 0 0 0 0 12c0 1.94.46 3.77 1.4 5.42l4-3.09Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.58l4 3.09A7.16 7.16 0 0 1 12 4.77Z"
+                          />
+                        </svg>
+                        <span>Google</span>
+                      </a>
+                    ))}
+                  {oauthProviders?.github &&
+                    (nativeClient ? (
+                      <button
+                        type="button"
+                        disabled={nativeOAuthBusy || busy || !serverSupportsNativeOAuth}
+                        onClick={() => void handleStartNativeOAuth('github')}
+                        className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-slate-100 transition cursor-pointer"
+                      >
+                        <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.07.78 2.16v3.2c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+                        </svg>
+                        <span>GitHub</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={buildOAuthStartUrl('github')}
+                        className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-100 transition"
+                      >
+                        <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.07.78 2.16v3.2c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+                        </svg>
+                        <span>GitHub</span>
+                      </a>
+                    ))}
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-slate-500">
                   <div className="h-px flex-1 bg-slate-800" />

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import type { Context, Hono } from 'hono';
@@ -53,7 +53,7 @@ export interface AuthOAuthMailDeps {
 export interface AuthProvidersRuntime {
   loadConfig: (force?: boolean) => Promise<AuthProvidersStoredConfig>;
   getPublicCapabilities: () => {
-    providers: { google: boolean; github: boolean };
+    providers: { google: boolean; github: boolean; nativeHandoff: boolean };
     emailVerificationRequired: boolean;
     mailConfigured: boolean;
   };
@@ -304,9 +304,51 @@ export function registerAuthOAuthAndMailRoutes(
     customMailSender,
   } = deps;
 
-  const stateSecret = createHmac('sha256', kernel.instanceFingerprint)
-    .update('nebulaloom-oauth-state-v1')
-    .digest();
+  // High-entropy persistent root secret backed by NEBULALOOM_OAUTH_SECRET or atomic Vault create-if-absent.
+  // NEVER derived from public instanceFingerprint; NEVER falls back to ephemeral in-memory keys on Vault outage.
+  const VAULT_OAUTH_CRYPTO_ROOT_KEY = 'oauth_crypto_root_v1';
+  class OAuthCryptoUnavailableError extends Error {
+    constructor(message = 'OAuth 安全密钥存储暂不可用，请稍后重试') {
+      super(message);
+      this.name = 'OAuthCryptoUnavailableError';
+    }
+  }
+  let cachedCryptoKeys: { stateSecret: Buffer; handoffEncRoot: Buffer } | null = null;
+  let cryptoKeysPromise: Promise<{ stateSecret: Buffer; handoffEncRoot: Buffer }> | null = null;
+
+  const getOAuthCryptoKeys = async (): Promise<{ stateSecret: Buffer; handoffEncRoot: Buffer }> => {
+    if (cachedCryptoKeys) return cachedCryptoKeys;
+    if (cryptoKeysPromise) return cryptoKeysPromise;
+    cryptoKeysPromise = (async () => {
+      let rawRoot = (process.env.NEBULALOOM_OAUTH_SECRET ?? '').trim();
+      if (rawRoot.length < 32) {
+        try {
+          rawRoot = await kernel.vault.getOrCreateSecret(
+            'core',
+            VAULT_OAUTH_CRYPTO_ROOT_KEY,
+            () => randomBytes(32).toString('hex')
+          );
+        } catch {
+          throw new OAuthCryptoUnavailableError('OAuth 安全密钥存储暂不可用，请稍后重试');
+        }
+      }
+      if (!rawRoot || rawRoot.length < 32) {
+        throw new OAuthCryptoUnavailableError('OAuth 安全根密钥长度不足或无效');
+      }
+      const rootBuf = Buffer.from(rawRoot, 'utf8');
+      const keys = {
+        stateSecret: createHmac('sha256', rootBuf).update('nebulaloom-oauth-state-v2').digest(),
+        handoffEncRoot: createHmac('sha256', rootBuf)
+          .update('nebulaloom-oauth-native-enc-root-v2')
+          .digest(),
+      };
+      cachedCryptoKeys = keys;
+      return keys;
+    })().finally(() => {
+      cryptoKeysPromise = null;
+    });
+    return cryptoKeysPromise;
+  };
 
   const readEnvDefaults = (): AuthProvidersStoredConfig => {
     const gId = (process.env.NEBULALOOM_OAUTH_GOOGLE_CLIENT_ID ?? '').trim();
@@ -395,6 +437,7 @@ export function registerAuthOAuthAndMailRoutes(
       providers: {
         google: Boolean(cfg.googleEnabled && cfg.googleClientId && cfg.googleClientSecret),
         github: Boolean(cfg.githubEnabled && cfg.githubClientId && cfg.githubClientSecret),
+        nativeHandoff: true,
       },
       mailConfigured: mailReady,
       emailVerificationRequired: Boolean(cfg.requireEmailVerification && mailReady),
@@ -480,29 +523,53 @@ export function registerAuthOAuthAndMailRoutes(
     }
   };
 
-  const signState = (payload: Record<string, unknown>): string => {
+  const signState = async (payload: Record<string, unknown>): Promise<string> => {
+    const { stateSecret } = await getOAuthCryptoKeys();
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
     const sig = createHmac('sha256', stateSecret).update(encoded).digest('base64url');
     return `${encoded}.${sig}`;
   };
 
-  const verifyState = (raw: string): Record<string, unknown> | null => {
-    const parts = raw.split('.');
-    if (parts.length !== 2) return null;
-    const [encoded, sig] = parts as [string, string];
-    const expected = createHmac('sha256', stateSecret).update(encoded).digest('base64url');
-    const a = Buffer.from(sig, 'utf8');
-    const b = Buffer.from(expected, 'utf8');
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  const verifyState = async (raw: string): Promise<Record<string, unknown> | null> => {
     try {
+      if (!raw || raw.length > 4096) return null;
+      const parts = raw.split('.');
+      if (parts.length !== 2) return null;
+      const [encoded, sig] = parts as [string, string];
+      const { stateSecret } = await getOAuthCryptoKeys();
+      const expected = createHmac('sha256', stateSecret).update(encoded).digest('base64url');
+      const a = Buffer.from(sig, 'utf8');
+      const b = Buffer.from(expected, 'utf8');
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
       const obj = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<
         string,
         unknown
       >;
       if (typeof obj.exp === 'number' && obj.exp < Date.now()) return null;
       return obj;
-    } catch {
+    } catch (err) {
+      if (err instanceof OAuthCryptoUnavailableError) throw err;
       return null;
+    }
+  };
+
+  const constantTimeEqualUtf8 = (left: string, right: string): boolean => {
+    const a = Buffer.from(left, 'utf8');
+    const b = Buffer.from(right, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  };
+
+  const sanitizeSameOriginReturnTo = (raw: string | undefined, origin: string): string => {
+    const candidate = (raw ?? '').trim();
+    if (!candidate || !candidate.startsWith('/') || candidate.startsWith('//')) return '/';
+    try {
+      const base = new URL(origin);
+      const resolved = new URL(candidate, base);
+      if (resolved.origin !== base.origin) return '/';
+      return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    } catch {
+      return '/';
     }
   };
 
@@ -578,7 +645,625 @@ export function registerAuthOAuthAndMailRoutes(
     }
   });
 
-  // ==================== 2. Google & GitHub OAuth 2.0 Flows ====================
+  // ==================== 2. Google & GitHub OAuth 2.0 Flows (Web + Native App Handoff) ====================
+
+  const sha256Base64Url = (input: string): string =>
+    createHash('sha256').update(input, 'utf8').digest('base64url');
+
+  const deriveHandoffKey = async (handoffId: string): Promise<Buffer> => {
+    const { handoffEncRoot } = await getOAuthCryptoKeys();
+    return createHmac('sha256', handoffEncRoot).update(`v2:${handoffId}`).digest();
+  };
+
+  const encryptHandoffPayload = async (
+    payloadJson: string,
+    handoffId: string,
+    codeChallenge: string
+  ): Promise<string> => {
+    const key = await deriveHandoffKey(handoffId);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+    cipher.setAAD(Buffer.from(`v2:${handoffId}:${codeChallenge}`, 'utf8'));
+    const encrypted = Buffer.concat([cipher.update(payloadJson, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `v2.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+  };
+
+  const decryptHandoffPayload = async (
+    blob: string,
+    handoffId: string,
+    codeChallenge: string
+  ): Promise<string | null> => {
+    try {
+      const parts = blob.split('.');
+      if (parts.length !== 4 || parts[0] !== 'v2') return null;
+      const [, ivB64, tagB64, ctB64] = parts as [string, string, string, string];
+      const iv = Buffer.from(ivB64, 'base64url');
+      const tag = Buffer.from(tagB64, 'base64url');
+      const ct = Buffer.from(ctB64, 'base64url');
+      if (iv.length !== 12 || tag.length !== 16 || ct.length === 0) return null;
+      const key = await deriveHandoffKey(handoffId);
+      const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+      decipher.setAAD(Buffer.from(`v2:${handoffId}:${codeChallenge}`, 'utf8'));
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ct), decipher.final()]);
+      return plain.toString('utf8');
+    } catch {
+      return null;
+    }
+  };
+
+  const escapeHtml = (raw: string): string =>
+    raw
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const buildNativeReturnUrl = (
+    returnMode: string,
+    loopbackPort: number | null,
+    params: Record<string, string>
+  ): string | null => {
+    const qs = new URLSearchParams(params).toString();
+    if (returnMode === 'loopback') {
+      const port = Number(loopbackPort);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+      return `http://127.0.0.1:${port}/oauth/callback?${qs}`;
+    }
+    if (returnMode === 'deeplink') {
+      return `nebulaloom://oauth/callback?${qs}`;
+    }
+    return null;
+  };
+
+  const renderNativeOAuthBridgeResponse = (
+    c: Context,
+    opts: {
+      ok: boolean;
+      provider?: string;
+      returnMode?: string;
+      loopbackPort?: number | null;
+      returnUrl?: string | null;
+      manualCode?: string | null;
+      userLabel?: string | null;
+      error?: string | null;
+    }
+  ): Response => {
+    const nonce = randomBytes(16).toString('base64');
+    const providerTitle =
+      opts.provider === 'google' ? 'Google' : opts.provider === 'github' ? 'GitHub' : 'OAuth';
+    const isDesktop = opts.returnMode === 'loopback';
+    const validPort =
+      isDesktop &&
+      Number.isInteger(Number(opts.loopbackPort)) &&
+      Number(opts.loopbackPort) >= 1024 &&
+      Number(opts.loopbackPort) <= 65535
+        ? Number(opts.loopbackPort)
+        : null;
+    const title = opts.ok
+      ? `${providerTitle} 授权已完成 — 返回星织客户端`
+      : `${providerTitle} 登录未完成 — 星织客户端`;
+    const heading = opts.ok
+      ? `${providerTitle} 授权已完成，正在通知星织${isDesktop ? '桌面端' : ' App'}…`
+      : `${providerTitle} 登录未完成`;
+    const subtext = opts.ok
+      ? opts.userLabel
+        ? `已验证账号：${opts.userLabel}。请在星织客户端中完成登录确认；如未自动切回前台，可点击下方按钮或复制一次性登录码。`
+        : '如未自动切回客户端，请点击下方按钮或复制一次性登录码。'
+      : opts.error || '登录请求已取消或过期，请返回星织客户端重试。';
+    const safeReturnUrl = opts.returnUrl || '';
+    const safeManualCode = opts.manualCode || '';
+    const safeJsTarget = JSON.stringify(safeReturnUrl)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e');
+    const connectSrc = validPort ? `http://127.0.0.1:${validPort}` : "'none'";
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>${escapeHtml(title)}</title>
+  <style nonce="${nonce}">
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 24px; background: radial-gradient(circle at top, #1e1b4b 0%, #020617 65%);
+      color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%; max-width: 440px; border-radius: 20px; padding: 28px 24px;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.2);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); text-align: center;
+    }
+    .badge {
+      width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 16px;
+      display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 700;
+      background: ${opts.ok ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)'};
+      color: ${opts.ok ? '#34d399' : '#fb7185'};
+      border: 1px solid ${opts.ok ? 'rgba(52, 211, 153, 0.35)' : 'rgba(251, 113, 133, 0.35)'};
+    }
+    h1 { margin: 0 0 10px; font-size: 19px; line-height: 1.4; color: #f8fafc; }
+    p { margin: 0 0 20px; font-size: 13.5px; line-height: 1.65; color: #94a3b8; word-break: break-word; }
+    .status-note {
+      margin: 0 0 16px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px;
+      background: rgba(79, 70, 229, 0.14); border: 1px solid rgba(99, 102, 241, 0.32); color: #c7d2fe;
+      display: none;
+    }
+    .status-note.show { display: block; }
+    .status-note.ok {
+      background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.35); color: #a7f3d0;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; width: 100%;
+      padding: 12px 18px; border-radius: 12px; font-size: 14px; font-weight: 600;
+      text-decoration: none; cursor: pointer; border: none;
+      background: #4f46e5; color: #ffffff; transition: background 0.15s;
+    }
+    .btn:hover { background: #6366f1; }
+    details {
+      margin-top: 16px; text-align: left; border-radius: 12px; padding: 10px 12px;
+      background: rgba(2, 6, 23, 0.72); border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    summary { cursor: pointer; font-size: 12px; color: #94a3b8; user-select: none; }
+    .code-row { margin-top: 10px; display: flex; gap: 8px; }
+    .code-input {
+      flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #0f172a; color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .copy-btn {
+      padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(99, 102, 241, 0.45);
+      background: rgba(79, 70, 229, 0.2); color: #c7d2fe; font-size: 12px; font-weight: 600;
+      cursor: pointer; white-space: nowrap;
+    }
+    .hint { margin-top: 14px; font-size: 11.5px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${opts.ok ? '✓' : '!'}</div>
+    <h1 id="bridgeHeading">${escapeHtml(heading)}</h1>
+    <p id="bridgeSubtext">${escapeHtml(subtext)}</p>
+    <div id="statusNote" class="status-note"></div>
+    ${safeReturnUrl ? `<a id="returnBtn" class="btn" href="${escapeHtml(safeReturnUrl)}">${opts.ok ? `返回星织${isDesktop ? '桌面端' : ' App'}完成登录` : `返回星织${isDesktop ? '桌面端' : ' App'}`}</a>` : ''}
+    ${safeManualCode ? `<details id="manualDetails">
+      <summary>未自动跳转？展开复制一次性登录码（120 秒内有效）</summary>
+      <div class="code-row">
+        <input id="manualCode" class="code-input" readonly value="${escapeHtml(safeManualCode)}" />
+        <button id="copyBtn" type="button" class="copy-btn">复制</button>
+      </div>
+    </details>` : ''}
+    <div class="hint">NebulaLoom · 星织安全客户端授权通道（此页面不会在浏览器中保留登录状态）</div>
+  </div>
+  <script nonce="${nonce}">
+    (function () {
+      var target = ${safeJsTarget};
+      var isDesktop = ${isDesktop ? 'true' : 'false'};
+      var statusNote = document.getElementById('statusNote');
+      var manualDetails = document.getElementById('manualDetails');
+      if (target) {
+        if (isDesktop && typeof fetch === 'function') {
+          var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+          var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
+          fetch(target, {
+            method: 'GET',
+            mode: 'cors',
+            credentials: 'omit',
+            headers: { Accept: 'application/json' },
+            signal: ctrl ? ctrl.signal : undefined
+          }).then(function (res) {
+            if (timer) clearTimeout(timer);
+            if (!res.ok) throw new Error('loopback_status_' + res.status);
+            if (statusNote) {
+              statusNote.className = 'status-note show ok';
+              statusNote.textContent = '已自动送达星织桌面端，请切回客户端查看并安全关闭此标签页。';
+            }
+          }).catch(function () {
+            if (timer) clearTimeout(timer);
+            if (manualDetails) manualDetails.open = true;
+            if (statusNote) {
+              statusNote.className = 'status-note show';
+              statusNote.textContent = '未能自动连接本机桌面端，请点击上方按钮或复制下方一次性登录码粘贴到桌面端。';
+            }
+          });
+        } else if (!isDesktop) {
+          setTimeout(function () {
+            try { window.location.href = target; } catch (e) {}
+          }, 60);
+        }
+      }
+      var copyBtn = document.getElementById('copyBtn');
+      var codeInput = document.getElementById('manualCode');
+      if (copyBtn && codeInput) {
+        copyBtn.addEventListener('click', function () {
+          codeInput.focus();
+          codeInput.select();
+          var val = codeInput.value;
+          var fallbackCopy = function () {
+            var ok = false;
+            try { ok = Boolean(document.execCommand('copy')); } catch (e) { ok = false; }
+            copyBtn.textContent = ok ? '已复制' : '请手动复制';
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(val).then(function () {
+              copyBtn.textContent = '已复制';
+            }).catch(fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+    const csp = [
+      "default-src 'none'",
+      `script-src 'nonce-${nonce}'`,
+      `style-src 'nonce-${nonce}'`,
+      `connect-src ${connectSrc}`,
+      "base-uri 'none'",
+      "frame-ancestors 'none'",
+      "form-action 'none'",
+    ].join('; ');
+    return c.html(html, 200, {
+      'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+      Pragma: 'no-cache',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': csp,
+    });
+  };
+
+  const nativeOAuthRateMap = new Map<string, { count: number; resetAt: number }>();
+  const checkNativeOAuthRateLimit = (c: Context, bucket: string, maxPerMin: number): boolean => {
+    const ip = (
+      c.req.header('cf-connecting-ip') ||
+      c.req.header('x-forwarded-for')?.split(',')[0] ||
+      c.req.header('x-real-ip') ||
+      'unknown'
+    ).trim();
+    const key = `${bucket}:${ip}`;
+    const now = Date.now();
+    if (nativeOAuthRateMap.size > 2000) {
+      for (const [k, v] of nativeOAuthRateMap) {
+        if (v.resetAt <= now) nativeOAuthRateMap.delete(k);
+      }
+    }
+    const cur = nativeOAuthRateMap.get(key);
+    if (!cur || cur.resetAt <= now) {
+      nativeOAuthRateMap.set(key, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (cur.count >= maxPerMin) return false;
+    cur.count += 1;
+    return true;
+  };
+
+  interface VerifiedOAuthHandoffPayload {
+    profile: {
+      providerUserId: string;
+      email: string;
+      emailVerified: boolean;
+      displayName: string;
+      avatarUrl?: string;
+      preferredUsername?: string;
+    };
+    inviteCode?: string;
+    orgName?: string;
+    createOrg: boolean;
+  }
+
+  app.post('/api/auth/oauth/native/init', async (c) => {
+    try {
+      if (!checkNativeOAuthRateLimit(c, 'init', 30)) {
+        return c.json({ error: '请求过于频繁，请稍后再试' }, 429, { 'Retry-After': '30' });
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        provider?: string;
+        codeChallenge?: string;
+        returnMode?: string;
+        loopbackPort?: number;
+        inviteCode?: string;
+        orgName?: string;
+        createOrg?: boolean;
+      };
+      const provider = String(body.provider ?? '').trim().toLowerCase();
+      if (provider !== 'google' && provider !== 'github') {
+        return c.json({ error: '不支持的第三方登录提供商' }, 400);
+      }
+      const codeChallenge = String(body.codeChallenge ?? '').trim();
+      if (!/^[A-Za-z0-9_-]{43}$/.test(codeChallenge)) {
+        return c.json({ error: '无效的 PKCE S256 校验参数（codeChallenge 必须为 43 位 Base64URL）' }, 400);
+      }
+      const returnMode = String(body.returnMode ?? '').trim().toLowerCase();
+      if (returnMode !== 'loopback' && returnMode !== 'deeplink') {
+        return c.json({ error: '不支持的客户端回调模式' }, 400);
+      }
+      let loopbackPort: number | null = null;
+      if (returnMode === 'loopback') {
+        const port = Number(body.loopbackPort);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+          return c.json({ error: '无效的本机回调端口' }, 400);
+        }
+        loopbackPort = port;
+      }
+
+      const cfg = await loadConfig();
+      if (provider === 'google' && (!cfg.googleEnabled || !cfg.googleClientId || !cfg.googleClientSecret)) {
+        return c.json({ error: 'Google 登录暂未配置' }, 400);
+      }
+      if (provider === 'github' && (!cfg.githubEnabled || !cfg.githubClientId || !cfg.githubClientSecret)) {
+        return c.json({ error: 'GitHub 登录暂未配置' }, 400);
+      }
+
+      // Ensure OAuth root secret is available before creating a handoff record
+      await getOAuthCryptoKeys();
+
+      const now = Date.now();
+      const expiresAt = now + 10 * 60_000;
+      const handoffId = randomBytes(24).toString('base64url');
+      const inviteCode =
+        typeof body.inviteCode === 'string' && body.inviteCode.trim()
+          ? body.inviteCode.trim().slice(0, 128)
+          : null;
+      const orgName =
+        typeof body.orgName === 'string' && body.orgName.trim()
+          ? body.orgName.trim().slice(0, 120)
+          : null;
+      const createOrg = body.createOrg === false ? false : true;
+
+      await kernel.db.coreQuery(
+        'DELETE FROM core_oauth_native_handoffs WHERE expires_at < $1',
+        [now]
+      );
+      await kernel.db.coreQuery(
+        `INSERT INTO core_oauth_native_handoffs
+         (handoff_id, provider, code_challenge, return_mode, loopback_port, invite_code, org_name, create_org, status, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)`,
+        [handoffId, provider, codeChallenge, returnMode, loopbackPort, inviteCode, orgName, createOrg, now, expiresAt]
+      );
+
+      const origin = resolvePublicOrigin(c);
+      const authorizeUrl = `${origin}/api/auth/oauth/${provider}?handoff=${encodeURIComponent(handoffId)}`;
+      return c.json(
+        {
+          ok: true,
+          handoffId,
+          authorizeUrl,
+          expiresInSec: 600,
+          exchangeWindowSec: 120,
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    } catch (err) {
+      if (err instanceof OAuthCryptoUnavailableError) {
+        return c.json(
+          { error: err.message, retryable: true },
+          503,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/api/auth/oauth/native/exchange', async (c) => {
+    type RedemptionState = 'not_started' | 'outcome_unknown' | 'consumed';
+    let redemptionState: RedemptionState = 'not_started';
+    try {
+      if (!checkNativeOAuthRateLimit(c, 'exchange', 30)) {
+        return c.json(
+          { error: '请求过于频繁，请稍后再试', retryable: true, consumed: false },
+          429,
+          { 'Retry-After': '30', 'Cache-Control': 'no-store' }
+        );
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        handoffId?: string;
+        code?: string;
+        codeVerifier?: string;
+      };
+      const handoffId = String(body.handoffId ?? '').trim();
+      const code = String(body.code ?? '').trim();
+      const codeVerifier = String(body.codeVerifier ?? '').trim();
+      if (
+        !/^[A-Za-z0-9_-]{16,64}$/.test(handoffId) ||
+        !/^[A-Za-z0-9_-]{32,128}$/.test(code) ||
+        !/^[A-Za-z0-9_-]{43,128}$/.test(codeVerifier)
+      ) {
+        return c.json(
+          { error: '客户端登录凭证格式无效，请重新发起登录', retryable: false, consumed: false },
+          400,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      // Verify OAuth crypto root key is ready BEFORE consuming the one-time credential!
+      await getOAuthCryptoKeys();
+
+      const codeChallenge = sha256Base64Url(codeVerifier);
+      const exchangeCodeHash = sha256Base64Url(code);
+      const now = Date.now();
+
+      // Transition to outcome_unknown right before issuing the atomic DB DELETE so uncertain DB failures NEVER claim consumed=false
+      redemptionState = 'outcome_unknown';
+      const rows = await kernel.db.coreQuery<{
+        provider: string;
+        encrypted_token: string | null;
+        code_challenge: string;
+        user_label: string | null;
+      }>(
+        `DELETE FROM core_oauth_native_handoffs
+          WHERE handoff_id = $1
+            AND status = 'ready'
+            AND code_challenge = $2
+            AND exchange_code_hash = $3
+            AND failed_attempts < 5
+            AND expires_at > $4
+          RETURNING provider, encrypted_token, code_challenge, user_label`,
+        [handoffId, codeChallenge, exchangeCodeHash, now]
+      );
+
+      const redeemed = rows[0];
+      if (!redeemed || !redeemed.encrypted_token) {
+        const bumped = await kernel.db
+          .coreQuery<{ failed_attempts: number }>(
+            `UPDATE core_oauth_native_handoffs
+                SET failed_attempts = failed_attempts + 1
+              WHERE handoff_id = $1 AND status = 'ready'
+              RETURNING failed_attempts`,
+            [handoffId]
+          )
+          .catch(() => [] as Array<{ failed_attempts: number }>);
+        if ((bumped[0]?.failed_attempts ?? 0) >= 5) {
+          await kernel.db
+            .coreQuery('DELETE FROM core_oauth_native_handoffs WHERE handoff_id = $1', [handoffId])
+            .catch(() => {});
+        }
+        return c.json(
+          { error: '登录凭证无效、已过期或已被使用，请重新登录', retryable: false },
+          400,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      // From this point on, the one-time handoff credential has been permanently consumed (at-most-once guarantee).
+      redemptionState = 'consumed';
+
+      const plainPayload = await decryptHandoffPayload(
+        redeemed.encrypted_token,
+        handoffId,
+        redeemed.code_challenge
+      );
+      if (!plainPayload) {
+        return c.json(
+          { error: '登录凭证校验失败，请重新登录', retryable: false, consumed: true },
+          400,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      let parsedPayload: VerifiedOAuthHandoffPayload;
+      try {
+        parsedPayload = JSON.parse(plainPayload) as VerifiedOAuthHandoffPayload;
+      } catch {
+        return c.json(
+          { error: '登录凭证解析失败，请重新登录', retryable: false, consumed: true },
+          400,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const idp = kernel.getIdentityProvider();
+      if (!idp.authenticateOrRegisterOAuth) {
+        return c.json(
+          { error: '当前服务器认证插件不支持 OAuth 登录', retryable: false, consumed: true },
+          400,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      // IdP side-effects execute AT MOST ONCE per claimed handoff, strictly after atomic single-use PKCE verification.
+      const redeemedProvider: 'google' | 'github' =
+        redeemed.provider === 'github' ? 'github' : 'google';
+      const authRes = await idp.authenticateOrRegisterOAuth({
+        provider: redeemedProvider,
+        ...parsedPayload.profile,
+        inviteCode: parsedPayload.inviteCode,
+        orgName: parsedPayload.orgName,
+        createOrg: parsedPayload.createOrg,
+      });
+
+      await kernel.audit
+        .record({
+          workspaceId: 'system',
+          actorId: authRes.session.principal.id || 'oauth-native',
+          actorType: 'user',
+          action: 'auth.oauth.native_exchange',
+          resource: redeemed.provider,
+          decision: 'allow',
+          metadata: { provider: redeemed.provider },
+        })
+        .catch(() => {});
+
+      return c.json(
+        {
+          ok: true,
+          provider: redeemed.provider,
+          userLabel: redeemed.user_label ?? undefined,
+          session: { token: authRes.session.token },
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    } catch (err) {
+      if (redemptionState === 'not_started') {
+        return c.json(
+          {
+            error:
+              err instanceof OAuthCryptoUnavailableError
+                ? err.message
+                : '服务端暂时繁忙，请点击重试完成登录',
+            retryable: true,
+            consumed: false,
+          },
+          503,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      if (redemptionState === 'outcome_unknown') {
+        return c.json(
+          {
+            error: '服务端处理异常，无法确认一次性登录凭证是否已消费，请重新发起登录',
+            retryable: false,
+            outcomeUnknown: true,
+          },
+          503,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      return c.json(
+        {
+          error: '登录凭证已消费，但账号登录未能完成，请重新发起登录',
+          retryable: false,
+          consumed: true,
+        },
+        500,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+  });
+
+  app.post('/api/auth/oauth/native/cancel', async (c) => {
+    try {
+      if (!checkNativeOAuthRateLimit(c, 'cancel', 60)) {
+        return c.json({ error: '请求过于频繁，请稍后再试' }, 429, { 'Retry-After': '15' });
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        handoffId?: string;
+        codeVerifier?: string;
+      };
+      const handoffId = String(body.handoffId ?? '').trim();
+      const codeVerifier = String(body.codeVerifier ?? '').trim();
+      if (/^[A-Za-z0-9_-]{16,64}$/.test(handoffId) && /^[A-Za-z0-9_-]{43,128}$/.test(codeVerifier)) {
+        const codeChallenge = sha256Base64Url(codeVerifier);
+        await kernel.db.coreQuery(
+          'DELETE FROM core_oauth_native_handoffs WHERE handoff_id = $1 AND code_challenge = $2',
+          [handoffId, codeChallenge]
+        );
+      }
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
 
   app.get('/api/auth/oauth/:provider', async (c) => {
     try {
@@ -589,35 +1274,94 @@ export function registerAuthOAuthAndMailRoutes(
       const cfg = await loadConfig();
       const origin = resolvePublicOrigin(c);
       const callbackUrl = `${origin}/api/auth/oauth/${provider}/callback`;
-      const inviteCode = c.req.query('inviteCode')?.trim() || '';
-      const orgName = c.req.query('orgName')?.trim() || '';
+      const handoffId = c.req.query('handoff')?.trim() || '';
+
+      let inviteCode = c.req.query('inviteCode')?.trim() || '';
+      let orgName = c.req.query('orgName')?.trim() || '';
       const createOrgRaw = c.req.query('createOrg');
-      const createOrg = createOrgRaw === 'false' || createOrgRaw === '0' ? false : true;
-      const returnToRaw = c.req.query('returnTo')?.trim() || '/';
-      const returnTo = returnToRaw.startsWith('/') && !returnToRaw.startsWith('//') ? returnToRaw : '/';
+      let createOrg = createOrgRaw === 'false' || createOrgRaw === '0' ? false : true;
+      const returnTo = sanitizeSameOriginReturnTo(c.req.query('returnTo'), origin);
+
+      const attemptId = randomBytes(8).toString('hex');
+
+      if (handoffId) {
+        if (!/^[A-Za-z0-9_-]{16,64}$/.test(handoffId)) {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: '客户端登录链接无效，请返回星织客户端重新发起登录。',
+          });
+        }
+        // Record latest active_attempt_id so stale browser tabs cannot interfere with newer attempts
+        const rows = await kernel.db.coreQuery<{
+          provider: string;
+          status: string;
+        }>(
+          `UPDATE core_oauth_native_handoffs
+              SET active_attempt_id = $1
+            WHERE handoff_id = $2
+              AND status = 'pending'
+              AND provider = $3
+              AND expires_at > $4
+            RETURNING provider, status`,
+          [attemptId, handoffId, provider, Date.now()]
+        );
+        if (!rows[0]) {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: '本次客户端登录会话已过期或已失效，请返回星织客户端重试。',
+          });
+        }
+      }
 
       const nonce = randomBytes(16).toString('hex');
-      const state = signState({
-        nonce,
-        provider,
-        inviteCode,
-        orgName,
-        createOrg,
-        returnTo,
-        exp: Date.now() + 10 * 60_000,
-      });
+      // For native handoffs, keep invite/org metadata strictly in DB (not duplicated in signed state)
+      const state = await signState(
+        handoffId
+          ? {
+              nonce,
+              attemptId,
+              provider,
+              handoffId,
+              exp: Date.now() + 10 * 60_000,
+            }
+          : {
+              nonce,
+              attemptId,
+              provider,
+              inviteCode,
+              orgName,
+              createOrg,
+              returnTo,
+              exp: Date.now() + 10 * 60_000,
+            }
+      );
 
       const isHttps = origin.startsWith('https://');
-      setCookie(c, OAUTH_STATE_COOKIE, state, {
+      const cookieOpts = {
         httpOnly: true,
-        sameSite: 'Lax',
+        sameSite: 'Lax' as const,
         secure: isHttps,
         path: '/',
         maxAge: 600,
-      });
+      };
+      // Per-attempt isolated CSRF cookie prevents concurrent tabs/reopens from clobbering each other
+      setCookie(c, `${OAUTH_STATE_COOKIE}_${attemptId}`, state, cookieOpts);
+      if (!handoffId) {
+        // Keep legacy cookie name populated for Web OAuth backward compatibility
+        setCookie(c, OAUTH_STATE_COOKIE, state, cookieOpts);
+      }
 
       if (provider === 'google') {
         if (!cfg.googleEnabled || !cfg.googleClientId || !cfg.googleClientSecret) {
+          if (handoffId) {
+            return renderNativeOAuthBridgeResponse(c, {
+              ok: false,
+              provider,
+              error: '当前服务端暂未启用 Google 登录',
+            });
+          }
           return c.redirect('/?authError=' + encodeURIComponent('Google 登录暂未配置'));
         }
         const params = new URLSearchParams({
@@ -632,6 +1376,13 @@ export function registerAuthOAuthAndMailRoutes(
       }
 
       if (!cfg.githubEnabled || !cfg.githubClientId || !cfg.githubClientSecret) {
+        if (handoffId) {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: '当前服务端暂未启用 GitHub 登录',
+          });
+        }
         return c.redirect('/?authError=' + encodeURIComponent('GitHub 登录暂未配置'));
       }
       const params = new URLSearchParams({
@@ -642,33 +1393,206 @@ export function registerAuthOAuthAndMailRoutes(
       });
       return c.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
     } catch (err) {
+      if (err instanceof OAuthCryptoUnavailableError) {
+        return c.text('OAuth 安全服务暂不可用，请稍后重试', 503, {
+          'Cache-Control': 'no-store',
+        });
+      }
       return handleError(c, err);
     }
   });
 
   app.get('/api/auth/oauth/:provider/callback', async (c) => {
     const provider = c.req.param('provider').toLowerCase();
-    const failRedirect = (msg: string) =>
-      c.redirect(`/?authError=${encodeURIComponent(msg)}`);
+    const stateParam = c.req.query('state')?.trim() || '';
+
+    // Unified strict validation BEFORE mutating any handoff state or deleting cookies
+    if (provider !== 'google' && provider !== 'github') {
+      return c.redirect(`/?authError=${encodeURIComponent('不支持的第三方登录提供商')}`);
+    }
+
+    let parsedState: Record<string, unknown> | null = null;
     try {
-      if (provider !== 'google' && provider !== 'github') {
-        return failRedirect('不支持的第三方登录提供商');
+      parsedState = stateParam ? await verifyState(stateParam) : null;
+    } catch (err) {
+      if (err instanceof OAuthCryptoUnavailableError) {
+        return c.text('OAuth 安全服务暂不可用，请稍后重试', 503, { 'Cache-Control': 'no-store' });
       }
+      parsedState = null;
+    }
+    if (!parsedState || parsedState.provider !== provider) {
+      return c.redirect(
+        `/?authError=${encodeURIComponent('OAuth 状态签名无效或已过期，请重试')}`
+      );
+    }
+
+    const attemptId =
+      typeof parsedState.attemptId === 'string' && /^[a-f0-9]{16}$/.test(parsedState.attemptId)
+        ? parsedState.attemptId
+        : '';
+    const nativeHandoffId =
+      typeof parsedState.handoffId === 'string' &&
+      /^[A-Za-z0-9_-]{16,64}$/.test(parsedState.handoffId)
+        ? parsedState.handoffId
+        : '';
+
+    const attemptCookieName = attemptId ? `${OAUTH_STATE_COOKIE}_${attemptId}` : OAUTH_STATE_COOKIE;
+    const attemptCookieVal = getCookie(c, attemptCookieName) || '';
+    const legacyCookieVal = !nativeHandoffId ? getCookie(c, OAUTH_STATE_COOKIE) || '' : '';
+    const matchedAttemptCookie =
+      Boolean(attemptCookieVal) && constantTimeEqualUtf8(attemptCookieVal, stateParam);
+    const matchedLegacyCookie =
+      Boolean(legacyCookieVal) && constantTimeEqualUtf8(legacyCookieVal, stateParam);
+
+    if (!matchedAttemptCookie && !matchedLegacyCookie) {
+      // Unverified CSRF callback: NEVER delete other cookies or mutate pending native handoffs!
+      if (nativeHandoffId) {
+        return renderNativeOAuthBridgeResponse(c, {
+          ok: false,
+          provider,
+          error: 'OAuth 浏览器安全校验未通过（请勿跨浏览器打开授权链接，请返回星织客户端重新发起登录）。',
+        });
+      }
+      return c.redirect(
+        `/?authError=${encodeURIComponent('OAuth 安全校验失败（state 不匹配或已过期），请重试')}`
+      );
+    }
+
+    // Consume ONLY the matched CSRF cookie(s) belonging to THIS exact attempt
+    if (matchedAttemptCookie) {
+      deleteCookie(c, attemptCookieName, { path: '/' });
+    }
+    if (!nativeHandoffId && matchedLegacyCookie) {
+      deleteCookie(c, OAUTH_STATE_COOKIE, { path: '/' });
+    }
+
+    let claimedNativeRow:
+      | {
+          code_challenge: string;
+          return_mode: string;
+          loopback_port: number | null;
+          invite_code: string | null;
+          org_name: string | null;
+          create_org: boolean;
+        }
+      | undefined;
+
+    const failResponse = async (msg: string): Promise<Response> => {
+      if (nativeHandoffId) {
+        try {
+          let row: { return_mode: string; loopback_port: number | null } | undefined;
+          if (claimedNativeRow && attemptId) {
+            // Only the attempt that owns `processing` may terminate its own processing row
+            const deleted = await kernel.db.coreQuery<{
+              return_mode: string;
+              loopback_port: number | null;
+            }>(
+              `DELETE FROM core_oauth_native_handoffs
+                WHERE handoff_id = $1
+                  AND status = 'processing'
+                  AND processing_attempt_id = $2
+                RETURNING return_mode, loopback_port`,
+              [nativeHandoffId, attemptId]
+            );
+            row = deleted[0] ?? {
+              return_mode: claimedNativeRow.return_mode,
+              loopback_port: claimedNativeRow.loopback_port,
+            };
+          } else if (attemptId) {
+            // Only the latest active_attempt_id may cancel a pending handoff (stale tabs CANNOT clobber newer tabs)
+            const deleted = await kernel.db.coreQuery<{
+              return_mode: string;
+              loopback_port: number | null;
+            }>(
+              `DELETE FROM core_oauth_native_handoffs
+                WHERE handoff_id = $1
+                  AND status = 'pending'
+                  AND provider = $2
+                  AND active_attempt_id = $3
+                RETURNING return_mode, loopback_port`,
+              [nativeHandoffId, provider, attemptId]
+            );
+            row = deleted[0];
+            if (!row) {
+              return renderNativeOAuthBridgeResponse(c, {
+                ok: false,
+                provider,
+                error: '该旧授权窗口已失效，请在新打开的授权窗口或星织客户端中继续登录。',
+              });
+            }
+          }
+          const returnUrl = row
+            ? buildNativeReturnUrl(row.return_mode, row.loopback_port, {
+                handoff: nativeHandoffId,
+                error: msg,
+              })
+            : null;
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            returnMode: row?.return_mode,
+            loopbackPort: row?.loopback_port,
+            returnUrl,
+            error: msg,
+          });
+        } catch {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: msg,
+          });
+        }
+      }
+      return c.redirect(`/?authError=${encodeURIComponent(msg)}`);
+    };
+
+    try {
       const errParam = c.req.query('error');
       if (errParam) {
-        return failRedirect(`授权已取消或失败：${errParam}`);
+        const cleanErr = errParam.slice(0, 120);
+        return await failResponse(`授权已取消或失败：${cleanErr}`);
       }
       const code = c.req.query('code')?.trim() || '';
-      const stateParam = c.req.query('state')?.trim() || '';
-      const cookieState = getCookie(c, OAUTH_STATE_COOKIE) || '';
-      deleteCookie(c, OAUTH_STATE_COOKIE, { path: '/' });
-
-      if (!code || !stateParam || !cookieState || stateParam !== cookieState) {
-        return failRedirect('OAuth 安全校验失败（state 不匹配或已过期），请重试');
+      if (!code) {
+        return await failResponse('未收到第三方授权码，请重试');
       }
-      const parsedState = verifyState(stateParam);
-      if (!parsedState || parsedState.provider !== provider) {
-        return failRedirect('OAuth 状态签名无效或已过期，请重试');
+
+      // Atomically claim exclusive ownership (pending -> processing) scoped to active_attempt_id BEFORE calling Google/GitHub
+      if (nativeHandoffId) {
+        if (!attemptId) {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: '授权尝试标识缺失，请返回星织客户端重新发起登录。',
+          });
+        }
+        const claimed = await kernel.db.coreQuery<{
+          code_challenge: string;
+          return_mode: string;
+          loopback_port: number | null;
+          invite_code: string | null;
+          org_name: string | null;
+          create_org: boolean;
+        }>(
+          `UPDATE core_oauth_native_handoffs
+              SET status = 'processing',
+                  processing_attempt_id = $1
+            WHERE handoff_id = $2
+              AND status = 'pending'
+              AND provider = $3
+              AND active_attempt_id = $1
+              AND expires_at > $4
+            RETURNING code_challenge, return_mode, loopback_port, invite_code, org_name, create_org`,
+          [attemptId, nativeHandoffId, provider, Date.now()]
+        );
+        claimedNativeRow = claimed[0];
+        if (!claimedNativeRow) {
+          return renderNativeOAuthBridgeResponse(c, {
+            ok: false,
+            provider,
+            error: '本次客户端登录请求已由更新窗口处理或已失效，请返回客户端查看或重新发起登录。',
+          });
+        }
       }
 
       const cfg = await loadConfig();
@@ -686,7 +1610,7 @@ export function registerAuthOAuthAndMailRoutes(
 
       if (provider === 'google') {
         if (!cfg.googleClientId || !cfg.googleClientSecret) {
-          return failRedirect('Google OAuth 未配置');
+          return await failResponse('Google OAuth 未配置');
         }
         const tokenRes = await oauthFetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -705,7 +1629,7 @@ export function registerAuthOAuthAndMailRoutes(
           error?: string;
         };
         if (!tokenRes.ok || !tokenData.access_token) {
-          return failRedirect(`Google 令牌换取失败：${tokenData.error || tokenRes.status}`);
+          return await failResponse(`Google 令牌换取失败：${tokenData.error || tokenRes.status}`);
         }
         const userRes = await oauthFetchFn('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${tokenData.access_token}` },
@@ -719,7 +1643,7 @@ export function registerAuthOAuthAndMailRoutes(
           picture?: string;
         };
         if (!userRes.ok || !userJson.sub || !userJson.email) {
-          return failRedirect('未能从 Google 获取有效账号邮箱');
+          return await failResponse('未能从 Google 获取有效账号邮箱');
         }
         profile = {
           providerUserId: String(userJson.sub),
@@ -731,7 +1655,7 @@ export function registerAuthOAuthAndMailRoutes(
         };
       } else {
         if (!cfg.githubClientId || !cfg.githubClientSecret) {
-          return failRedirect('GitHub OAuth 未配置');
+          return await failResponse('GitHub OAuth 未配置');
         }
         const tokenRes = await oauthFetchFn('https://github.com/login/oauth/access_token', {
           method: 'POST',
@@ -752,7 +1676,7 @@ export function registerAuthOAuthAndMailRoutes(
           error?: string;
         };
         if (!tokenRes.ok || !tokenData.access_token) {
-          return failRedirect(`GitHub 令牌换取失败：${tokenData.error || tokenRes.status}`);
+          return await failResponse(`GitHub 令牌换取失败：${tokenData.error || tokenRes.status}`);
         }
         const ghHeaders = {
           Authorization: `Bearer ${tokenData.access_token}`,
@@ -788,7 +1712,7 @@ export function registerAuthOAuthAndMailRoutes(
           : null;
         const resolvedEmail = (primaryVerified ? primaryVerified.email : uJson.email || '').trim().toLowerCase();
         if (!uRes.ok || !uJson.id || !resolvedEmail) {
-          return failRedirect('未能从 GitHub 获取已验证邮箱，请确认 GitHub 账号已绑定邮箱');
+          return await failResponse('未能从 GitHub 获取已验证邮箱，请确认 GitHub 账号已绑定邮箱');
         }
         profile = {
           providerUserId: String(uJson.id),
@@ -802,8 +1726,75 @@ export function registerAuthOAuthAndMailRoutes(
 
       const idp = kernel.getIdentityProvider();
       if (!idp.authenticateOrRegisterOAuth) {
-        return failRedirect('当前服务器认证插件不支持 OAuth 登录');
+        return await failResponse('当前服务器认证插件不支持 OAuth 登录');
       }
+
+      if (nativeHandoffId && claimedNativeRow) {
+        // Store AES-256-GCM encrypted verified identity ONLY; mint real Session strictly once in /native/exchange
+        const exchangeCode = randomBytes(32).toString('base64url');
+        const exchangeCodeHash = sha256Base64Url(exchangeCode);
+        const handoffPayload: VerifiedOAuthHandoffPayload = {
+          profile,
+          inviteCode: claimedNativeRow.invite_code ?? undefined,
+          orgName: claimedNativeRow.org_name ?? undefined,
+          createOrg: Boolean(claimedNativeRow.create_org),
+        };
+        const encryptedPayload = await encryptHandoffPayload(
+          JSON.stringify(handoffPayload),
+          nativeHandoffId,
+          claimedNativeRow.code_challenge
+        );
+        const userLabel = profile.displayName || profile.email;
+        const nowTs = Date.now();
+        const readyExpiresAt = nowTs + 120_000;
+        const updated = await kernel.db.coreQuery<{
+          return_mode: string;
+          loopback_port: number | null;
+        }>(
+          `UPDATE core_oauth_native_handoffs
+              SET status = 'ready',
+                  exchange_code_hash = $1,
+                  encrypted_token = $2,
+                  user_label = $3,
+                  invite_code = NULL,
+                  org_name = NULL,
+                  expires_at = $4
+            WHERE handoff_id = $5
+              AND status = 'processing'
+              AND processing_attempt_id = $6
+              AND provider = $7
+              AND expires_at > $8
+            RETURNING return_mode, loopback_port`,
+          [
+            exchangeCodeHash,
+            encryptedPayload,
+            null,
+            readyExpiresAt,
+            nativeHandoffId,
+            attemptId,
+            provider,
+            nowTs,
+          ]
+        );
+        const row = updated[0];
+        if (!row) {
+          return await failResponse('本次客户端登录请求已取消或已失效，请返回客户端重试');
+        }
+        const returnUrl = buildNativeReturnUrl(row.return_mode, row.loopback_port, {
+          handoff: nativeHandoffId,
+          code: exchangeCode,
+        });
+        return renderNativeOAuthBridgeResponse(c, {
+          ok: true,
+          provider,
+          returnMode: row.return_mode,
+          loopbackPort: row.loopback_port,
+          returnUrl,
+          manualCode: `${nativeHandoffId}.${exchangeCode}`,
+          userLabel,
+        });
+      }
+
       const res = await idp.authenticateOrRegisterOAuth({
         provider,
         ...profile,
@@ -812,10 +1803,15 @@ export function registerAuthOAuthAndMailRoutes(
         createOrg: typeof parsedState.createOrg === 'boolean' ? parsedState.createOrg : true,
       });
       applySessionCookie(c, res.session.token);
-      const returnTo = typeof parsedState.returnTo === 'string' ? parsedState.returnTo : '/';
+      const returnTo = sanitizeSameOriginReturnTo(
+        typeof parsedState.returnTo === 'string' ? parsedState.returnTo : '/',
+        origin
+      );
       return c.redirect(returnTo);
     } catch (err) {
-      return failRedirect(err instanceof Error ? err.message : 'OAuth 登录失败');
+      return await failResponse(
+        nativeHandoffId ? '授权处理失败，请返回星织客户端重试' : err instanceof Error ? err.message : 'OAuth 登录失败'
+      );
     }
   });
 

@@ -766,3 +766,13 @@ bool nebulaloom_macos_show_notification(const char *title_c, const char *body_c)
     return true;
   }
 }
+
+void nebulaloom_macos_activate_app(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (@available(macOS 14.0, *)) {
+      [NSApp activate];
+    } else {
+      [NSApp activateIgnoringOtherApps:YES];
+    }
+  });
+}

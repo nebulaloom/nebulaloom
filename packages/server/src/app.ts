@@ -449,7 +449,7 @@ export async function createNebulaLoomServer(
       c.header('Access-Control-Allow-Credentials', 'true');
       c.header('Access-Control-Allow-Headers', BASE_CORS_ALLOW_HEADERS_STR);
       c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      c.header('Access-Control-Expose-Headers', 'Content-Disposition, Content-Range, Accept-Ranges');
+      c.header('Access-Control-Expose-Headers', 'Content-Disposition, Content-Range, Accept-Ranges, Retry-After');
       c.header('Vary', 'Origin');
     }
     c.header('X-Content-Type-Options', 'nosniff');
@@ -457,10 +457,12 @@ export async function createNebulaLoomServer(
       c.header('X-Frame-Options', 'DENY');
     }
     c.header('Referrer-Policy', 'no-referrer');
-    c.header(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
-    );
+    if (!c.res.headers.has('Content-Security-Policy')) {
+      c.header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; img-src 'self' data: blob: https: http:; media-src 'self' blob: mediastream: https: http:; frame-src 'self' blob: https: http:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:;"
+      );
+    }
   });
 
   const extractToken = (c: { req: { header: (k: string) => string | undefined } }): string | null => {

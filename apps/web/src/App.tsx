@@ -105,6 +105,7 @@ import {
   setActiveCacheWorkspaceId,
   writeHotCache,
 } from './lib/client-cache';
+import { nativeOAuthCoordinator } from './lib/native-oauth';
 import {
   checkForClientUpdates,
   checkForClientUpdatesIfStale,
@@ -525,6 +526,17 @@ function AuthenticatedWorkspaceApp() {
     setPendingProjectInvite(null);
     try { window.sessionStorage.removeItem(projectInviteKey); } catch { /* storage unavailable */ }
   };
+  // App-level native OAuth success listener: mounted once at root so AuthGate remounts never lose completion
+  useEffect(() => {
+    if (!isNativeClient()) return;
+    nativeOAuthCoordinator.ensureNativeListeners();
+    return nativeOAuthCoordinator.subscribeAuthSuccess(() => {
+      clearLoggingOut();
+      setSessionExpiredNotice('');
+      void loadBootstrap();
+    });
+  }, []);
+
   // Capture incoming URL intents once on mount, persist across login/OAuth, and strip transient query params
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -1399,6 +1411,7 @@ function AuthenticatedWorkspaceApp() {
         reason={connectionError || undefined}
         canDismiss={Boolean(bootstrap && (!nativeClient || activeServerUrl))}
         onConnected={() => {
+          nativeOAuthCoordinator.invalidate('server_changed');
           rememberPendingIntent(null);
           clearInvitation();
           clearProjectInvite();
@@ -1467,11 +1480,15 @@ function AuthenticatedWorkspaceApp() {
         oauthProviders={bootstrap.oauthProviders}
         emailVerificationRequired={Boolean(bootstrap.emailVerificationRequired)}
         onAuthenticated={() => {
+          nativeOAuthCoordinator.invalidate('other_auth');
           clearLoggingOut();
           setSessionExpiredNotice('');
           void loadBootstrap();
         }}
-        onSwitchServer={() => setServerGateOpen(true)}
+        onSwitchServer={() => {
+          nativeOAuthCoordinator.invalidate('server_changed');
+          setServerGateOpen(true);
+        }}
       />
     );
   }

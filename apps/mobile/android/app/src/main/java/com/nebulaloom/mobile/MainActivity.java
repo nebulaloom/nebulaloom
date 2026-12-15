@@ -1,6 +1,7 @@
 package com.nebulaloom.mobile;
 
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 
 import com.getcapacitor.BridgeActivity;
@@ -12,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ScreenSharePlugin.class);
         registerPlugin(AudioRoutePlugin.class);
         registerPlugin(MobilePushPlugin.class);
+        registerPlugin(MobileAuthPlugin.class);
         super.onCreate(savedInstanceState);
         handleNebulaLoomActionIntent(getIntent());
     }
@@ -43,6 +45,16 @@ public class MainActivity extends BridgeActivity {
         if (actionJson != null && !actionJson.isEmpty()) {
             intent.removeExtra(BgSyncStore.EXTRA_NEBULALOOM_ACTION_JSON);
             MobilePushPlugin.dispatchActionFromIntent(actionJson);
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            Uri data = intent.getData();
+            if (data != null
+                && "nebulaloom".equalsIgnoreCase(data.getScheme())
+                && "oauth".equalsIgnoreCase(data.getHost())
+                && "/callback".equals(data.getPath())) {
+                MobileAuthPlugin.dispatchCallbackUrl(this, data.toString());
+                intent.setData(null);
+            }
         }
     }
 }

@@ -132,6 +132,7 @@ export interface BootstrapData {
   oauthProviders?: {
     google: boolean;
     github: boolean;
+    nativeHandoff?: boolean;
   };
   emailVerificationRequired?: boolean;
   federatedJoinedOrgs?: FederatedJoinedOrgRecord[];

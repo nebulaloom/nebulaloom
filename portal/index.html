@@ -1046,7 +1046,7 @@
       <div class="container">
         <div class="pill">
           <span class="pill-dot"></span>
-          <span id="releaseBadge">NebulaLoom v2.10.0 · Cross-Site Projects · Identity Portability · AI PM · Self-Host Lite</span>
+          <span id="releaseBadge">NebulaLoom v2.10.1 · Cross-Site Projects · Identity Portability · AI PM · Self-Host Lite</span>
         </div>
 
         <h1 data-i18n="hero.h1" data-zh="官方云端开箱即用，也可私有自部署的 AI 协作平台" data-en="AI-Native Modular Collaboration — Cloud Ready or Self-Host Lite">官方云端开箱即用，也可私有自部署的 AI 协作平台</h1>
@@ -1105,8 +1105,8 @@
               <div class="cinema-stage">
                 <video
                   id="demoVideo"
-                  src="/videos/demo-en.mp4?v=2.10.0"
-                  poster="/videos/poster-en.webp?v=2.10.0"
+                  src="/videos/demo-en.mp4?v=2.10.1"
+                  poster="/videos/poster-en.webp?v=2.10.1"
                   playsinline
                   muted
                   loop
@@ -1114,7 +1114,7 @@
                   preload="metadata"
                   crossorigin="anonymous"
                 >
-                  <track id="demoSubTrack" kind="subtitles" srclang="en" label="English" src="/videos/subs-en.vtt?v=2.10.0" default />
+                  <track id="demoSubTrack" kind="subtitles" srclang="en" label="English" src="/videos/subs-en.vtt?v=2.10.1" default />
                 </video>
               </div>
               <div class="cinema-controls">
@@ -1145,7 +1145,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                     <span data-i18n="cinema.fullscreen" data-zh="全屏" data-en="Fullscreen">全屏</span>
                   </button>
-                  <a id="downloadMp4Link" class="ctrl-btn" href="/videos/demo-en.mp4?v=2.10.0" download="NebulaLoom-Demo-1080p.mp4">
+                  <a id="downloadMp4Link" class="ctrl-btn" href="/videos/demo-en.mp4?v=2.10.1" download="NebulaLoom-Demo-1080p.mp4">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     <span data-i18n="cinema.downloadMp4" data-zh="下载 MP4" data-en="Download MP4">下载 MP4</span>
                   </a>
@@ -1252,7 +1252,7 @@
 
           <div class="tour-stage">
             <div class="tour-stage-media">
-              <img id="tourImg" src="/screens/en/workbench.webp?v=2.10.0" alt="NebulaLoom Workspace Preview" />
+              <img id="tourImg" src="/screens/en/workbench.webp?v=2.10.1" alt="NebulaLoom Workspace Preview" />
             </div>
             <div class="tour-stage-foot">
               <div class="tour-pills" id="tourPills"></div>
@@ -1556,7 +1556,7 @@
         <div class="deploy-bar">
           <div class="deploy-cmd">
             <span class="prompt">$</span>
-            <code id="quickCmd">curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh &amp;&amp; sudo bash install-nebulaloom.sh --version v2.10.0</code>
+            <code id="quickCmd">curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh &amp;&amp; sudo bash install-nebulaloom.sh --version v2.10.1</code>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="copyCmdBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="sections.copyCmd" data-zh="复制可验证部署命令" data-en="Copy Verified Command">复制可验证部署命令</button>
@@ -1696,12 +1696,12 @@
     </div>
   </footer>
 
-  <script src="/i18n-packs.js?v=2.10.0"></script>
+  <script src="/i18n-packs.js?v=2.10.1"></script>
   <script>
     (function () {
       const I18N = window.NEBULALOOM_PORTAL_I18N;
       const STORAGE_KEY = 'nebulaloom_portal_locale';
-      let latestTag = 'v2.10.0';
+      let latestTag = 'v2.10.1';
       let captionsEnabled = true;
 
       function detectInitialLocale() {
@@ -1776,7 +1776,7 @@
         video.removeAttribute('autoplay');
         video.pause();
       }
-      const MEDIA_VER = '2.10.0';
+      const MEDIA_VER = '2.10.1';
       fetch(`/videos/timeline.json?v=${MEDIA_VER}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((tl) => {

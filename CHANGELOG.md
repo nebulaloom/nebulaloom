@@ -3,6 +3,12 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.10.1] - 2026-12-15
+
+- 桌面端与移动端 Google / GitHub 第三方登录自动回跳客户端修复（[auth-oauth-mail.ts](packages/server/src/auth-oauth-mail.ts)、[native-oauth.ts](apps/web/src/lib/native-oauth.ts)、[AuthGate.tsx](apps/web/src/views/AuthGate.tsx)、[App.tsx](apps/web/src/App.tsx)）：彻底解决桌面 App 与移动 App 首次连接官方云或自建站时，点击 Google / GitHub 登录跳入系统浏览器完成后停留在网页端、无法回到客户端的问题；网页端 OAuth 流程与现有 Google / GitHub 回调地址配置保持 100% 兼容无需改动。
+  - **全平台原生回跳与置顶激活**：桌面端（[lib.rs](apps/desktop/src-tauri/src/lib.rs)、[macos_screen_capture.m](apps/desktop/src-tauri/src/macos_screen_capture.m)）新增 RFC 8252 `127.0.0.1` 临时环回回调接收器（严格 `Host` / 精确源 CORS + PNA 校验）与 macOS / Windows / Linux 窗口自动激活置顶；Android（[AndroidManifest.xml](apps/mobile/android/app/src/main/AndroidManifest.xml)、[MobileAuthPlugin.java](apps/mobile/android/app/src/main/java/com/nebulaloom/mobile/MobileAuthPlugin.java)、[MainActivity.java](apps/mobile/android/app/src/main/java/com/nebulaloom/mobile/MainActivity.java)）与 iOS（[AppDelegate.swift](apps/mobile/ios/App/App/AppDelegate.swift)、[Info.plist](apps/mobile/ios/App/App/Info.plist)）新增 `nebulaloom://oauth/callback` 深链与 `ASWebAuthenticationSession` 原生桥接及冷热启动回调持久化缓存。
+  - **PKCE 原子单次换票与跨副本安全加固**（[vault.ts](packages/security/src/vault.ts)、[db.ts](packages/kernel/src/db.ts)）：引入 `core_oauth_native_handoffs` 状态机（`pending -> processing -> ready -> consumed`）、每尝试隔离 CSRF Cookie、严格 nonce-CSP 过渡页、延迟至 PKCE 原子 `DELETE ... RETURNING` 验票成功后再签发会话（杜绝孤儿账号/会话）、原子 `Vault.getOrCreateSecret` / `NEBULALOOM_OAUTH_SECRET` Fail-Closed 根密钥与三态换票结果恢复；同时提供浏览器过渡页一键复制一次性登录码的人工兜底入口，并开放 `Access-Control-Expose-Headers: Retry-After` 供原生 WebView 准确执行限流退避。
+
 ## [v2.10.0] - 2026-12-14
 
 - 9 大核心办公插件深度功能与体验打磨（[ImView.tsx](apps/web/src/views/ImView.tsx)、[TasksView.tsx](apps/web/src/views/TasksView.tsx)、[CalendarView.tsx](apps/web/src/views/CalendarView.tsx)、[OaView.tsx](apps/web/src/views/OaView.tsx)、[BaseView.tsx](apps/web/src/views/BaseView.tsx)、[DocsView.tsx](apps/web/src/views/DocsView.tsx)、[MailView.tsx](apps/web/src/views/MailView.tsx)、[MinutesView.tsx](apps/web/src/views/MinutesView.tsx)、[HomeDashboardView.tsx](apps/web/src/views/HomeDashboardView.tsx)）：

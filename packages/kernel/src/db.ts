@@ -44,6 +44,7 @@ const FORBIDDEN_CROSS_SCHEMA_PATTERNS: RegExp[] = [
   /\bcore_site_backup_drills\b/i,
   /\bcore_enterprise_policies\b/i,
   /\bcore_enterprise_licenses\b/i,
+  /\bcore_oauth_native_handoffs\b/i,
   /\bpublic\s*\./i,
   /\bpg_catalog\s*\./i,
   /\binformation_schema\s*\./i,
@@ -349,6 +350,30 @@ export class KernelDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_core_scheduled_jobs_due
         ON core_scheduled_jobs (status, next_run_at ASC);
+
+      CREATE TABLE IF NOT EXISTS core_oauth_native_handoffs (
+        handoff_id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        return_mode TEXT NOT NULL,
+        loopback_port INTEGER,
+        invite_code TEXT,
+        org_name TEXT,
+        create_org BOOLEAN NOT NULL DEFAULT TRUE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        active_attempt_id TEXT,
+        processing_attempt_id TEXT,
+        exchange_code_hash TEXT,
+        encrypted_token TEXT,
+        user_label TEXT,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        created_at BIGINT NOT NULL,
+        expires_at BIGINT NOT NULL
+      );
+      ALTER TABLE core_oauth_native_handoffs ADD COLUMN IF NOT EXISTS active_attempt_id TEXT;
+      ALTER TABLE core_oauth_native_handoffs ADD COLUMN IF NOT EXISTS processing_attempt_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_core_oauth_native_handoffs_expires
+        ON core_oauth_native_handoffs (expires_at);
     `);
   }
 
@@ -404,6 +429,16 @@ export class KernelDatabase {
            ON CONFLICT (key) DO UPDATE SET blob_json = EXCLUDED.blob_json, updated_at = NOW()`,
           [key, JSON.stringify(value)]
         );
+      },
+      setIfAbsent: async (key: string, value: EncryptedBlob): Promise<boolean> => {
+        const rows = await this.coreQuery<{ key: string }>(
+          `INSERT INTO core_secrets (key, blob_json, updated_at)
+           VALUES ($1, $2, NOW())
+           ON CONFLICT (key) DO NOTHING
+           RETURNING key`,
+          [key, JSON.stringify(value)]
+        );
+        return rows.length > 0;
       },
       delete: async (key: string): Promise<void> => {
         await this.coreQuery('DELETE FROM core_secrets WHERE key = $1', [key]);

@@ -11,6 +11,7 @@ export interface EncryptedBlob {
 export interface SecretVaultStore {
   get(key: string): Promise<EncryptedBlob | null>;
   set(key: string, value: EncryptedBlob): Promise<void>;
+  setIfAbsent?(key: string, value: EncryptedBlob): Promise<boolean>;
   delete(key: string): Promise<void>;
   listKeys(prefix: string): Promise<string[]>;
 }
@@ -23,6 +24,11 @@ class InMemoryVaultStore implements SecretVaultStore {
   }
   async set(key: string, value: EncryptedBlob): Promise<void> {
     this.map.set(key, value);
+  }
+  async setIfAbsent(key: string, value: EncryptedBlob): Promise<boolean> {
+    if (this.map.has(key)) return false;
+    this.map.set(key, value);
+    return true;
   }
   async delete(key: string): Promise<void> {
     this.map.delete(key);
@@ -58,18 +64,48 @@ export class SecretVault {
 
   async setSecret(namespace: string, key: string, plaintext: string): Promise<void> {
     const compositeKey = this.fullKey(namespace, key);
+    const blob = this.encryptBlob(compositeKey, plaintext);
+    await this.store.set(compositeKey, blob);
+  }
+
+  private encryptBlob(compositeKey: string, plaintext: string): EncryptedBlob {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.masterKey, iv);
     cipher.setAAD(Buffer.from(compositeKey, 'utf8'));
     const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
-    await this.store.set(compositeKey, {
+    return {
       alg: 'aes-256-gcm',
       iv: iv.toString('base64'),
       tag: tag.toString('base64'),
       ciphertext: encrypted.toString('base64'),
       updatedAt: new Date().toISOString(),
-    });
+    };
+  }
+
+  /**
+   * Atomic multi-replica create-if-absent secret retrieval.
+   * Guarantees concurrent replicas converge on the exact single persisted secret in the backing store.
+   */
+  async getOrCreateSecret(
+    namespace: string,
+    key: string,
+    generatePlaintext: () => string
+  ): Promise<string> {
+    const existing = await this.getSecret(namespace, key);
+    if (existing !== null) return existing;
+    const compositeKey = this.fullKey(namespace, key);
+    const candidate = generatePlaintext();
+    const blob = this.encryptBlob(compositeKey, candidate);
+    if (!this.store.setIfAbsent) {
+      throw new Error(`Vault store does not support atomic setIfAbsent for "${compositeKey}"`);
+    }
+    await this.store.setIfAbsent(compositeKey, blob);
+    const persisted = await this.getSecret(namespace, key);
+    if (persisted === null) {
+      throw new Error(`Failed to persist and read back vault secret "${compositeKey}"`);
+    }
+    return persisted;
   }
 
   async getSecret(namespace: string, key: string): Promise<string | null> {
