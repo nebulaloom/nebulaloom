@@ -26,6 +26,7 @@ export interface TytalkRoomOptions {
   roomToken: string;
   uid?: string;
   slotCount?: number;
+  preferredRegion?: string;
   iceServers?: ICEServerConfig[];
   autoReconnect?: boolean;
   fetch?: typeof globalThis.fetch;
@@ -90,6 +91,7 @@ export function extractOfferFingerprint(sdp?: string): string;
 
 export class TytalkRoom extends EventTarget {
   listenNodeId: string;
+  listenRegion: string;
   publishNodeId: string;
   speaking: boolean;
   micMuted: boolean;

@@ -13,16 +13,18 @@ export function extractOfferFingerprint(sdp = '') {
   return '';
 }
 
-function waitIceGatheringComplete(pc, timeoutMs = 1800) {
+function waitIceGatheringComplete(pc, timeoutMs = 1500) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
     let graceTimer = null;
+    let relayTimer = null;
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
+      if (relayTimer) clearTimeout(relayTimer);
       pc.removeEventListener('icegatheringstatechange', onState);
       pc.removeEventListener('icecandidate', onCand);
       resolve();
@@ -36,8 +38,18 @@ function waitIceGatheringComplete(pc, timeoutMs = 1800) {
         return;
       }
       const c = ev.candidate.candidate || '';
-      if (!graceTimer && (c.includes(' typ srflx ') || c.includes(' typ relay '))) {
-        graceTimer = setTimeout(finish, 350);
+      // Wait for STUN-verified typ srflx before starting the deterministic 250ms grace window,
+      // while preserving a 650ms relay-only fallback so TURN-only networks stay snappy.
+      if (c.includes(' typ srflx ')) {
+        if (relayTimer) {
+          clearTimeout(relayTimer);
+          relayTimer = null;
+        }
+        if (!graceTimer) {
+          graceTimer = setTimeout(finish, 250);
+        }
+      } else if (!graceTimer && !relayTimer && c.includes(' typ relay ')) {
+        relayTimer = setTimeout(finish, 650);
       }
     };
     const timer = setTimeout(finish, timeoutMs);
@@ -254,6 +266,9 @@ export class TytalkRoom extends EventTarget {
     this.roomToken = opts.roomToken || '';
     this.uid = opts.uid || '';
     this.slotCount = Math.max(1, Math.min(20, opts.slotCount || 8));
+    this.preferredRegion = opts.preferredRegion || '';
+    this.listenRegion = '';
+    this._rerouteTargetRegion = '';
     this.iceServers = Array.isArray(opts.iceServers) ? opts.iceServers : [];
     this._fetch = opts.fetch || globalThis.fetch.bind(globalThis);
     this._RTCPeerConnection = opts.RTCPeerConnection || globalThis.RTCPeerConnection;
@@ -332,6 +347,10 @@ export class TytalkRoom extends EventTarget {
         await el.setSinkId(this.speakerDeviceId).catch(() => {});
       }
     }
+  }
+
+  _effectivePreferredRegion() {
+    return this.preferredRegion || this.listenRegion || undefined;
   }
 
   _emit(type, detail = {}) {
@@ -524,8 +543,28 @@ export class TytalkRoom extends EventTarget {
         } else if (msg.type === 'publish_grant_updated') {
           this._emit('publishGrantUpdated', { uid: msg.target_uid || '' });
         } else if (msg.type === 'republish') {
-          if (this.speaking && this.autoReconnect && !this._leaving && !this._ended) {
+          if ((!msg.target_uid || msg.target_uid === this.uid) && this.speaking && this.autoReconnect && !this._leaving && !this._ended) {
             this._reconnectPublish().catch(() => {});
+          }
+        } else if (msg.type === 'reroute_listen') {
+          if ((!msg.target_uid || msg.target_uid === this.uid) && this.autoReconnect && !this._leaving && !this._ended) {
+            const meta = msg.meta || {};
+            const targetRegion = typeof meta.target_region === 'string' ? meta.target_region : '';
+            const includePublish = Boolean(meta.include_publish);
+            if (!this.preferredRegion) {
+              this.listenRegion = targetRegion || '';
+              this._rerouteTargetRegion = targetRegion || '';
+            }
+            (async () => {
+              await this._reconnectListen();
+              if (!this._joined || this._leaving || this._ended) return;
+              if (this.videoSubscribed) {
+                this._reconnectVideoSub().catch(() => {});
+              }
+              if (includePublish && this.speaking && this.micStream) {
+                this._reconnectPublish().catch(() => {});
+              }
+            })().catch(() => {});
           }
         } else if (msg.type === 'ended') {
           this._ended = true;
@@ -566,15 +605,20 @@ export class TytalkRoom extends EventTarget {
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
+    const listenPref = this.preferredRegion || this._rerouteTargetRegion || undefined;
     const resp = await this._api('/api/v1/media/listen', 'POST', {
       offer_sdp: pc.localDescription.sdp,
+      preferred_region: listenPref,
+      region_auto: !this.preferredRegion,
     });
+    this._rerouteTargetRegion = '';
     if (Array.isArray(resp.ice_servers) && resp.ice_servers.length > 0) {
       this.iceServers = resp.ice_servers;
     }
     this.listenNodeId = resp.node_id || '';
+    this.listenRegion = resp.node_region || '';
     this.roomEpoch = resp.room_epoch || 0;
     this.grants = resp.grants || [];
     this._applyRemoteAudioVolumes();
@@ -763,11 +807,13 @@ export class TytalkRoom extends EventTarget {
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
     const resp = await this._api('/api/v1/media/publish', 'POST', {
       offer_sdp: pc.localDescription.sdp,
       source_kind: 'mic',
+      preferred_region: this._effectivePreferredRegion(),
+      region_auto: !this.preferredRegion,
     });
     await pc.setRemoteDescription({ type: 'answer', sdp: resp.answer_sdp });
     await tuneAudioSenderBitrate(pc, 64000);
@@ -841,7 +887,7 @@ export class TytalkRoom extends EventTarget {
     }
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
     let resp;
     try {
@@ -849,6 +895,8 @@ export class TytalkRoom extends EventTarget {
         offer_sdp: pc.localDescription.sdp,
         source_kind: 'music',
         force: !!opts.force,
+        preferred_region: this._effectivePreferredRegion(),
+        region_auto: !this.preferredRegion,
       });
     } catch (err) {
       this._cleanupMusic();
@@ -975,10 +1023,12 @@ export class TytalkRoom extends EventTarget {
     preferScreenShareCodecs(pc, 'recv');
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
     const resp = await this._api('/api/v1/media/video/subscribe', 'POST', {
       offer_sdp: pc.localDescription.sdp,
+      preferred_region: this._effectivePreferredRegion(),
+      region_auto: !this.preferredRegion,
     });
     if (Array.isArray(resp.ice_servers) && resp.ice_servers.length > 0) {
       this.iceServers = resp.ice_servers;
@@ -1094,13 +1144,15 @@ export class TytalkRoom extends EventTarget {
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
     let resp;
     try {
       resp = await this._api('/api/v1/media/video/publish', 'POST', {
         offer_sdp: pc.localDescription.sdp,
         source_kind: 'camera',
+        preferred_region: this._effectivePreferredRegion(),
+        region_auto: !this.preferredRegion,
       });
     } catch (err) {
       this._cleanupCamera();
@@ -1205,7 +1257,7 @@ export class TytalkRoom extends EventTarget {
     }
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceGatheringComplete(pc, 1800);
+    await waitIceGatheringComplete(pc, 1500);
 
     let resp;
     try {
@@ -1214,6 +1266,8 @@ export class TytalkRoom extends EventTarget {
         source_kind: 'screen',
         screen_mode: mode,
         force: !!opts.force,
+        preferred_region: this._effectivePreferredRegion(),
+        region_auto: !this.preferredRegion,
       });
     } catch (err) {
       this._cleanupScreen();
@@ -1675,6 +1729,8 @@ export class TytalkRoom extends EventTarget {
     }
     this._joined = false;
     this.listenNodeId = '';
+    this.listenRegion = '';
+    this._rerouteTargetRegion = '';
     this._emit('disconnected', {});
   }
 }
