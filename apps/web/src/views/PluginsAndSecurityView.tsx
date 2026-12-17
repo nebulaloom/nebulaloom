@@ -930,8 +930,8 @@ export function PluginsAndSecurityView({
           </div>
           <p className="text-[11px] text-amber-300/90 mt-2 leading-relaxed">
             {l(
-              '授权协议：个人与非商用免费（PolyForm Noncommercial 1.0.0）· 企业商用授权请联系 stephen@orangelab.cn（SDK 为 MIT 开源）',
-              'License: Free for personal/non-commercial use (PolyForm Noncommercial 1.0.0) · Commercial license: stephen@orangelab.cn (Plugin SDK is MIT)'
+              '授权协议：个人与非商用免费（PolyForm Noncommercial 1.0.0）· 企业商用授权请联系 contact@nebulascale.ai（SDK 为 MIT 开源）',
+              'License: Free for personal/non-commercial use (PolyForm Noncommercial 1.0.0) · Commercial license: contact@nebulascale.ai (Plugin SDK is MIT)'
             )}
           </p>
         </div>

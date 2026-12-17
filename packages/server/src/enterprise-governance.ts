@@ -661,7 +661,7 @@ export async function registerEnterpriseGovernanceRoutes(
           openSourceBaseline: {
             coreLicense: 'PolyForm Noncommercial 1.0.0 (Free for personal, education & non-commercial self-hosting)',
             sdkLicense: 'MIT License (@nebulaloom/sdk & @nebulaloom/protocol)',
-            commercialContact: 'stephen@orangelab.cn',
+            commercialContact: 'contact@nebulascale.ai',
           },
         },
         auditChain: {

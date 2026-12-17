@@ -232,4 +232,6 @@ NebulaLoom is **source-open and dual-licensed** (see [LICENSE](./LICENSE) and [C
 | :--- | :--- | :--- |
 | **Personal, Education, Research & Non-Commercial** | PolyForm Noncommercial 1.0.0 | **Free** to self-host, modify, and use |
 | **Plugin SDK (`packages/sdk`, `packages/protocol`)** | **MIT License** | Build open-source or commercial plugins freely |
-| **Commercial / Enterprise / SaaS / OEM** | Commercial License | Paid license required — contact `stephen@orangelab.cn` |
+| **Commercial / Enterprise / SaaS / OEM** | Commercial License | Paid license required — contact `contact@nebulascale.ai` |
+
+Official cloud and app operator: ORANGE LABS INFORMATION TECHNOLOGY HONGKONG LIMITED · [Support](https://nebulaloom.com/support/) · [Account deletion](https://nebulaloom.com/delete-account/)

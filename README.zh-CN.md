@@ -232,4 +232,6 @@ NebulaLoom 全部源码公开托管于 GitHub，采用 **双许可模式**（详
 | :--- | :--- | :--- |
 | **个人自部署、学习研究、公益/科研非商用** | PolyForm Noncommercial 1.0.0 | **完全免费**自部署、使用与二次学习 |
 | **插件开发 SDK（`packages/sdk`、`packages/protocol`）** | **MIT 协议** | 自由开发开源或商业插件，零协议负担 |
-| **企业商用 / 生产部署 / SaaS / OEM 白标** | 商业授权 | 需付费授权，请联系作者：`stephen@orangelab.cn` |
+| **企业商用 / 生产部署 / SaaS / OEM 白标** | 商业授权 | 需付费授权，请联系作者：`contact@nebulascale.ai` |
+
+官方云与应用运营主体：ORANGE LABS INFORMATION TECHNOLOGY HONGKONG LIMITED · [技术支持](https://nebulaloom.com/support/#zh) · [账号删除](https://nebulaloom.com/delete-account/#zh)

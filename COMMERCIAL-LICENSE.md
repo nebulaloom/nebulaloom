@@ -38,7 +38,7 @@ NebulaLoom's full source code is publicly available on GitHub under a **Dual-Lic
 ### How to Purchase / Contact the Author
 
 - **Author**: `daxing`
-- **Email**: `stephen@orangelab.cn`
+- **Email**: `contact@nebulascale.ai`
 - **GitHub**: https://github.com/nebulaloom/nebulaloom
 - Please include: your organization name, expected seat count, deployment mode (intranet/cloud/SaaS), and whether white-labeling is needed.
 - Upon licensing, you will receive a signed **Ed25519 Offline License Token (`OL1.*`)** bound to your instance fingerprint (found in `/api/health` or the Plugins & Security Center).
@@ -81,7 +81,7 @@ NebulaLoom 全部源码公开托管在 GitHub 上，采用业界清晰透明的 
 ### 联系作者获取商业授权
 
 - **作者**：`daxing`
-- **联系邮箱**：`stephen@orangelab.cn`
+- **联系邮箱**：`contact@nebulascale.ai`
 - **GitHub 主页**：https://github.com/nebulaloom/nebulaloom
 - **邮件建议注明**：组织名称、预计使用人数、部署形态（纯内网 / 云服务器 / 对外 SaaS）及是否需要品牌定制。
 - 授权生效后，你将获得绑定实例指纹的 **Ed25519 离线授权码（`OL1.*`）**，在系统内即可离线生效，无需联网上报任何企业隐私数据。
