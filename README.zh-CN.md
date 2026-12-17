@@ -143,7 +143,7 @@ pnpm run hub        # （可选）启动中心开发者平台与插件市场 Hub
 | **macOS**（Apple Silicon / Intel） | Tauri v2 | `.dmg` | [apps/desktop/README.md](./apps/desktop/README.md) |
 | **Windows x64** | Tauri v2 | `.exe` / `.msi` | [apps/desktop/README.md](./apps/desktop/README.md) |
 | **Linux x64** | Tauri v2 | `.deb` / `.AppImage` | [apps/desktop/README.md](./apps/desktop/README.md) |
-| **Android** | Capacitor 7 | 签名 `.apk`（支持应用内直装更新） | [apps/mobile/README.md](./apps/mobile/README.md) |
+| **Android** | Capacitor 7 | [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile)（待上架） · 签名 `.apk` 已可下载（支持应用内更新） | [apps/mobile/README.md](./apps/mobile/README.md) |
 | **iOS & PWA** | Capacitor 7 / Web | `.ipa` / 模拟器包 / 浏览器 PWA | [docs/CLIENTS.md](./docs/CLIENTS.md) |
 
 <details>

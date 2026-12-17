@@ -17,6 +17,12 @@ All multi-platform builds are automatically compiled from source by GitHub Actio
 | **iOS Simulator** | macOS Xcode Simulator | `NebulaLoom-vX.Y.Z-ios-simulator.zip` | Extract and drag `App.app` onto Simulator |
 | **Web / PWA** | Any modern browser | Open your server URL → **Install App / Add to Home Screen** | Zero install friction on iOS/Android/Desktop |
 
+### Android: Google Play and direct APK downloads
+
+[Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) is pending public release. If the listing is unavailable, download the signed APK from [GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases/latest). The Play build requires HTTPS and updates through Google Play. The direct APK keeps its built-in updater and supports private LAN HTTP servers.
+
+Google Play 版待上架，若商店提示找不到内容，请先使用上方签名 APK。商店版仅支持 HTTPS，由 Google Play 更新；独立 APK 保留应用内更新和局域网 HTTP 支持。
+
 ### macOS First-Launch / macOS 首次打开提示「已损坏，无法打开」处理说明
 
 Community open-source macOS `.dmg` builds are not signed and notarized with an Apple Developer ID certificate yet. When downloaded via a browser (such as Chrome or Safari), macOS attaches the `com.apple.quarantine` extended attribute and Gatekeeper will block the first launch with:

@@ -558,6 +558,7 @@ jobs:
           | **macOS (Intel)** | \`NebulaLoom-${TAG}-macos-x64.dmg\` | Intel x86_64 Macs |
           | **Windows (64-bit)** | \`NebulaLoom-${TAG}-windows-x64-setup.exe\` / \`.msi\` | Windows 10 / 11 x64 |
           | **Linux (64-bit)** | \`NebulaLoom-${TAG}-linux-x64.deb\` / \`.AppImage\` | Debian / Ubuntu / Portable Linux |
+          | **Android · Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) | Public listing pending / 待上架 · Use the signed APK below if unavailable / 暂不可用时请下载下方签名 APK |
           | **Android** | \`NebulaLoom-${TAG}-android.apk\` | Signed APK, install directly on Android 8.0+ |
           | **iOS (Device)** | \`NebulaLoom-${TAG}-ios-unsigned.ipa\` | Re-sign via AltStore / Sideloadly / Enterprise cert |
           | **iOS (Simulator)** | \`NebulaLoom-${TAG}-ios-simulator.zip\` | macOS Xcode Simulator bundle |

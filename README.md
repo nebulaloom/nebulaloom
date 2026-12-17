@@ -143,7 +143,7 @@ Download prebuilt unified clients from **[GitHub Releases](https://github.com/ne
 | **macOS** (Apple Silicon & Intel) | Tauri v2 | `.dmg` | [apps/desktop/README.md](./apps/desktop/README.md) |
 | **Windows x64** | Tauri v2 | `.exe` / `.msi` | [apps/desktop/README.md](./apps/desktop/README.md) |
 | **Linux x64** | Tauri v2 | `.deb` / `.AppImage` | [apps/desktop/README.md](./apps/desktop/README.md) |
-| **Android** | Capacitor 7 | Signed `.apk` (in-app updater) | [apps/mobile/README.md](./apps/mobile/README.md) |
+| **Android** | Capacitor 7 | [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) (public listing pending) · Signed `.apk` available now (in-app updates) | [apps/mobile/README.md](./apps/mobile/README.md) |
 | **iOS & PWA** | Capacitor 7 / Web | `.ipa` / Simulator / Browser PWA | [docs/CLIENTS.md](./docs/CLIENTS.md) |
 
 <details>

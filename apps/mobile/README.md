@@ -6,6 +6,7 @@ Native Android (`.apk`) and iOS (`.ipa` / Simulator `.app`) mobile clients wrapp
 
 Download builds from [GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases):
 
+- **Android · [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile)**: Public listing pending. Play manages updates; HTTPS servers only. For direct installation or LAN HTTP, use the signed APK below.
 - **Android**: `NebulaLoom-vX.Y.Z-android.apk` (signed & directly installable on Android 8.0+ devices)
 - **iOS**: `NebulaLoom-vX.Y.Z-ios-unsigned.ipa` (for re-signing via AltStore / Sideloadly / enterprise Apple Developer distribution) & `NebulaLoom-vX.Y.Z-ios-simulator.zip` (macOS Xcode Simulator)
 - **PWA Instant Install**: Open your self-hosted NebulaLoom URL in Safari (iOS) or Chrome (Android) and tap **Add to Home Screen** — zero app store needed.
