@@ -1,3 +1,6 @@
+import { busyCallLabel, incomingDisposition } from './lib/call-availability';
+import { stopStreamTracks } from './lib/media-permissions';
+import { matchesRtcEnd } from './lib/realtime-sync';
 import {useSiteAlerts} from './lib/useSiteAlerts';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
@@ -605,7 +608,15 @@ function AuthenticatedWorkspaceApp() {
   const [imUnreadTotal, setImUnreadTotal] = useState(0);
   const [activeTytalkSession, setActiveTytalkSession] = useState<TytalkJoinSession | null>(null);
   const [activeP2pSession, setActiveP2pSession] = useState<P2pJoinSession | null>(null);
+  const activeTytalkSessionRef = useRef<TytalkJoinSession | null>(null);
+  const activeP2pSessionRef = useRef<P2pJoinSession | null>(null);
+  activeTytalkSessionRef.current = activeTytalkSession;
+  activeP2pSessionRef.current = activeP2pSession;
   const [incomingCall, setIncomingCall] = useState<IncomingCallInvite | null>(null);
+  const ringingRef = useRef<IncomingCallInvite | null>(null);
+  const answeringRef = useRef<string | null>(null);
+  ringingRef.current = incomingCall;
+  const currentMeetingIds = () => [activeTytalkSessionRef.current?.meetingId, activeP2pSessionRef.current?.meetingId];
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() => getRealtimeStatus());
@@ -617,6 +628,10 @@ function AuthenticatedWorkspaceApp() {
 
   const handleQuickStartTytalkMeeting = async () => {
     if (startingQuickMeeting) return;
+    if (currentMeetingIds().some(Boolean)) {
+      showToast(l('请先结束当前通话或会议', 'End your current call or meeting first.'));
+      return;
+    }
     setQuickCreateOpen(false);
     setStartingQuickMeeting(true);
     try {
@@ -626,7 +641,7 @@ function AuthenticatedWorkspaceApp() {
         { channelId: null }
       );
       if (res.result?.session) {
-        setActiveTytalkSession(res.result.session);
+        enterCall(res.result.session);
         showToast(
           l('TyTalk 会议已创建，点击顶部「分享 / 二维码」即可邀请外部 Chrome 入会', 'TyTalk meeting started — tap Share / QR to invite guests')
         );
@@ -846,6 +861,63 @@ function AuthenticatedWorkspaceApp() {
     }, 1200);
   };
 
+  // The same gate covers live WS, reconnect, pending invites and an old native
+  // answer action. Do not start a ringtone or pre-capture over an active call.
+  const receiveInvite = (inv: IncomingCallInvite, nativeAnswer = false) => {
+    const disposition = incomingDisposition(inv.meetingId, currentMeetingIds(),
+      answeringRef.current ?? ringingRef.current?.meetingId);
+    if (disposition !== 'ring') {
+      dismissNativeIncomingCall(inv.inviteId, inv.meetingId);
+      if (disposition === 'busy') {
+        const provider = inv.providerPluginId === 'official.rtc-p2p' ? 'official.rtc-p2p' : 'official.rtc-tytalk';
+        void invokePluginAction(provider, 'respond_call', {
+          inviteId: inv.inviteId, meetingId: inv.meetingId, decision: 'busy',
+        }).catch(() => {});
+        const id = `busy:${inv.inviteId}`;
+        setNotifications(prev => prev.some(item => item.id === id) ? prev : [{
+          id, topic: 'rtc.call.busy_missed', title: l('忙线时的未接来电', 'Missed while busy'),
+          body: inv.inviterName, route: notificationTarget('/im', inv.channelId), read: false,
+          timestamp: new Date().toISOString(),
+        }, ...prev.slice(0, 49)]);
+      }
+      return false;
+    }
+    if (answeringRef.current || (!nativeAnswer && ringingRef.current?.inviteId === inv.inviteId)) return false;
+    if (!nativeAnswer) {
+      ringingRef.current = inv;
+      setIncomingCall(inv);
+    }
+    return true;
+  };
+
+  const enterCall = (session: TytalkJoinSession | P2pJoinSession) => {
+    const isP2p = 'providerPluginId' in session && session.providerPluginId === 'official.rtc-p2p';
+    const active = currentMeetingIds();
+    if (active.some(Boolean)) {
+      void session.preAcquiredMicPromise?.then(r => stopStreamTracks(r.stream));
+      void session.preAcquiredCamPromise?.then(r => stopStreamTracks(r.stream));
+      if (!active.includes(session.meetingId)) {
+        void invokePluginAction(isP2p ? 'official.rtc-p2p' : 'official.rtc-tytalk', 'leave_meeting',
+          { meetingId: session.meetingId }).catch(() => {});
+        showToast(l('请先结束当前通话或会议', 'End your current call or meeting first.'));
+      }
+      return;
+    }
+    if (isP2p) {
+      activeP2pSessionRef.current = session as P2pJoinSession;
+      setActiveP2pSession(activeP2pSessionRef.current);
+    } else {
+      activeTytalkSessionRef.current = session as TytalkJoinSession;
+      setActiveTytalkSession(activeTytalkSessionRef.current);
+    }
+    const pending = ringingRef.current;
+    if (pending) {
+      setIncomingCall(null);
+      ringingRef.current = null;
+      if (pending.meetingId !== session.meetingId) receiveInvite(pending);
+    }
+  };
+
   const refreshPendingIncomingCalls = async (enabledIds?: Set<string>) => {
     const pluginsToCheck = ['official.rtc-p2p', 'official.rtc-tytalk'].filter(
       (id) => !enabledIds || enabledIds.has(id)
@@ -856,12 +928,8 @@ function AuthenticatedWorkspaceApp() {
           pid,
           'list_pending_incoming_calls'
         );
-        const first = res.result.invites?.[0] ?? null;
-        if (first) {
-          setIncomingCall((cur) =>
-            cur ?? { ...first, providerPluginId: first.providerPluginId || pid }
-          );
-          return;
+        for (const invite of res.result.invites ?? []) {
+          receiveInvite({ ...invite, providerPluginId: invite.providerPluginId || pid });
         }
       } catch {
         // RTC plugin may be disabled
@@ -995,9 +1063,11 @@ function AuthenticatedWorkspaceApp() {
       }
       if (action.type === 'answer_call' && action.invite?.inviteId) {
         const inv = action.invite as IncomingCallInvite;
-        const targetPlugin = inv.providerPluginId || 'official.rtc-tytalk';
+        if (!receiveInvite(inv, true)) return;
+        answeringRef.current = inv.meetingId;
+        const targetPlugin = inv.providerPluginId === 'official.rtc-p2p' ? 'official.rtc-p2p' : 'official.rtc-tytalk';
         setIncomingCall(null);
-        void invokePluginAction<{ accepted: boolean; session?: TytalkJoinSession | P2pJoinSession }>(
+        void invokePluginAction<{ accepted: boolean; status?: string; session?: TytalkJoinSession | P2pJoinSession }>(
           targetPlugin,
           'respond_call',
           {
@@ -1007,16 +1077,17 @@ function AuthenticatedWorkspaceApp() {
           }
         )
           .then((res) => {
+            if (res.result.status === 'busy') showToast(l('请先结束当前通话或会议', 'End your current call or meeting first.'));
             if (res.result.accepted && res.result.session) {
               if (targetPlugin === 'official.rtc-p2p') {
-                setActiveP2pSession({
+                enterCall({
                   ...(res.result.session as P2pJoinSession),
                   joinSource: 'callee_accept',
                   initialMic: 'on',
                   initialCamera: inv.callType === 'video' && inv.mode !== 'meeting' ? 'on' : 'off',
                 });
               } else {
-                setActiveTytalkSession({
+                enterCall({
                   ...(res.result.session as TytalkJoinSession),
                   joinSource: 'callee_accept',
                   initialMic: 'on',
@@ -1027,7 +1098,7 @@ function AuthenticatedWorkspaceApp() {
           })
           .catch((err) => {
             showToast(err instanceof Error ? err.message : String(err), 'error');
-          });
+          }).finally(() => { answeringRef.current = null; });
       }
     });
     return () => {
@@ -1081,13 +1152,17 @@ function AuthenticatedWorkspaceApp() {
 
       // Handle global incoming/cancelled/missed call ringing events on ANY page
       if (ev.topic === 'rtc.call.incoming' && p.inviteId && p.calleeId === currentUserId) {
-        setActiveTytalkSession((curSession) => {
-          if (curSession && curSession.meetingId === p.meetingId) {
-            return curSession;
-          }
-          setIncomingCall(p as unknown as IncomingCallInvite);
-          return curSession;
-        });
+        if (!receiveInvite(p as unknown as IncomingCallInvite)) return;
+      } else if (ev.topic === 'rtc.call.busy_missed') {
+        if (p.calleeId !== currentUserId) return;
+        const id = `busy:${ev.eventSeq ?? ev.timestamp}:${p.inviterId}`;
+        setNotifications(prev => prev.some(item => item.id === id) ? prev : [{
+          id, topic: ev.topic, title: l('忙线时的未接来电', 'Missed while busy'),
+          body: `${String(p.inviterName ?? '')} · ${p.callType === 'video' ? l('视频通话', 'Video call') : l('语音通话', 'Voice call')}`,
+          route: notificationTarget('/im', p.channelId), read: false,
+          timestamp: ev.timestamp ?? new Date().toISOString(),
+        }, ...prev.slice(0, 49)]);
+        return;
       } else if (
         ev.topic === 'rtc.call.cancelled' ||
         ev.topic === 'rtc.call.missed' ||
@@ -1098,12 +1173,14 @@ function AuthenticatedWorkspaceApp() {
           cur && (cur.inviteId === p.inviteId || cur.meetingId === p.meetingId) ? null : cur
         );
       } else if (ev.topic === 'rtc.tytalk.ended' || ev.topic === 'rtc.p2p.ended') {
-        const endedMeetingId = p.id ?? p.meetingId;
+        const endedMeetingId = p.meetingId ?? p.id;
         setIncomingCall((cur) => (cur && cur.meetingId === endedMeetingId ? null : cur));
         const reason = typeof p.endReason === 'string' ? p.endReason : undefined;
         const endMsg =
           reason === 'peer_left'
             ? l('对方已离开，通话已结束', 'Peer left — call ended')
+            : reason === 'call_busy'
+              ? busyCallLabel()
             : reason === 'call_declined'
               ? l('对方已拒绝接听', 'Call declined')
               : reason === 'call_missed'
@@ -1120,7 +1197,7 @@ function AuthenticatedWorkspaceApp() {
                       : l('通话或会议已结束', 'Call / meeting ended');
         if (ev.topic === 'rtc.p2p.ended') {
           setActiveP2pSession((cur) => {
-            if (cur && (cur.meetingId === endedMeetingId || cur.roomId === p.roomId)) {
+            if (cur && matchesRtcEnd(cur, p)) {
               showToast(endMsg);
               return null;
             }
@@ -1128,7 +1205,7 @@ function AuthenticatedWorkspaceApp() {
           });
         } else {
           setActiveTytalkSession((cur) => {
-            if (cur && (cur.meetingId === endedMeetingId || cur.roomId === p.roomId)) {
+            if (cur && matchesRtcEnd(cur, p)) {
               showToast(endMsg);
               return null;
             }
@@ -1270,7 +1347,22 @@ function AuthenticatedWorkspaceApp() {
           });
         }
       }
-    }, { userId: currentUserId });
+    }, {
+      userId: currentUserId,
+      onDuplicateRtcOutcome: (id, ended) => {
+        if (ringingRef.current?.meetingId === id) {
+          dismissNativeIncomingCall(ringingRef.current.inviteId, id);
+          setIncomingCall(cur => cur?.meetingId === id ? null : cur);
+        }
+        if (ended) {
+          setActiveTytalkSession(cur => cur?.meetingId === id ? null : cur);
+          setActiveP2pSession(cur => cur?.meetingId === id ? null : cur);
+        }
+      },
+      isMeetingActiveAuthoritative: (meetingId: string) =>
+        activeTytalkSessionRef.current?.meetingId === meetingId ||
+        activeP2pSessionRef.current?.meetingId === meetingId,
+    });
     return disconnect;
   }, [bootstrap?.principal?.id, locale, serverGeneration]);
 
@@ -3561,11 +3653,12 @@ function AuthenticatedWorkspaceApp() {
         {activeTytalkSession && (
           <Suspense fallback={null}>
             <TytalkRoomPanel
+              key={activeTytalkSession.meetingId}
               session={activeTytalkSession}
               lastRealtimeEvent={lastRealtimeEvent}
               currentUserId={bootstrap.principal?.id}
               onClose={() => {
-                setActiveTytalkSession(null);
+                setActiveTytalkSession((cur) => cur === activeTytalkSession ? null : cur);
                 setRealtimeTick((t) => t + 1);
               }}
               onToast={showToast}
@@ -3575,9 +3668,10 @@ function AuthenticatedWorkspaceApp() {
         {activeP2pSession && (
           <Suspense fallback={null}>
             <P2pRoomPanel
+              key={activeP2pSession.meetingId}
               session={activeP2pSession}
               onClose={() => {
-                setActiveP2pSession(null);
+                setActiveP2pSession((cur) => cur === activeP2pSession ? null : cur);
                 setRealtimeTick((t) => t + 1);
               }}
               onToast={showToast}
@@ -3611,8 +3705,8 @@ function AuthenticatedWorkspaceApp() {
                 isActive={routePath === '/im'}
                 realtimeTick={realtimeTick}
                 lastRealtimeEvent={lastRealtimeEvent}
-                onJoinTytalkSession={(s) => setActiveTytalkSession(s)}
-                onJoinP2pSession={(s) => setActiveP2pSession(s)}
+                onJoinTytalkSession={enterCall}
+                onJoinP2pSession={enterCall}
                 onUnreadTotalChange={(n) => setImUnreadTotal(n)}
                 onNavigate={(r) => navigateTo(r)}
                 onToast={showToast}
@@ -3663,7 +3757,7 @@ function AuthenticatedWorkspaceApp() {
                     (bootstrap.principal?.permissions ?? []).includes('rtc.p2p.configure'))
               )}
               realtimeTick={realtimeTick}
-              onJoinSession={(s) => setActiveP2pSession(s)}
+              onJoinSession={enterCall}
               onToast={showToast}
             />
           )}
@@ -3681,7 +3775,7 @@ function AuthenticatedWorkspaceApp() {
                   (bootstrap.principal?.permissions ?? []).includes('rtc.meeting.start')
               )}
               realtimeTick={realtimeTick}
-              onJoinSession={(s) => setActiveTytalkSession(s)}
+              onJoinSession={enterCall}
               onToast={showToast}
             />
           )}
@@ -3817,16 +3911,17 @@ function AuthenticatedWorkspaceApp() {
 
         {/* Global Incoming Call Ringing Overlay */}
         <IncomingCallModal
-          invite={incomingCall}
+          invite={activeP2pSession || activeTytalkSession ? null : incomingCall}
+          onAnswering={(id) => { answeringRef.current = id; }}
           onAccept={(session) => {
             dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
             setIncomingCall(null);
-            setActiveTytalkSession(session);
+            enterCall(session);
           }}
           onAcceptP2p={(session) => {
             dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);
             setIncomingCall(null);
-            setActiveP2pSession(session);
+            enterCall(session);
           }}
           onDismiss={() => {
             dismissNativeIncomingCall(incomingCall?.inviteId, incomingCall?.meetingId);

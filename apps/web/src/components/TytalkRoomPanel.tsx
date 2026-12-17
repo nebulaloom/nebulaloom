@@ -1,3 +1,5 @@
+import { busyCallLabel, ringingLabel } from '../lib/call-availability';
+import { matchesRtcEnd } from '../lib/realtime-sync';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -162,7 +164,7 @@ interface CallInviteStatus {
   calleeId: string;
   calleeName: string;
   inviterName: string;
-  status: 'ringing' | 'accepted' | 'declined' | 'missed' | 'cancelled';
+  status: 'ringing' | 'accepted' | 'declined' | 'busy' | 'missed' | 'cancelled';
   createdAt: string;
 }
 
@@ -466,6 +468,11 @@ export function TytalkRoomPanel({
 
   const leftReportedRef = useRef(false);
   const remoteClosedRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const lastReportedMicRef = useRef<string>('');
   const lastNetReportRef = useRef<{ level?: NetworkQualityLevel; at: number }>({ at: 0 });
   const desktopClient = isTauriDesktop();
@@ -588,6 +595,7 @@ export function TytalkRoomPanel({
 
   const formatEndReasonToast = (reason?: string) => {
     if (reason === 'peer_left') return l('对方已离开，通话已结束', 'Peer left — call ended');
+    if (reason === 'call_busy') return busyCallLabel();
     if (reason === 'call_declined') return l('对方已拒绝接听', 'Call declined');
     if (reason === 'call_missed') return l('对方暂未接听，通话已结束', 'No answer — call ended');
     if (reason === 'all_left') {
@@ -610,7 +618,7 @@ export function TytalkRoomPanel({
   };
 
   const closeFromRemoteEnd = (reason?: string) => {
-    if (remoteClosedRef.current) return;
+    if (!mountedRef.current || remoteClosedRef.current) return;
     remoteClosedRef.current = true;
     leftReportedRef.current = true;
     setShowLeaveMenu(false);
@@ -748,7 +756,7 @@ export function TytalkRoomPanel({
   const handleRealtimeRef = useRef<(ev: { topic: string; payload: unknown }) => void>(() => {});
   handleRealtimeRef.current = ({ topic, payload }) => {
     const p = (payload ?? {}) as Record<string, unknown>;
-    if (topic === 'rtc.tytalk.ended' && (p.id === session.meetingId || p.roomId === session.roomId)) {
+    if (topic === 'rtc.tytalk.ended' && matchesRtcEnd(session, p)) {
       closeFromRemoteEnd(typeof p.endReason === 'string' ? p.endReason : undefined);
       return;
     }
@@ -902,7 +910,9 @@ export function TytalkRoomPanel({
       p.meetingId === session.meetingId
     ) {
       void loadCallInvites();
-      if (topic === 'rtc.call.declined' && p.calleeName) {
+      if (topic === 'rtc.call.declined' && p.status === 'busy') {
+        onToast(busyCallLabel());
+      } else if (topic === 'rtc.call.declined' && p.calleeName) {
         onToast(l(`${String(p.calleeName)} 已拒绝接听`, `${String(p.calleeName)} declined the call`));
       } else if (topic === 'rtc.call.missed' && p.calleeName) {
         onToast(l(`${String(p.calleeName)} 暂未接听`, `${String(p.calleeName)} did not answer`));
@@ -923,7 +933,7 @@ export function TytalkRoomPanel({
     if (selectedInviteIds.length === 0) return;
     setInvitingBusy(true);
     try {
-      const res = await invokePluginAction<{ invites: CallInviteStatus[] }>(
+      const res = await invokePluginAction<{ invites: CallInviteStatus[]; busyUserIds?: string[] }>(
         'official.rtc-tytalk',
         'invite_to_call',
         { meetingId: session.meetingId, calleeIds: selectedInviteIds }
@@ -932,11 +942,7 @@ export function TytalkRoomPanel({
       setShowInviteModal(false);
       void loadCallInvites();
       const invitedNames = (res.result.invites ?? []).map((i) => i.calleeName);
-      onToast(
-        invitedNames.length > 0
-          ? l(`正在呼叫：${invitedNames.join('、')}`, `Calling: ${invitedNames.join(', ')}`)
-          : l('已发出呼叫邀请', 'Call invites sent')
-      );
+      onToast(ringingLabel(invitedNames, res.result.busyUserIds?.length));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1149,6 +1155,7 @@ export function TytalkRoomPanel({
       setStats((ev as CustomEvent<RoomStats>).detail);
     });
     room.addEventListener('ended', (ev) => {
+      if (cancelled || roomRef.current !== room) return;
       const detail = (ev as CustomEvent<{ reason?: string }>).detail;
       closeFromRemoteEnd(detail?.reason);
     });
@@ -3095,6 +3102,8 @@ export function TytalkRoomPanel({
                               ? l('振铃中…', 'Ringing...')
                               : latestInv.status === 'accepted'
                                 ? l('已接听', 'Joined')
+                                : latestInv.status === 'busy'
+                                  ? l('忙线中', 'Busy')
                                 : latestInv.status === 'declined'
                                   ? l('已拒绝', 'Declined')
                                   : l('未接听', 'Missed')}

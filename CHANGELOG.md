@@ -3,6 +3,12 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.10.2] - 2026-12-17
+
+- **通话与会议防打扰**：正在通话或开会时，新来电不抢占当前会话。主叫会看到忙线提示，被叫可以在消息中心查看未接来电。群呼仍会通知空闲成员。
+- **重拨与断线恢复**：修复接听和心跳交错时可能误挂断的问题，避免旧通话的结束消息关闭新通话，改进会议卡片和结束消息的失败重试。
+- **音频体验**：优化弱网下的语音缓冲和就近接入，改进音频统计，区分缺少采样和实测零丢包。建议通话双方均更新客户端或刷新网页版。
+
 ## [v2.10.1] - 2026-12-15
 
 - 桌面端与移动端 Google / GitHub 第三方登录自动回跳客户端修复（[auth-oauth-mail.ts](packages/server/src/auth-oauth-mail.ts)、[native-oauth.ts](apps/web/src/lib/native-oauth.ts)、[AuthGate.tsx](apps/web/src/views/AuthGate.tsx)、[App.tsx](apps/web/src/App.tsx)）：彻底解决桌面 App 与移动 App 首次连接官方云或自建站时，点击 Google / GitHub 登录跳入系统浏览器完成后停留在网页端、无法回到客户端的问题；网页端 OAuth 流程与现有 Google / GitHub 回调地址配置保持 100% 兼容无需改动。

@@ -1,3 +1,4 @@
+import { busyCallLabel, ringingLabel } from '../lib/call-availability';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Crown,
@@ -513,6 +514,7 @@ export function P2pRoomPanel({
         ev.topic === 'rtc.call.missed' ||
         ev.topic === 'rtc.call.cancelled'
       ) {
+        if (p.status === 'busy') onToast(busyCallLabel());
         setPendingInvites((prev) => prev.filter((i) => i.calleeId !== p.calleeId));
       }
     });
@@ -635,6 +637,7 @@ export function P2pRoomPanel({
           ).then((r) => r.result);
       void hbPromise
         .then((res) => {
+          if (closingRef.current || meshRef.current !== mesh) return;
           if (res.ended) {
             onToast(l('通话或房间已结束', 'Call / room ended'));
             onClose();
@@ -907,6 +910,7 @@ export function P2pRoomPanel({
     try {
       const res = await invokePluginAction<{
         invites: Array<{ inviteId: string; calleeId: string; calleeName: string; status: string }>;
+        busyUserIds?: string[];
       }>('official.rtc-p2p', 'invite_call', {
         meetingId: session.meetingId,
         calleeIds: selectedInviteIds,
@@ -915,14 +919,7 @@ export function P2pRoomPanel({
       setPendingInvites((prev) => [...prev, ...added]);
       setSelectedInviteIds([]);
       setShowInviteModal(false);
-      if (added.length > 0) {
-        onToast(
-          l(
-            `已呼叫：${added.map((i) => i.calleeName).join('、')}`,
-            `Ringing: ${added.map((i) => i.calleeName).join(', ')}`
-          )
-        );
-      }
+      onToast(ringingLabel(added.map(i => i.calleeName), res.result.busyUserIds?.length));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {

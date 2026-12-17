@@ -37,12 +37,14 @@ export function IncomingCallModal({
   onAccept,
   onAcceptP2p,
   onDismiss,
+  onAnswering,
   onToast,
 }: {
   invite: IncomingCallInvite | null;
   onAccept: (session: TytalkJoinSession) => void;
   onAcceptP2p?: (session: P2pJoinSession) => void;
   onDismiss: () => void;
+  onAnswering?: (id: string | null) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const { l } = useI18n();
@@ -85,6 +87,7 @@ export function IncomingCallModal({
       decision === 'accept' && isVideo && invite.mode !== 'meeting';
     const preCamPromise = shouldPreCaptureCam ? startGestureCameraCapture() : undefined;
     if (decision === 'accept') {
+      onAnswering?.(invite.meetingId);
       unlockAudioGesture();
     }
     setBusy(decision);
@@ -92,13 +95,15 @@ export function IncomingCallModal({
     try {
       const res = await invokePluginAction<{
         accepted: boolean;
+        status?: string;
         session?: TytalkJoinSession | P2pJoinSession;
       }>(providerPluginId, 'respond_call', {
         inviteId: invite.inviteId,
         meetingId: invite.meetingId,
         decision,
       });
-      if (decision === 'accept' && res.result.session) {
+      if (res.result.status === 'busy') onToast(l('请先结束当前通话或会议', 'End your current call or meeting first.'));
+      if (decision === 'accept' && res.result.accepted && res.result.session) {
         if (providerPluginId === 'official.rtc-p2p') {
           onAcceptP2p?.({
             ...(res.result.session as P2pJoinSession),
@@ -123,6 +128,7 @@ export function IncomingCallModal({
       onToast(err instanceof Error ? err.message : String(err), 'error');
       onDismiss();
     } finally {
+      if (decision === 'accept') onAnswering?.(null);
       setBusy(null);
     }
   };

@@ -425,4 +425,151 @@ describe.skipIf(!PG_URL)('NebulaLoom v2.8.1 Real PostgreSQL + Dual-Instance Reli
       await lockClient.end().catch(() => {});
     }
   });
+
+  it('P1-2 Real PostgreSQL Dual-Connection READ COMMITTED Interleaving: peer_left version CAS MUST abort when concurrent callee heartbeat commits first', async () => {
+    const serverA = await createNebulaLoomServer({ dbBackend: await makePgBackend(PG_URL!) });
+    servers.push(serverA);
+
+    const serverRequire = createRequire(new URL('../packages/server/package.json', import.meta.url));
+    const { Client } = serverRequire('pg') as {
+      Client: new (opts: { connectionString: string }) => {
+        connect(): Promise<void>;
+        query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; rowCount: number }>;
+        end(): Promise<void>;
+      };
+    };
+
+    const rtcSchema = 'plugin_official_rtc_tytalk';
+    const mtgId = `tymtg_pg_race_${Date.now()}`;
+    const connH = new Client({ connectionString: PG_URL! });
+    const connE = new Client({ connectionString: PG_URL! });
+    await Promise.all([connH.connect(), connE.connect()]);
+
+    try {
+      // Seed an active 1-on-1 call at state_version=2 where caller is fresh and callee lease is stale (>16s old)
+      await connH.query(
+        `INSERT INTO "${rtcSchema}".meetings
+         (id, workspace_id, channel_id, tytalk_room_id, room_name, profile, slot_count, base_url, host_id, host_name, status, call_type, mode, state_version)
+         VALUES ($1, 'ws_default', 'chn_dm_pg', 'rm_pg_race', 'PG并发交错验证', 'av_meeting', 8, 'https://api.tytalk.cc', 'usr_caller', 'Caller', 'active', 'audio', 'call', 2)`,
+        [mtgId]
+      );
+      await connH.query(
+        `INSERT INTO "${rtcSchema}".meeting_participants (meeting_id, user_id, last_seen_at)
+         VALUES ($1, 'usr_caller', NOW()), ($1, 'usr_callee', NOW() - INTERVAL '30 seconds')`,
+        [mtgId]
+      );
+
+      // T1–T2 (Connection H — Callee heartbeat renewal under READ COMMITTED):
+      // Locks meetings row, bumps state_version 2 -> 3, updates callee last_seen_at = NOW(), NOT YET COMMITTED!
+      await connH.query('BEGIN');
+      await connH.query(
+        `WITH active_mtg AS (
+           UPDATE "${rtcSchema}".meetings
+           SET state_version = state_version + 1
+           WHERE id = $1 AND status = 'active'
+           RETURNING id
+         )
+         INSERT INTO "${rtcSchema}".meeting_participants (meeting_id, user_id, last_seen_at)
+         SELECT id, 'usr_callee', NOW() FROM active_mtg
+         ON CONFLICT (meeting_id, user_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
+        [mtgId]
+      );
+
+      // T3–T4 (Connection E — Caller peer_left CAS observing stale expectedVersion=2):
+      // Takes its statement snapshot BEFORE H commits (sees only 1 active lease!), then BLOCKS on H's row lock!
+      let eSettled = false;
+      const cutoffIso = new Date(Date.now() - 16_000).toISOString();
+      const endPromise = connE
+        .query(
+          `UPDATE "${rtcSchema}".meetings
+           SET status = 'ended', end_reason = 'peer_left', ended_at = NOW(), state_version = state_version + 1
+           WHERE id = $1
+             AND status = 'active'
+             AND state_version = $2::bigint
+             AND NOT EXISTS (
+               SELECT 1 FROM "${rtcSchema}".call_invites ci
+               WHERE ci.meeting_id = meetings.id AND ci.status = 'ringing'
+             )
+             AND (
+               SELECT COUNT(*) FROM "${rtcSchema}".meeting_participants mp
+               WHERE mp.meeting_id = meetings.id
+                 AND mp.last_seen_at IS NOT NULL
+                 AND mp.last_seen_at > $3::timestamptz
+             ) <= 1
+           RETURNING id, status, state_version`,
+          [mtgId, 2, cutoffIso]
+        )
+        .then((res) => {
+          eSettled = true;
+          return res;
+        });
+
+      // Verify E is genuinely blocked waiting on H's PostgreSQL row lock
+      await new Promise((r) => setTimeout(r, 120));
+      expect(eSettled).toBe(false);
+
+      // T5: Connection H commits (state_version=3, 2 live participants)!
+      await connH.query('COMMIT');
+
+      // T6–T7: Connection E unblocks under PostgreSQL READ COMMITTED EPQ ->
+      // state_version = 2 fails against committed state_version = 3 -> 0 rows updated!
+      const endRes = await endPromise;
+      expect(endRes.rows).toHaveLength(0);
+
+      const finalRow = await connE.query(
+        `SELECT status, state_version FROM "${rtcSchema}".meetings WHERE id = $1`,
+        [mtgId]
+      );
+      expect(finalRow.rows[0]?.status).toBe('active');
+      expect(Number(finalRow.rows[0]?.state_version)).toBe(3);
+
+      // P0-2 R5 Dual-Instance Real PostgreSQL Idempotent End System Message:
+      // Two independent NebulaLoomServer instances concurrently compensating the same ended meeting
+      // MUST insert EXACTLY 1 message row in PostgreSQL!
+      const serverB = await createNebulaLoomServer({ dbBackend: await makePgBackend(PG_URL!) });
+      servers.push(serverB);
+      const capA = serverA.kernel.getCapability<{
+        sendTextMessage: (input: {
+          channelId: string;
+          senderId: string;
+          text?: string;
+          idempotencyKey?: string;
+        }) => Promise<{ messageId: string; seq: number }>;
+      }>('cap:messaging/v1')!;
+      const capB = serverB.kernel.getCapability<{
+        sendTextMessage: (input: {
+          channelId: string;
+          senderId: string;
+          text?: string;
+          idempotencyKey?: string;
+        }) => Promise<{ messageId: string; seq: number }>;
+      }>('cap:messaging/v1')!;
+      const pgIdemKey = `rtc_tytalk_end_msg:${mtgId}`;
+      const [resA, resB] = await Promise.all([
+        capA.sendTextMessage({
+          channelId: 'chn_general',
+          senderId: 'system',
+          text: '📹 PG 双实例并发幂等验证',
+          idempotencyKey: pgIdemKey,
+        }),
+        capB.sendTextMessage({
+          channelId: 'chn_general',
+          senderId: 'system',
+          text: '📹 PG 双实例并发幂等验证',
+          idempotencyKey: pgIdemKey,
+        }),
+      ]);
+      expect(resA.messageId).toBe(resB.messageId);
+      const pgMsgs = await connH.query(
+        `SELECT id FROM "plugin_official_im".messages WHERE id = $1`,
+        [resA.messageId]
+      );
+      expect(pgMsgs.rows).toHaveLength(1);
+    } finally {
+      await connH.query('ROLLBACK').catch(() => {});
+      await connH.query(`DELETE FROM "${rtcSchema}".meeting_participants WHERE meeting_id = $1`, [mtgId]).catch(() => {});
+      await connH.query(`DELETE FROM "${rtcSchema}".meetings WHERE id = $1`, [mtgId]).catch(() => {});
+      await Promise.all([connH.end().catch(() => {}), connE.end().catch(() => {})]);
+    }
+  });
 });

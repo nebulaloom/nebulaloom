@@ -575,9 +575,13 @@ export const imPlugin = definePlugin({
         text,
         attachments: rawAttachments,
         replyToId,
+        idempotencyKey,
       }) => {
         await assertDirectSend(channelId, senderId);
-        const msgId = `msg_${randomUUID().slice(0, 10)}`;
+        const cleanIdem = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+        const msgId = cleanIdem
+          ? `msg_idem_${createHash('sha256').update(`${channelId}:${cleanIdem}`).digest('hex').slice(0, 24)}`
+          : `msg_${randomUUID().slice(0, 10)}`;
         const senderName = explicitName?.trim() || (await resolveSenderName(senderId));
         const safeText = String(text ?? '').trim();
         const attachments: ChatAttachment[] = Array.isArray(rawAttachments)
@@ -607,7 +611,9 @@ export const imPlugin = definePlugin({
           : [];
         const rows = await ctx.db.query<MessageRow>(
           `INSERT INTO messages (id, channel_id, sender_id, sender_name, msg_type, text_content, attachments_json, reply_to_id)
-           VALUES ($1, $2, $3, $4, 'text', $5, $6, $7) RETURNING *`,
+           VALUES ($1, $2, $3, $4, 'text', $5, $6, $7)
+           ON CONFLICT (id) DO NOTHING
+           RETURNING *`,
           [
             msgId,
             channelId,
@@ -618,6 +624,19 @@ export const imPlugin = definePlugin({
             replyToId ?? null,
           ]
         );
+        if (rows.length === 0 && cleanIdem) {
+          // Idempotent duplicate across retry or concurrent multi-instance compensation:
+          // return existing persisted message WITHOUT inserting a duplicate or re-emitting im.message.created!
+          const existingRows = await ctx.db.query<MessageRow>(
+            'SELECT * FROM messages WHERE id = $1 LIMIT 1',
+            [msgId]
+          );
+          const existing = existingRows[0];
+          if (existing) {
+            const savedExisting = serializeMessage(existing);
+            return { messageId: savedExisting.id, seq: savedExisting.seq, createdAt: savedExisting.createdAt };
+          }
+        }
         let replyLookup: Map<string, MessageRow> | undefined;
         if (replyToId) {
           const refRows = await ctx.db.query<MessageRow>('SELECT * FROM messages WHERE id = $1', [

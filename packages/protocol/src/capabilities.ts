@@ -20,6 +20,8 @@ export interface MessagingCapabilityV1 {
     text?: string;
     attachments?: MessagingAttachment[];
     replyToId?: string;
+    /** Optional deterministic business idempotency key (DB PRIMARY KEY dedupe across retries & instances). */
+    idempotencyKey?: string;
   }): Promise<{ messageId: string; seq: number; createdAt: string }>;
 
   sendInteractiveCard(input: {

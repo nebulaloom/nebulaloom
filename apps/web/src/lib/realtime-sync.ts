@@ -303,15 +303,188 @@ function saveStoredCursor(storageKey: string, cursor: StoredCursor): void {
   }
 }
 
+const RTC_TERMINAL_TOPICS = new Set(['rtc.tytalk.ended', 'rtc.p2p.ended']);
+const RTC_NON_TERMINAL_TOPICS = new Set([
+  'rtc.call.incoming',
+  'rtc.call.invited',
+  'rtc.call.answered',
+  'rtc.call.declined',
+  'rtc.call.missed',
+  'rtc.call.cancelled',
+  'rtc.tytalk.participants',
+  'rtc.tytalk.media_state',
+  'rtc.tytalk.roster',
+  'rtc.p2p.peer_joined',
+  'rtc.p2p.peer_left',
+  'rtc.p2p.roster',
+]);
+const RTC_MONOTONIC_SNAPSHOT_TOPICS = new Set([
+  'rtc.tytalk.participants',
+  'rtc.tytalk.roster',
+  'rtc.p2p.roster',
+]);
+
+export interface RtcEventGuardStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+  key?(index: number): string | null;
+  readonly length?: number;
+}
+
+export interface RtcEventGuardOptions {
+  maxTracked?: number;
+  retentionMs?: number;
+  storage?: RtcEventGuardStorage | null;
+  storageKeyPrefix?: string;
+  /** Optional live-session hint for old, non-terminal messages only. */
+  isMeetingActiveAuthoritative?: (meetingId: string) => boolean;
+}
+
+// Room numbers can be reused on redial. An explicit meeting id always wins.
+export function matchesRtcEnd(
+  session: { meetingId: string; roomId: string },
+  payload: Record<string, unknown>
+): boolean {
+  const id = payload.meetingId ?? payload.id;
+  if (id != null) return id === session.meetingId;
+  return Boolean(session.roomId) && payload.roomId === session.roomId;
+}
+
+// Exact, independently written receipts. A tab must not overwrite another
+// tab's terminal state with an older snapshot. Bound the hot cache by size,
+// but keep retry receipts until the delivery horizon, never by global time order.
+export function createRtcEventGuard(optionsOrMax: number | RtcEventGuardOptions = {}) {
+  const opts: RtcEventGuardOptions =
+    typeof optionsOrMax === 'number' ? { maxTracked: optionsOrMax } : optionsOrMax;
+  const maxTracked = Math.max(16, opts.maxTracked ?? 4096);
+  const retentionMs = Math.max(60_000, opts.retentionMs ?? 24 * 60 * 60 * 1000);
+  const keyPrefix = opts.storageKeyPrefix ?? 'nebulaloom.rtc.guard.v1';
+  let storage = opts.storage;
+  if (storage === undefined && typeof window !== 'undefined') {
+    try { storage = window.localStorage; } catch { storage = null; }
+  }
+  const retryWindowMs = 24 * 60 * 60 * 1000;
+  const ttl = Math.max(retentionMs, retryWindowMs) + 60_000;
+  const prefix = `${keyPrefix}:receipt:`;
+  const hot = new Map<string, number>();
+  // When storage is unavailable, time (not volume) bounds the fallback.
+  const volatile = new Map<string, number>();
+  const maxVersionByTopic = new Map<string, number>();
+  let nextCleanup = 0;
+
+  function cleanup(now: number) {
+    if (now < nextCleanup) return;
+    nextCleanup = now + 60 * 60 * 1000;
+    for (const [key, until] of volatile) if (until <= now) volatile.delete(key);
+    if (!storage?.key || !storage.removeItem) return;
+    try {
+      for (let i = (storage.length ?? 0) - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (key?.startsWith(prefix) && Number(storage.getItem(key)) <= now) storage.removeItem(key);
+      }
+    } catch { /* storage may be disabled mid-session */ }
+  }
+
+  function recorded(key: string, now: number) {
+    if ((hot.get(key) ?? 0) > now || (volatile.get(key) ?? 0) > now) return true;
+    try { return Number(storage?.getItem(prefix + key)) > now; }
+    catch { return false; }
+  }
+
+  function remember(key: string, now: number) {
+    const until = now + ttl;
+    try {
+      if (storage) {
+        storage.setItem(prefix + key, String(until));
+        hot.set(key, until);
+        if (hot.size > maxTracked) hot.delete(hot.keys().next().value!);
+        return;
+      }
+    } catch { /* quota or private browsing */ }
+    volatile.set(key, until);
+  }
+
+  const extractEventTs = (p: Record<string, unknown>, rawTimestamp?: string): number | null => {
+    if (typeof p.emittedAtMs === 'number' && Number.isFinite(p.emittedAtMs) && p.emittedAtMs > 0) {
+      return p.emittedAtMs;
+    }
+    const numEmitted = Number(p.emittedAtMs);
+    if (Number.isFinite(numEmitted) && numEmitted > 0) {
+      return numEmitted;
+    }
+    if (typeof rawTimestamp === 'string' && rawTimestamp.trim()) {
+      const parsed = Date.parse(rawTimestamp);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+  };
+
+  return {
+    accept(ev: { topic: string; payload: unknown; timestamp?: string }): boolean {
+      const topic = ev.topic;
+      if (!RTC_TERMINAL_TOPICS.has(topic) && !RTC_NON_TERMINAL_TOPICS.has(topic)) {
+        return true;
+      }
+      const now = Date.now();
+      const p = (ev.payload && typeof ev.payload === 'object' ? ev.payload : {}) as Record<string, unknown>;
+      const eventId = typeof p.eventId === 'string' && p.eventId.trim() ? p.eventId.trim() : '';
+      const eventTs = extractEventTs(p, ev.timestamp);
+      const rawMeetingId =
+        typeof p.meetingId === 'string' && p.meetingId.trim()
+          ? p.meetingId.trim()
+          : typeof p.id === 'string' && p.id.trim()
+            ? p.id.trim()
+            : '';
+
+      cleanup(now);
+      if (eventId && recorded(`event:${eventId}`, now)) return false;
+      if (rawMeetingId && recorded(`ended:${rawMeetingId}`, now)) return false;
+      if (rawMeetingId && RTC_TERMINAL_TOPICS.has(topic)) {
+        remember(`ended:${rawMeetingId}`, now);
+        return true;
+      }
+
+      if (rawMeetingId) {
+        // A stale invitation must not ring again on a cold replay. Never compare
+        // one meeting's timestamp to a different meeting's timestamp.
+        if ((topic === 'rtc.call.answered' || topic === 'rtc.call.incoming') &&
+            eventTs !== null && now - eventTs > retryWindowMs &&
+            !opts.isMeetingActiveAuthoritative?.(rawMeetingId)) return false;
+        if (RTC_MONOTONIC_SNAPSHOT_TOPICS.has(topic)) {
+          const ver = typeof p.meetingVersion === 'number' ? p.meetingVersion : Number(p.meetingVersion);
+          if (Number.isFinite(ver) && ver > 0) {
+            const k = `${rawMeetingId}:${topic}`;
+            const prev = maxVersionByTopic.get(k) ?? 0;
+            if (ver < prev) return false;
+            maxVersionByTopic.set(k, ver);
+            if (maxVersionByTopic.size > maxTracked) {
+              const oldest = maxVersionByTopic.keys().next().value;
+              if (oldest !== undefined) maxVersionByTopic.delete(oldest);
+            }
+          }
+        }
+      }
+
+      if (eventId) remember(`event:${eventId}`, now);
+      return true;
+    },
+    isMeetingEnded(meetingId: string): boolean {
+      return recorded(`ended:${meetingId}`, Date.now());
+    },
+  };
+}
+
 /**
- * Filter out superseded ringing invites inside a replay batch so reconnecting
- * after a missed/cancelled call never briefly triggers a phantom ringtone.
+ * Filter out superseded ringing invites and post-end call transitions inside a replay batch
+ * so reconnecting after a missed/cancelled/ended call never briefly triggers phantom ringing or answered toasts.
  */
 function pruneSupersededCallInvites(
   events: Array<{ topic: string; payload: unknown; eventSeq?: number; timestamp?: string }>
 ): Array<{ topic: string; payload: unknown; eventSeq?: number; timestamp?: string }> {
   const terminatedInviteIds = new Set<string>();
   const terminatedMeetingIds = new Set<string>();
+  const endedMeetingIds = new Set<string>();
   for (const ev of events) {
     const p = (ev.payload ?? {}) as Record<string, unknown>;
     if (
@@ -322,20 +495,32 @@ function pruneSupersededCallInvites(
     ) {
       if (typeof p.inviteId === 'string') terminatedInviteIds.add(p.inviteId);
       if (typeof p.meetingId === 'string') terminatedMeetingIds.add(p.meetingId);
-    } else if (ev.topic === 'rtc.tytalk.ended') {
-      if (typeof p.id === 'string') terminatedMeetingIds.add(p.id);
+    } else if (ev.topic === 'rtc.tytalk.ended' || ev.topic === 'rtc.p2p.ended') {
+      if (typeof p.id === 'string') {
+        terminatedMeetingIds.add(p.id);
+        endedMeetingIds.add(p.id);
+      }
+      if (typeof p.meetingId === 'string') {
+        terminatedMeetingIds.add(p.meetingId);
+        endedMeetingIds.add(p.meetingId);
+      }
     }
   }
   if (terminatedInviteIds.size === 0 && terminatedMeetingIds.size === 0) {
     return events;
   }
   return events.filter((ev) => {
-    if (ev.topic !== 'rtc.call.incoming') return true;
     const p = (ev.payload ?? {}) as Record<string, unknown>;
     const inviteId = typeof p.inviteId === 'string' ? p.inviteId : '';
     const meetingId = typeof p.meetingId === 'string' ? p.meetingId : '';
-    if (inviteId && terminatedInviteIds.has(inviteId)) return false;
-    if (meetingId && terminatedMeetingIds.has(meetingId)) return false;
+    if (ev.topic === 'rtc.call.incoming') {
+      if (inviteId && terminatedInviteIds.has(inviteId)) return false;
+      if (meetingId && terminatedMeetingIds.has(meetingId)) return false;
+      return true;
+    }
+    if (ev.topic === 'rtc.call.answered' && meetingId && endedMeetingIds.has(meetingId)) {
+      return false;
+    }
     return true;
   });
 }
@@ -352,7 +537,11 @@ function pruneSupersededCallInvites(
  */
 export function startRealtimeSyncEngine(
   onEvent: (event: RealtimeClientEvent) => void,
-  options?: { userId?: string }
+  options?: {
+    userId?: string;
+    isMeetingActiveAuthoritative?: (meetingId: string) => boolean;
+    onDuplicateRtcOutcome?: (meetingId: string, ended: boolean) => void;
+  }
 ): () => void {
   let closedByCaller = false;
   let ws: WebSocket | null = null;
@@ -540,7 +729,21 @@ export function startRealtimeSyncEngine(
     updateStatus({ lastEventSeq });
   };
 
+  const rtcEventGuard = createRtcEventGuard({
+    storageKeyPrefix: `nebulaloom.rtc.guard.v2:${storageKey}`,
+    isMeetingActiveAuthoritative: options?.isMeetingActiveAuthoritative,
+  });
   const emit = (ev: RealtimeClientEvent) => {
+    if (!rtcEventGuard.accept(ev)) {
+      // A sibling tab may own the durable receipt, but each tab must still
+      // dismiss its own stale ringing UI without repeating notifications.
+      const p = ev.payload as { meetingId?: string; id?: string } | null;
+      const id = p?.meetingId ?? p?.id;
+      if (id && (RTC_TERMINAL_TOPICS.has(ev.topic) || ev.topic === 'rtc.call.answered')) {
+        options?.onDuplicateRtcOutcome?.(id, rtcEventGuard.isMeetingEnded(id));
+      }
+      return;
+    }
     dispatchRealtimeEvent(ev);
     onEvent(ev);
   };

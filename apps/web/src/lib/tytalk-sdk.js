@@ -1,6 +1,11 @@
 // @tytalk/sdk — Zero-dependency browser WebRTC SDK for tytalk
 // Supports split S/L and hybrid S+L rooms with configurable virtual audio slots.
 
+function emptyAudioWindow() {
+  return { dRx: 0, dLost: 0, dJbDelay: 0, dJbCount: 0, dConcealed: 0, dTotalSamples: 0,
+    maxJitterMs: 0, lossByTrack: new Map() };
+}
+
 export function extractOfferFingerprint(sdp = '') {
   for (const rawLine of sdp.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -58,14 +63,21 @@ function waitIceGatheringComplete(pc, timeoutMs = 1500) {
   });
 }
 
-function applyLowLatencyReceiverHints(receiver) {
-  if (!receiver) return;
+/**
+ * Leaves voice audio receivers in browser-native adaptive NetEQ mode (`null`),
+ * preventing 0ms buffer starvation/PLC stutter on Wi-Fi & 5G networks and keeping
+ * Opus In-Band FEC (`useinbandfec=1`) fully effective.
+ */
+function applyAdaptiveVoiceReceiverHints(receiver) {
+  if (!receiver) return false;
+  let ok = true;
   if ('playoutDelayHint' in receiver) {
-    try { receiver.playoutDelayHint = 0; } catch {}
+    try { receiver.playoutDelayHint = null; } catch { ok = false; }
   }
   if ('jitterBufferTarget' in receiver) {
-    try { receiver.jitterBufferTarget = 0; } catch {}
+    try { receiver.jitterBufferTarget = null; } catch { ok = false; }
   }
+  return ok;
 }
 
 /**
@@ -84,14 +96,20 @@ function applyVideoReceiverHints(receiver) {
 }
 
 function setReceiverPlayoutDelay(receiver, delayMs) {
-  if (!receiver || !Number.isFinite(delayMs)) return;
+  if (!receiver) return false;
+  if (delayMs === null || delayMs === undefined) {
+    return applyAdaptiveVoiceReceiverHints(receiver);
+  }
+  if (!Number.isFinite(delayMs)) return false;
   const clamped = Math.max(0, Math.min(500, Math.round(delayMs)));
+  let ok = true;
   if ('playoutDelayHint' in receiver) {
-    try { receiver.playoutDelayHint = Math.round(clamped) / 1000; } catch {}
+    try { receiver.playoutDelayHint = Math.round(clamped) / 1000; } catch { ok = false; }
   }
   if ('jitterBufferTarget' in receiver) {
-    try { receiver.jitterBufferTarget = clamped; } catch {}
+    try { receiver.jitterBufferTarget = clamped; } catch { ok = false; }
   }
+  return ok;
 }
 
 function isMobileRuntime() {
@@ -298,6 +316,7 @@ export class TytalkRoom extends EventTarget {
     this._remoteMusicVolume = 1.0;
     this._remoteAudioBySlot = new Map();
     this._remoteAudioReceivers = new Map();
+    this._appliedPlayoutDelayMs = new Map();
     this._prevVidStats = { jbDelay: 0, jbCount: 0, decodeTime: 0, framesDecoded: 0 };
     this._syncedMusicDelayMs = 0;
     this.listenNodeId = '';
@@ -315,7 +334,11 @@ export class TytalkRoom extends EventTarget {
     this._remoteAnalysers = new Map();
     this._micAnalyser = null;
     this._statsTimer = null;
-    this._prevJb = { delay: 0, count: 0 };
+    this._statsInflight = false;
+    this._statsGen = 0;
+    this._prevAudioTracks = new Map();
+    this._netWin = emptyAudioWindow();
+    this._netStatsTicks = 0;
     this._joined = false;
     this._leaving = false;
     this._ended = false;
@@ -472,6 +495,7 @@ export class TytalkRoom extends EventTarget {
     this._leaving = false;
     this._ended = false;
     const resp = await this._connectListen();
+    if (this._leaving || this._ended) throw new Error('Call ended before joining');
     this._joined = true;
     this._bindNetworkOnlineListener();
     this._startStatsPoller();
@@ -496,6 +520,12 @@ export class TytalkRoom extends EventTarget {
     this._audioEls = [];
     this._remoteAudioBySlot.clear();
     this._remoteAudioReceivers.clear();
+    this._appliedPlayoutDelayMs.clear();
+    this._statsGen += 1;
+    this._statsInflight = false;
+    this._prevAudioTracks.clear();
+    this._netStatsTicks = 0;
+    this._netWin = emptyAudioWindow();
     this._remoteAnalysers.clear();
 
     const pc = new this._RTCPeerConnection({
@@ -507,7 +537,9 @@ export class TytalkRoom extends EventTarget {
     // Receive room events (slot swaps, kicks, S-node failover republish, room close) over L-terminated DataChannel
     const dc = pc.createDataChannel('events');
     this.eventsDC = dc;
+    const isCurrent = () => !this._leaving && !this._ended && this.listenPC === pc;
     dc.onmessage = (ev) => {
+      if (!isCurrent()) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'slots') {
@@ -585,11 +617,16 @@ export class TytalkRoom extends EventTarget {
 
     let trackIdx = 0;
     pc.ontrack = (ev) => {
+      if (!isCurrent()) return;
       const idx = parseSlotIndex(ev.track, 'slot_', trackIdx++);
       if (ev.receiver) {
         this._remoteAudioReceivers.set(idx, ev.receiver);
       }
-      applyLowLatencyReceiverHints(ev.receiver);
+      if (applyAdaptiveVoiceReceiverHints(ev.receiver)) {
+        this._appliedPlayoutDelayMs.set(idx, null);
+      } else {
+        this._appliedPlayoutDelayMs.delete(idx);
+      }
       this._syncScreenAudioPlayoutDelay();
       // CRITICAL: Wrap each slot track in its own single-track MediaStream!
       // Passing a shared multi-track ev.streams[0] into N <audio> elements causes
@@ -607,12 +644,14 @@ export class TytalkRoom extends EventTarget {
     await pc.setLocalDescription(offer);
     await waitIceGatheringComplete(pc, 1500);
 
+    if (!isCurrent()) throw new Error('Stale listen session');
     const listenPref = this.preferredRegion || this._rerouteTargetRegion || undefined;
     const resp = await this._api('/api/v1/media/listen', 'POST', {
       offer_sdp: pc.localDescription.sdp,
       preferred_region: listenPref,
       region_auto: !this.preferredRegion,
     });
+    if (!isCurrent()) throw new Error('Stale listen session');
     this._rerouteTargetRegion = '';
     if (Array.isArray(resp.ice_servers) && resp.ice_servers.length > 0) {
       this.iceServers = resp.ice_servers;
@@ -625,6 +664,7 @@ export class TytalkRoom extends EventTarget {
     this._syncScreenAudioPlayoutDelay();
 
     await pc.setRemoteDescription({ type: 'answer', sdp: resp.answer_sdp });
+    if (!isCurrent()) throw new Error('Stale listen session');
     return resp;
   }
 
@@ -1474,7 +1514,7 @@ export class TytalkRoom extends EventTarget {
     const hasRemoteScreen = (this.videoTracks || []).some(
       (t) => t && (t.source_kind === 'screen' || t.slot === 0) && (!this.uid || t.uid !== this.uid),
     );
-    let musicTargetMs = 60;
+    let musicTargetMs = null;
     if (hasRemoteScreen) {
       const rawTarget = typeof measuredVideoPipelineMs === 'number' && Number.isFinite(measuredVideoPipelineMs) && measuredVideoPipelineMs > 0
         ? Math.max(100, Math.min(420, measuredVideoPipelineMs + 80))
@@ -1488,57 +1528,140 @@ export class TytalkRoom extends EventTarget {
     }
     for (const [slotIdx, receiver] of this._remoteAudioReceivers.entries()) {
       if (!receiver) continue;
-      if (musicSlots.has(slotIdx)) {
-        setReceiverPlayoutDelay(receiver, musicTargetMs);
+      const target = musicSlots.has(slotIdx) ? musicTargetMs : null;
+      if (this._appliedPlayoutDelayMs.get(slotIdx) === target) {
+        continue;
+      }
+      if (setReceiverPlayoutDelay(receiver, target)) {
+        this._appliedPlayoutDelayMs.set(slotIdx, target);
       } else {
-        setReceiverPlayoutDelay(receiver, 0);
+        this._appliedPlayoutDelayMs.delete(slotIdx);
       }
     }
   }
 
   _startStatsPoller() {
     if (this._statsTimer) clearInterval(this._statsTimer);
-    this._prevJb = { delay: 0, count: 0 };
+    this._statsInflight = false;
+    this._statsGen += 1;
+    this._prevAudioTracks = new Map();
+    this._netWin = emptyAudioWindow();
+    this._netStatsTicks = 0;
     this._prevVidStats = { jbDelay: 0, jbCount: 0, decodeTime: 0, framesDecoded: 0 };
     this._statsWindow = [];
     this._statsTimer = setInterval(async () => {
+      if (this._statsInflight) return;
+      this._statsInflight = true;
+      const gen = this._statsGen;
+      try {
       let rxPackets = 0;
       let txPackets = 0;
       let packetsLost = 0;
       let rxBytes = 0;
       let txBytes = 0;
       let jitterMs = 0;
-      let jbDelaySum = 0;
-      let jbEmittedSum = 0;
+      let dJbDelay = 0;
+      let dJbCount = 0;
+      let fallbackJbDelay = 0;
+      let fallbackJbCount = 0;
+      let dConcealed = 0;
+      let dTotalSamples = 0;
       let listenRttMs = null;
       let publishRttMs = null;
       let listenPath = '';
       let publishPath = '';
-
       if (this.listenPC && typeof this.listenPC.getStats === 'function') {
         try {
           const stats = await this.listenPC.getStats();
+          if (gen !== this._statsGen) return;
           const pair = this._extractPairTelemetry(stats);
           listenRttMs = pair.rttMs;
           listenPath = pair.icePath;
+          const seenAudioKeys = new Set();
           stats.forEach((r) => {
             if (r.type === 'inbound-rtp' && r.kind === 'audio') {
-              rxPackets += r.packetsReceived || 0;
-              packetsLost += Math.max(0, r.packetsLost || 0);
+              const rx = r.packetsReceived || 0;
+              const lost = Math.max(0, r.packetsLost || 0);
+              rxPackets += rx;
+              packetsLost += lost;
               rxBytes += r.bytesReceived || 0;
               if (r.jitter) jitterMs = Math.max(jitterMs, Math.round(r.jitter * 1000));
-              if (typeof r.jitterBufferDelay === 'number' && typeof r.jitterBufferEmittedCount === 'number') {
-                jbDelaySum += r.jitterBufferDelay;
-                jbEmittedSum += r.jitterBufferEmittedCount;
+              const jbDelay = typeof r.jitterBufferDelay === 'number' ? r.jitterBufferDelay : 0;
+              const jbCount = typeof r.jitterBufferEmittedCount === 'number' ? r.jitterBufferEmittedCount : 0;
+              const concealed = typeof r.concealedSamples === 'number' ? r.concealedSamples : 0;
+              const totalSamples = typeof r.totalSamplesReceived === 'number' ? r.totalSamplesReceived : 0;
+              fallbackJbDelay += jbDelay;
+              fallbackJbCount += jbCount;
+              const key = String(r.id || r.ssrc || 'audio');
+              seenAudioKeys.add(key);
+              const prev = this._prevAudioTracks.get(key);
+              let tRx = 0;
+              let tLost = 0;
+              let tJbCount = 0;
+              let tJbDelay = 0;
+              let tTotalSamples = 0;
+              let tConcealed = 0;
+              if (prev) {
+                if (rx >= prev.rx) tRx = rx - prev.rx;
+                tLost = lost - prev.lost;
+                if (jbCount >= prev.jbCount && jbDelay >= prev.jbDelay) {
+                  tJbCount = jbCount - prev.jbCount;
+                  tJbDelay = jbDelay - prev.jbDelay;
+                }
+                if (totalSamples >= prev.totalSamples && concealed >= prev.concealed) {
+                  tTotalSamples = totalSamples - prev.totalSamples;
+                  tConcealed = concealed - prev.concealed;
+                }
+              } else {
+                tRx = rx;
+                tLost = lost;
+                tJbCount = jbCount;
+                tJbDelay = jbDelay;
+                tTotalSamples = totalSamples;
+                tConcealed = concealed;
               }
+              dJbCount += tJbCount;
+              dJbDelay += tJbDelay;
+              dTotalSamples += tTotalSamples;
+              dConcealed += tConcealed;
+              // Loss and jitter travel as a pair. A JB/PLC-only window or a missing
+              // counter must not replace a valid receiver report with apparent zeroes.
+              const packetSample = Number.isFinite(r.packetsReceived) && Number.isFinite(r.packetsLost);
+              if (packetSample && (!prev || prev.packetSample) && Number.isFinite(r.jitter) &&
+                  r.jitter >= 0 && (!prev || rx >= prev.rx) && (tRx > 0 || tLost !== 0)) {
+                // Late arrivals can reduce cumulative loss. Only offset losses
+                // already observed on this track in this reporting window.
+                const previousLoss = this._netWin.lossByTrack.get(key) ?? 0;
+                const windowLoss = Math.max(0, previousLoss + tLost);
+                this._netWin.lossByTrack.set(key, windowLoss);
+                this._netWin.dRx += tRx;
+                this._netWin.dLost += windowLoss - previousLoss;
+                this._netWin.maxJitterMs = Math.max(this._netWin.maxJitterMs, Math.round(r.jitter * 1000));
+              }
+              this._netWin.dJbCount += tJbCount;
+              this._netWin.dJbDelay += tJbDelay;
+              this._netWin.dTotalSamples += tTotalSamples;
+              this._netWin.dConcealed += tConcealed;
+              this._prevAudioTracks.set(key, { rx, lost, jbDelay, jbCount, concealed, totalSamples, packetSample });
             }
           });
+          // Keep per-track baseline intact across transient misses/errors; evict only if map exceeds 64 tracks
+          if (this._prevAudioTracks.size > 64) {
+            for (const k of this._prevAudioTracks.keys()) {
+              if (!seenAudioKeys.has(k)) {
+                this._prevAudioTracks.delete(k);
+                if (this._prevAudioTracks.size <= 64) break;
+              }
+            }
+          }
         } catch {}
       }
+      if (gen !== this._statsGen) return;
       let videoPipelineMs = null;
       if (this.videoSubPC && typeof this.videoSubPC.getStats === 'function') {
         try {
           const stats = await this.videoSubPC.getStats();
+          if (gen !== this._statsGen) return;
           let bestFrames = -1;
           let vJbDelay = 0;
           let vJbCount = 0;
@@ -1560,12 +1683,12 @@ export class TytalkRoom extends EventTarget {
             }
           });
           if (bestFrames >= 0) {
-            const dJbCount = vJbCount - this._prevVidStats.jbCount;
-            const dJbDelay = vJbDelay - this._prevVidStats.jbDelay;
+            const dJbCountV = vJbCount - this._prevVidStats.jbCount;
+            const dJbDelayV = vJbDelay - this._prevVidStats.jbDelay;
             const dFrames = vFrames - this._prevVidStats.framesDecoded;
             const dDec = vDecTime - this._prevVidStats.decodeTime;
-            const jbMs = dJbCount > 0 && dJbDelay >= 0
-              ? (dJbDelay / dJbCount) * 1000
+            const jbMs = dJbCountV > 0 && dJbDelayV >= 0
+              ? (dJbDelayV / dJbCountV) * 1000
               : (vJbCount > 0 ? (vJbDelay / vJbCount) * 1000 : 0);
             const decMs = dFrames > 0 && dDec >= 0
               ? (dDec / dFrames) * 1000
@@ -1577,11 +1700,13 @@ export class TytalkRoom extends EventTarget {
           }
         } catch {}
       }
+      if (gen !== this._statsGen) return;
       this._syncScreenAudioPlayoutDelay(videoPipelineMs);
       for (const txPc of [this.publishPC, this.cameraPC, this.screenPC, this.musicPC]) {
         if (!txPc || typeof txPc.getStats !== 'function') continue;
         try {
           const stats = await txPc.getStats();
+          if (gen !== this._statsGen) return;
           if (txPc === this.publishPC) {
             const pair = this._extractPairTelemetry(stats);
             publishRttMs = pair.rttMs;
@@ -1595,6 +1720,7 @@ export class TytalkRoom extends EventTarget {
           });
         } catch {}
       }
+      if (gen !== this._statsGen) return;
 
       const now = Date.now();
       this._statsWindow.push({ ts: now, rxPackets, packetsLost, rxBytes, txBytes });
@@ -1627,14 +1753,52 @@ export class TytalkRoom extends EventTarget {
               : 'excellent';
 
       let jbDelayMs = 0;
-      const dCount = jbEmittedSum - this._prevJb.count;
-      const dDelay = jbDelaySum - this._prevJb.delay;
-      if (dCount > 0 && dDelay >= 0) {
-        jbDelayMs = Math.round((dDelay / dCount) * 1000);
-      } else if (jbEmittedSum > 0) {
-        jbDelayMs = Math.round((jbDelaySum / jbEmittedSum) * 1000);
+      if (dJbCount > 0 && dJbDelay >= 0) {
+        jbDelayMs = Math.round((dJbDelay / dJbCount) * 1000);
+      } else if (fallbackJbCount > 0) {
+        jbDelayMs = Math.round((fallbackJbDelay / fallbackJbCount) * 1000);
       }
-      this._prevJb = { delay: jbDelaySum, count: jbEmittedSum };
+      let concealmentPct = 0;
+      if (dTotalSamples > 0 && dConcealed >= 0) {
+        concealmentPct = Math.min(100, Math.round((dConcealed / dTotalSamples) * 1000) / 10);
+      }
+
+      // Report client-observed WebRTC audio telemetry over full 8-tick (~3.2s) window.
+      // Only include audio loss/jitter/JB/PLC when the window actually received new audio samples
+      // so server RTCP RR fallback is never masked by fake 0/0 defaults.
+      if (!this.eventsDC || this.eventsDC.readyState !== 'open' || typeof this.eventsDC.send !== 'function') {
+        this._netStatsTicks = 0;
+        this._netWin = emptyAudioWindow();
+      } else if (++this._netStatsTicks >= 8) {
+        this._netStatsTicks = 0;
+        const win = this._netWin;
+        this._netWin = emptyAudioWindow();
+        const hasNetAudioWindow = win.dRx + win.dLost > 0;
+        const repLossPct =
+          win.dRx + win.dLost > 0 ? Math.min(100, Math.round((win.dLost / (win.dRx + win.dLost)) * 1000) / 10) : 0;
+        const netJbDelayMs =
+          win.dJbCount > 0 && win.dJbDelay >= 0 ? Math.round((win.dJbDelay / win.dJbCount) * 1000) : 0;
+        const netConcealmentPct =
+          win.dTotalSamples > 0 && win.dConcealed >= 0
+            ? Math.min(100, Math.round((win.dConcealed / win.dTotalSamples) * 1000) / 10)
+            : 0;
+        const dcPayload = {
+          type: 'net_stats',
+          listen_rtt_ms: typeof listenRttMs === 'number' ? listenRttMs : 0,
+          publish_rtt_ms: typeof publishRttMs === 'number' ? publishRttMs : 0,
+          has_audio_stats: hasNetAudioWindow,
+          ice_path: listenPath || publishPath || '',
+        };
+        if (hasNetAudioWindow) {
+          dcPayload.loss_pct = repLossPct;
+          dcPayload.jitter_ms = win.maxJitterMs || 0;
+        }
+        if (win.dJbCount > 0) dcPayload.jb_delay_ms = netJbDelayMs;
+        if (win.dTotalSamples > 0) dcPayload.concealment_pct = netConcealmentPct;
+        try {
+          this.eventsDC.send(JSON.stringify(dcPayload));
+        } catch {}
+      }
 
       const remoteLevels = {};
       for (const [slot, entry] of this._remoteAnalysers.entries()) {
@@ -1652,6 +1816,7 @@ export class TytalkRoom extends EventTarget {
         networkQuality,
         jitterMs,
         jbDelayMs,
+        concealmentPct,
         listenRttMs,
         publishRttMs,
         listenPath,
@@ -1662,11 +1827,17 @@ export class TytalkRoom extends EventTarget {
         publishState: this.publishPC ? this.publishPC.connectionState : 'idle',
         videoState: this.videoSubPC ? this.videoSubPC.connectionState : 'idle',
       });
+      } finally {
+        if (gen === this._statsGen) {
+          this._statsInflight = false;
+        }
+      }
     }, 400);
   }
 
   async leave() {
     this._leaving = true;
+    this.eventsDC = null;
     this.videoSubscribed = false;
     this._clearAllDisconnectTimers();
     this._unbindNetworkOnlineListener();
@@ -1717,6 +1888,12 @@ export class TytalkRoom extends EventTarget {
     this._audioEls = [];
     this._remoteAudioBySlot.clear();
     this._remoteAudioReceivers.clear();
+    this._appliedPlayoutDelayMs.clear();
+    this._statsGen += 1;
+    this._statsInflight = false;
+    this._prevAudioTracks.clear();
+    this._netStatsTicks = 0;
+    this._netWin = emptyAudioWindow();
     this._remoteAnalysers.clear();
     this._remoteVideoStreams.clear();
     if (this._audioCtx) {

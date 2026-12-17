@@ -302,6 +302,47 @@ describe('Zero-Dependency Free WebRTC P2P Plugin (official.rtc-p2p) & Multi-Prov
     expect(endedEvt).toBeDefined();
     expect((endedEvt?.payload as Record<string, unknown>).endReason).toBe('peer_left');
 
+    // Reclaim the exact row after publish-before-ack. Lost in-memory peers
+    // and subsequent invite changes must not alter the original audience.
+    const db = await kernel.db.createPluginDatabase('official.rtc-p2p');
+    const outboxId = `evt_p2p_end_${meetingId}`;
+    const readEnd = async () => (await db.query<{
+      dispatched_at: string | null; target_user_ids_json: string; claim_token: string | null;
+    }>('SELECT * FROM p2p_event_outbox WHERE id = $1', [outboxId]))[0]!;
+    const initial = await readEnd();
+    const audience = [aliceId, bobId].sort();
+    expect(initial.dispatched_at).toBeTruthy();
+    expect([...(endedEvt?.targetUserIds ?? [])].sort()).toEqual(audience);
+    expect(JSON.parse(initial.target_user_ids_json).sort()).toEqual(audience);
+    const retryEnd = async () => {
+      const retry = await jsonReq(app, '/api/plugins/official.rtc-p2p/actions/end_meeting', {
+        token: aliceToken, body: { meetingId },
+      });
+      expect(retry.status).toBe(200);
+    };
+    const ends = () => capturedEvents.filter((ev) => ev.topic === 'rtc.p2p.ended');
+    await db.query(`UPDATE p2p_event_outbox SET dispatched_at = NULL, claim_token = 'crashed',
+      lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, [outboxId]);
+    await retryEnd();
+    expect(ends()).toHaveLength(2);
+    expect(ends()[1]?.targetUserIds).toEqual(endedEvt?.targetUserIds);
+    expect(ends()[1]?.payload).toEqual(endedEvt?.payload);
+    expect((await readEnd()).dispatched_at).toBeTruthy();
+    for (const invalid of ['[]', null, '[null]', '["*"]']) {
+      await db.query(`UPDATE p2p_event_outbox SET dispatched_at = NULL, target_user_ids_json = $2,
+        lease_until = NULL WHERE id = $1`, [outboxId, invalid]);
+      await retryEnd();
+      expect(ends()).toHaveLength(2);
+      expect((await readEnd()).dispatched_at).toBeNull();
+    }
+    await db.query(`UPDATE p2p_event_outbox SET created_at = NOW() - INTERVAL '25 hours',
+      target_user_ids_json = $2, lease_until = NULL WHERE id = $1`, [outboxId, initial.target_user_ids_json]);
+    await retryEnd();
+    expect(ends()).toHaveLength(2);
+    expect((await readEnd()).dispatched_at).toBeNull();
+    expect((await db.query<{ expired_at: string }>(
+      'SELECT expired_at FROM p2p_event_outbox WHERE id = $1', [outboxId]))[0]?.expired_at).toBeTruthy();
+
     const lateJoin = await jsonReq(app, '/api/plugins/official.rtc-p2p/actions/join_meeting', {
       token: eveToken,
       body: { meetingId },
@@ -571,5 +612,167 @@ describe('Zero-Dependency Free WebRTC P2P Plugin (official.rtc-p2p) & Multi-Prov
       method: 'GET',
     });
     expect(newLinkRes.status).toBe(200);
+  });
+
+  it('Enforces atomic accept/decline state machine under post-hangup decline, capacity failure, and multi-device accept (P0-1 R2)', async () => {
+    const { kernel } = await createNebulaLoomServer({
+      dbDataDir: 'memory://',
+      autoEnablePlugins: ['official.auth-org', 'official.im', 'official.rtc-p2p'],
+      allowPublicRegistration: true,
+      useWorkerThreadsForUntrusted: false,
+    });
+    activeClose = () => kernel.close();
+
+    const answeredEvents: Array<Record<string, unknown>> = [];
+    const declinedEvents: Array<Record<string, unknown>> = [];
+    const unsub = kernel.onRealtimeEvent((ev) => {
+      if (ev.topic === 'rtc.call.answered') answeredEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+      if (ev.topic === 'rtc.call.declined') declinedEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+    });
+
+    const localOwner = (await kernel.resolvePrincipal())!;
+    const adminSess = await kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'setup_admin',
+      { username: 'p2p_host', displayName: 'Host', password: 'Password123!' },
+      localOwner
+    );
+    const host = (await kernel.resolvePrincipal(adminSess.token))!;
+    await kernel.invokeAction(
+      'official.auth-org',
+      'create_user',
+      { username: 'p2p_bob', displayName: 'Bob', password: 'Password123!', roles: ['member'] },
+      host
+    );
+    await kernel.invokeAction(
+      'official.auth-org',
+      'create_user',
+      { username: 'p2p_eve', displayName: 'Eve', password: 'Password123!', roles: ['member'] },
+      host
+    );
+    const bobSess = await kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'login',
+      { username: 'p2p_bob', password: 'Password123!' },
+      localOwner
+    );
+    const eveSess = await kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'login',
+      { username: 'p2p_eve', password: 'Password123!' },
+      localOwner
+    );
+    const bob = (await kernel.resolvePrincipal(bobSess.token))!;
+    const eve = (await kernel.resolvePrincipal(eveSess.token))!;
+
+    const p2pDb = await kernel.db.createPluginDatabase('official.rtc-p2p');
+
+    // 1. Post-hangup decline (meeting ended BEFORE invite cancelled) -> ZERO rtc.call.declined and invite stays untouched
+    const call1 = await kernel.invokeAction<{
+      meeting: { id: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-p2p',
+      'start_call',
+      { channelId: 'chn_general', calleeIds: [bob.id], callType: 'audio' },
+      host
+    );
+    await p2pDb.query(`UPDATE p2p_meetings SET status = 'ended', ended_at = NOW() WHERE id = $1`, [
+      call1.meeting.id,
+    ]);
+    await expect(
+      kernel.invokeAction(
+        'official.rtc-p2p',
+        'respond_call',
+        { inviteId: call1.invites[0]!.inviteId, decision: 'decline' },
+        bob
+      )
+    ).rejects.toThrow(/已结束/);
+    expect(declinedEvents.length).toBe(0);
+
+    // 2. Capacity-exhausted accept (maxMeshPeers=2 already full) -> rejects BEFORE mutating invite to 'accepted'!
+    await kernel.invokeAction('official.rtc-p2p', 'save_config', { maxMeshPeers: 2 }, host);
+    const call2 = await kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-p2p',
+      'start_call',
+      { channelId: 'chn_general', calleeIds: [bob.id], callType: 'audio' },
+      host
+    );
+    // Eve fills the 2nd peer slot before Bob accepts
+    await kernel.invokeAction('official.rtc-p2p', 'join_meeting', { meetingId: call2.meeting.id }, eve);
+    await expect(
+      kernel.invokeAction(
+        'official.rtc-p2p',
+        'respond_call',
+        { inviteId: call2.invites[0]!.inviteId, decision: 'accept' },
+        bob
+      )
+    ).rejects.toThrow(/已达上限/);
+    const invAfterCap = await p2pDb.query<{ status: string }>(
+      `SELECT status FROM p2p_call_invites WHERE id = $1`,
+      [call2.invites[0]!.inviteId]
+    );
+    expect(invAfterCap[0]?.status).toBe('ringing');
+    expect(answeredEvents.length).toBe(0);
+
+    // 3. Multi-device concurrent accept -> exactly 1 winner and 1 rtc.call.answered
+    await kernel.invokeAction('official.rtc-p2p', 'save_config', { maxMeshPeers: 6 }, host);
+    const call3 = await kernel.invokeAction<{
+      meeting: { id: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-p2p',
+      'start_call',
+      { channelId: 'chn_general', calleeIds: [bob.id], callType: 'audio' },
+      host
+    );
+    const [r1, r2] = await Promise.allSettled([
+      kernel.invokeAction(
+        'official.rtc-p2p',
+        'respond_call',
+        { inviteId: call3.invites[0]!.inviteId, decision: 'accept' },
+        bob
+      ),
+      kernel.invokeAction(
+        'official.rtc-p2p',
+        'respond_call',
+        { inviteId: call3.invites[0]!.inviteId, decision: 'accept' },
+        bob
+      ),
+    ]);
+    expect([r1, r2].filter((r) => r.status === 'fulfilled').length).toBe(1);
+    expect([r1, r2].filter((r) => r.status === 'rejected').length).toBe(1);
+    expect(answeredEvents.length).toBe(1);
+    // Verify atomic participant registration + monotonic meetingVersion ordering (P0-1 R3)
+    const partRows = await p2pDb.query<{ user_id: string }>(
+      `SELECT user_id FROM p2p_meeting_participants WHERE meeting_id = $1 AND user_id = $2`,
+      [call3.meeting.id, bob.id]
+    );
+    expect(partRows.length).toBe(1);
+    const p2pEndedEvents: Array<Record<string, unknown>> = [];
+    const unsubEnd = kernel.onRealtimeEvent((ev) => {
+      if (ev.topic === 'rtc.p2p.ended') p2pEndedEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+    });
+    await kernel.invokeAction('official.rtc-p2p', 'end_meeting', { meetingId: call3.meeting.id }, host);
+    const inviteId = call3.invites[0]!.inviteId;
+    const readOutcome = async () => (await p2pDb.query<{status: string; responded_at: Date | string}>(
+      'SELECT status, responded_at FROM p2p_call_invites WHERE id = $1', [inviteId]))[0]!;
+    const original = await readOutcome();
+    expect(original.status).toBe('accepted');
+    expect(original.responded_at).toBeTruthy();
+    for (const decision of ['busy', 'accept', 'decline']) {
+      await expect(kernel.invokeAction('official.rtc-p2p', 'respond_call', {inviteId, decision}, bob))
+        .rejects.toThrow(/已结束/);
+      expect(await readOutcome()).toEqual(original);
+    }
+    const ansVer = Number(answeredEvents[0]?.meetingVersion ?? 0);
+    const endVer = Number(p2pEndedEvents[0]?.meetingVersion ?? 0);
+    expect(ansVer).toBeGreaterThan(1);
+    expect(endVer).toBeGreaterThan(ansVer);
+    unsubEnd();
+    unsub();
   });
 });

@@ -1208,7 +1208,11 @@ export {
 
 export function connectRealtime(
   onEvent: (event: RealtimeClientEvent) => void,
-  options?: { userId?: string }
+  options?: {
+    userId?: string;
+    isMeetingActiveAuthoritative?: (meetingId: string) => boolean;
+    onDuplicateRtcOutcome?: (meetingId: string, ended: boolean) => void;
+  }
 ): () => void {
   return startRealtimeSyncEngine(onEvent, options);
 }

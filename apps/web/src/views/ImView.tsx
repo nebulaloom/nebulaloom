@@ -1,3 +1,4 @@
+import { busyCallLabel, ringingLabel } from '../lib/call-availability';
 import { ExternalContactList } from '../components/ExternalContactList';
 import { contactMutation, filterContacts, normalizeContacts, type ContactLists, type ContactOperation, type ExternalContactItem } from '../lib/addressBook';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -1410,6 +1411,7 @@ export function ImView({
       const res = await invokePluginAction<{
         session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
+        busyUserIds?: string[];
       }>(activeRtcPlugin, actionName, {
         channelId: isMeetingOnly ? undefined : activeChannel.id,
         calleeIds,
@@ -1437,14 +1439,7 @@ export function ImView({
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
       }
       const calledList = (res.result.invites ?? []).map((i) => i.calleeName);
-      onToast(
-        calledList.length > 0
-          ? l(
-              `已发起呼叫，正在振铃：${calledList.join('、')}`,
-              `Ringing: ${calledList.join(', ')}`
-            )
-          : l('多媒体通话已开启', 'Call started')
-      );
+      onToast(ringingLabel(calledList, res.result.busyUserIds?.length));
       void loadMessages(activeChannel.id, true);
     } catch (err) {
       void preMicPromise.then((r) => stopStreamTracks(r.stream));
@@ -2613,6 +2608,7 @@ export function ImView({
       const callRes = await invokePluginAction<{
         session?: TytalkJoinSession | P2pJoinSession;
         invites?: Array<{ calleeName: string }>;
+        busyUserIds?: string[];
       }>(activeRtcPlugin, 'start_call', {
         channelId: dmChannel.id,
         calleeIds: [targetUserId],
@@ -2637,7 +2633,7 @@ export function ImView({
         void preMicPromise.then((r) => stopStreamTracks(r.stream));
         void preCamPromise?.then((r) => stopStreamTracks(r.stream));
       }
-      onToast(l(`正在呼叫 ${targetName}...`, `Calling ${targetName}...`));
+      onToast(callRes.result.busyUserIds?.length ? busyCallLabel() : l(`正在呼叫 ${targetName}...`, `Calling ${targetName}...`));
     } catch (err) {
       void preMicPromise.then((r) => stopStreamTracks(r.stream));
       void preCamPromise?.then((r) => stopStreamTracks(r.stream));

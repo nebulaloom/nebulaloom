@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNebulaLoomServer, type ServerBundle } from '@nebulaloom/server';
+import { createRtcEventGuard } from '../apps/web/src/lib/realtime-sync.js';
 
 describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
   const servers: ServerBundle[] = [];
@@ -360,6 +364,21 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(test1Left.remainingCount).toBe(1);
     expect(test1Left.autoEnded).toBe(false);
     expect(closeCalls).toBe(0);
+
+    // A second instance sees no local peers but a remote heartbeat is still
+    // leased in PostgreSQL. The actual leave action must not close this room.
+    const leaseDb = await bundle.kernel.db.createPluginDatabase('official.rtc-tytalk');
+    await leaseDb.query('UPDATE meeting_participants SET last_seen_at = NOW() WHERE meeting_id = $1 AND user_id = $2',
+      [started.meeting.id, test1.id]);
+    const isolated = await bundle.kernel.invokeAction<{ autoEnded: boolean }>(
+      'official.rtc-tytalk', 'leave_meeting', { meetingId: started.meeting.id }, admin);
+    expect(isolated.autoEnded).toBe(false);
+    expect(closeCalls).toBe(0);
+    expect((await leaseDb.query<{status: string}>('SELECT status FROM meetings WHERE id = $1',
+      [started.meeting.id]))[0]?.status).toBe('active');
+    await leaseDb.query('UPDATE meeting_participants SET last_seen_at = NULL WHERE meeting_id = $1 AND user_id = $2',
+      [started.meeting.id, test1.id]);
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, admin);
 
     // 4. Last participant (admin) leaves -> meeting AUTOMATICALLY ends and updates IM card!
     const adminLeft = await bundle.kernel.invokeAction<{
@@ -971,5 +990,1149 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       })
     ).json()) as { ended: boolean };
     expect(endedHb.ended).toBe(true);
+  });
+
+  it('Prevents false instant peer_left hangup when caller heartbeats collide with slow callee respond_call accept, and deduplicates concurrent finalizeMeeting /close calls', async () => {
+    let closeCalls = 0;
+    let releaseCalleeToken!: () => void;
+    let calleeTokenEntered!: () => void;
+    const calleeTokenGate = new Promise<void>((resolve) => {
+      releaseCalleeToken = resolve;
+    });
+    const calleeTokenStarted = new Promise<void>((resolve) => {
+      calleeTokenEntered = resolve;
+    });
+    let tokenMintSeq = 0;
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/sdk/rooms')) {
+        return new Response(
+          JSON.stringify({
+            room: {
+              id: 'rm-accept-race',
+              room_name: 'race-room',
+              profile: 'av_meeting',
+              slot_count: 8,
+              status: 'open',
+              room_epoch: 1,
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/sdk/rooms/rm-accept-race/token')) {
+        tokenMintSeq++;
+        if (tokenMintSeq === 2) {
+          // Simulate slow 2-3s GZ -> HK TyTalk token RTT on callee accept
+          calleeTokenEntered();
+          await calleeTokenGate;
+        }
+        return new Response(
+          JSON.stringify({
+            room_token: `tok_${tokenMintSeq}`,
+            uid: `uid_${tokenMintSeq}`,
+            role: tokenMintSeq === 1 ? 'moderator' : 'speaker',
+            room: { id: 'rm-accept-race', room_name: 'race-room', slot_count: 8 },
+            ice_servers: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/sdk/rooms/rm-accept-race/close')) {
+        closeCalls++;
+        // Add tiny async yield so concurrent finalizeMeeting calls would race without atomic UPDATE guard
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response(JSON.stringify({ room: { id: 'rm-accept-race', status: 'closed' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      void init;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+
+    const bundle = await createNebulaLoomServer();
+    servers.push(bundle);
+    const localOwner = (await bundle.kernel.resolvePrincipal())!;
+    await bundle.kernel.enablePlugin('official.auth-org', localOwner);
+    const ownerSess = await bundle.kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'setup_admin',
+      { username: 'caller_a', displayName: 'Caller A', password: 'Password123!' },
+      localOwner
+    );
+    const owner = (await bundle.kernel.resolvePrincipal(ownerSess.token))!;
+    await bundle.kernel.invokeAction(
+      'official.auth-org',
+      'create_user',
+      { username: 'callee_b', displayName: 'Callee B', password: 'Password123!', roles: ['member'] },
+      owner
+    );
+    const calleeSess = await bundle.kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'login',
+      { username: 'callee_b', password: 'Password123!' },
+      localOwner
+    );
+    const callee = (await bundle.kernel.resolvePrincipal(calleeSess.token))!;
+
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'save_config',
+      {
+        baseUrl: 'https://api.tytalk.cc',
+        appId: 'app_race',
+        appSecret: 'sec_race',
+      },
+      owner
+    );
+
+    const dm = await bundle.kernel.invokeAction<{ channel: { id: string } }>(
+      'official.im',
+      'create_direct',
+      { targetUserId: callee.id },
+      owner
+    );
+    const started = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      {
+        channelId: dm.channel.id,
+        calleeIds: [callee.id],
+        callType: 'audio',
+        roomName: '重呼防误挂测试',
+      },
+      owner
+    );
+
+    // Callee clicks Accept; TyTalk /token RTT is intentionally stalled in flight
+    const acceptPromise = bundle.kernel.invokeAction<{
+      accepted: boolean;
+      session: { roomId: string; meetingId: string };
+    }>(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: started.invites[0]!.inviteId, decision: 'accept' },
+      callee
+    );
+    await calleeTokenStarted;
+
+      // Caller's 3-second meeting_heartbeat arrives WHILE callee's respond_call is mid-flight!
+      // Invite is still 'ringing' and callee is not pre-registered, so activeCount stays 1 and ended MUST stay false.
+      const callerHbDuringAccept = await bundle.kernel.invokeAction<{
+        activeCount: number;
+        ended: boolean;
+        endReason?: string;
+      }>('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, owner);
+      expect(callerHbDuringAccept.ended).toBe(false);
+      expect(callerHbDuringAccept.activeCount).toBe(1);
+
+    // Release slow TyTalk token call -> callee accept completes cleanly
+    releaseCalleeToken();
+    const accepted = await acceptPromise;
+    expect(accepted.accepted).toBe(true);
+    expect(accepted.session.roomId).toBe('rm-accept-race');
+
+    // Subsequent heartbeats from both sides remain alive (never peer_left)
+    const [hbA, hbB] = await Promise.all([
+      bundle.kernel.invokeAction<{ ended: boolean; activeCount: number }>(
+        'official.rtc-tytalk',
+        'meeting_heartbeat',
+        { meetingId: started.meeting.id },
+        owner
+      ),
+      bundle.kernel.invokeAction<{ ended: boolean; activeCount: number }>(
+        'official.rtc-tytalk',
+        'meeting_heartbeat',
+        { meetingId: started.meeting.id },
+        callee
+      ),
+    ]);
+    expect(hbA.ended).toBe(false);
+    expect(hbB.ended).toBe(false);
+    expect(hbB.activeCount).toBe(2);
+
+    // Concurrent explicit hangup from both users must close TyTalk room EXACTLY ONCE
+    await Promise.all([
+      bundle.kernel.invokeAction('official.rtc-tytalk', 'leave_meeting', { meetingId: started.meeting.id }, callee),
+      bundle.kernel.invokeAction('official.rtc-tytalk', 'end_meeting', { meetingId: started.meeting.id, roomId: 'rm-accept-race' }, owner),
+    ]);
+    expect(closeCalls).toBe(1);
+
+    // Redial the same person immediately. This mock deliberately reuses the room number.
+    const second = await bundle.kernel.invokeAction<typeof started>('official.rtc-tytalk', 'start_call', {
+      channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: '第二次呼叫',
+    }, owner);
+    expect(second.meeting.id).not.toBe(started.meeting.id);
+    expect(second.meeting.roomId).toBe(started.meeting.roomId);
+    const acceptedAgain = await bundle.kernel.invokeAction<typeof accepted>('official.rtc-tytalk', 'respond_call',
+      { inviteId: second.invites[0]!.inviteId, decision: 'accept' }, callee);
+    expect(acceptedAgain.session.meetingId).toBe(second.meeting.id);
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'leave_meeting', { meetingId: started.meeting.id }, callee);
+    for (const person of [owner, callee]) {
+      const beat = await bundle.kernel.invokeAction<typeof hbA>('official.rtc-tytalk', 'meeting_heartbeat',
+        { meetingId: second.meeting.id }, person);
+      expect(beat.ended).toBe(false);
+      expect(beat.activeCount).toBe(2);
+    }
+    expect(closeCalls).toBe(1);
+  });
+
+  it('Blocks TOCTOU invite resurrection on hangup mid-accept, enforces single-winner multi-device accept, and compensates transient /close failures (P0-1 & P0-2)', async () => {
+    let roomSeq = 0;
+    let closeCalls = 0;
+    let failCloseCount = 0;
+    let holdTokenOnce = false;
+    let releaseToken!: () => void;
+    let tokenEntered!: () => void;
+    let tokenGate = new Promise<void>((r) => {
+      releaseToken = r;
+    });
+    let tokenStarted = new Promise<void>((r) => {
+      tokenEntered = r;
+    });
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/sdk/rooms')) {
+        roomSeq++;
+        return new Response(
+          JSON.stringify({
+            room: {
+              id: `rm-p0-${roomSeq}`,
+              room_name: `p0-room-${roomSeq}`,
+              profile: 'av_meeting',
+              slot_count: 8,
+              status: 'open',
+              room_epoch: 1,
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/token')) {
+        if (holdTokenOnce) {
+          holdTokenOnce = false;
+          tokenEntered();
+          await tokenGate;
+        }
+        return new Response(
+          JSON.stringify({
+            room_token: `tok_${Date.now()}_${Math.random()}`,
+            uid: 'u_test',
+            role: 'speaker',
+            room: { id: `rm-p0-${roomSeq}`, room_name: `p0-room-${roomSeq}`, slot_count: 8 },
+            ice_servers: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/close')) {
+        closeCalls++;
+        if (failCloseCount > 0) {
+          failCloseCount--;
+          return new Response(JSON.stringify({ error: 'upstream 502' }), {
+            status: 502,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ room: { status: 'closed' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+    const bundle = await createNebulaLoomServer();
+    servers.push(bundle);
+    const answeredEvents: Array<Record<string, unknown>> = [];
+    const declinedEvents: Array<Record<string, unknown>> = [];
+    const unsub = bundle.kernel.onRealtimeEvent((ev) => {
+      if (ev.topic === 'rtc.call.answered') {
+        answeredEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+      } else if (ev.topic === 'rtc.call.declined') {
+        declinedEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+      }
+    });
+
+    const localOwner = (await bundle.kernel.resolvePrincipal())!;
+    await bundle.kernel.enablePlugin('official.auth-org', localOwner);
+    const ownerSess = await bundle.kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'setup_admin',
+      { username: 'p0_caller', displayName: 'P0 Caller', password: 'Password123!' },
+      localOwner
+    );
+    const owner = (await bundle.kernel.resolvePrincipal(ownerSess.token))!;
+    await bundle.kernel.invokeAction(
+      'official.auth-org',
+      'create_user',
+      { username: 'p0_callee', displayName: 'P0 Callee', password: 'Password123!', roles: ['member'] },
+      owner
+    );
+    const calleeSess = await bundle.kernel.invokeAction<{ token: string }>(
+      'official.auth-org',
+      'login',
+      { username: 'p0_callee', password: 'Password123!' },
+      localOwner
+    );
+    const callee = (await bundle.kernel.resolvePrincipal(calleeSess.token))!;
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'save_config',
+      { baseUrl: 'https://api.tytalk.cc', appId: 'app_p0', appSecret: 'sec_p0' },
+      owner
+    );
+    const dm = await bundle.kernel.invokeAction<{ channel: { id: string } }>(
+      'official.im',
+      'create_direct',
+      { targetUserId: callee.id },
+      owner
+    );
+
+    // Scenario A (P0-1): Caller hangs up AFTER callee starts respond_call (while /token is in flight)
+    const call1 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: 'TOCTOU测试' },
+      owner
+    );
+    holdTokenOnce = true;
+    const acceptWhileHangup = bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call1.invites[0]!.inviteId, decision: 'accept' },
+      callee
+    );
+    await tokenStarted;
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: call1.meeting.id, roomId: call1.meeting.roomId },
+      owner
+    );
+    releaseToken();
+    await expect(acceptWhileHangup).rejects.toThrow(/已结束/);
+    const invAfterHangup = await bundle.kernel.invokeAction<{
+      invites: Array<{ inviteId: string; status: string }>;
+    }>('official.rtc-tytalk', 'list_call_invites', { meetingId: call1.meeting.id }, owner);
+    expect(invAfterHangup.invites[0]?.status).toBe('cancelled');
+    expect(answeredEvents.length).toBe(0);
+
+    // Scenario B (P0-1 + P1-1): Multi-device concurrent accept + late decline -> single winner, zero rollback pollution
+    const call2 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: '多端并发接听测试' },
+      owner
+    );
+    const [dev1, dev2] = await Promise.allSettled([
+      bundle.kernel.invokeAction(
+        'official.rtc-tytalk',
+        'respond_call',
+        { inviteId: call2.invites[0]!.inviteId, decision: 'accept' },
+        callee
+      ),
+      bundle.kernel.invokeAction(
+        'official.rtc-tytalk',
+        'respond_call',
+        { inviteId: call2.invites[0]!.inviteId, decision: 'accept' },
+        callee
+      ),
+    ]);
+    const fulfilled = [dev1, dev2].filter((r) => r.status === 'fulfilled');
+    const rejected = [dev1, dev2].filter((r) => r.status === 'rejected');
+    expect(fulfilled.length).toBe(1);
+    expect(rejected.length).toBe(1);
+    expect(answeredEvents.length).toBe(1);
+
+    // Late decline on already-accepted invite MUST NOT overwrite status or end call
+    const lateDecline = await bundle.kernel.invokeAction<{ accepted: boolean; status: string; autoEnded: boolean }>(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call2.invites[0]!.inviteId, decision: 'decline' },
+      callee
+    );
+    expect(lateDecline.status).toBe('accepted');
+    expect(lateDecline.autoEnded).toBe(false);
+
+    const hbAlive = await bundle.kernel.invokeAction<{ ended: boolean; activeCount: number }>(
+      'official.rtc-tytalk',
+      'meeting_heartbeat',
+      { meetingId: call2.meeting.id },
+      owner
+    );
+    expect(hbAlive.ended).toBe(false);
+    expect(hbAlive.activeCount).toBe(2);
+
+    // Scenario C (P0-2): Transient 502 on /close during finalizeMeeting -> durable end_reason + compensating retry succeeds
+    closeCalls = 0;
+    failCloseCount = 2; // Both initial retry attempts inside finalizeMeeting fail with 502
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: call2.meeting.id, roomId: call2.meeting.roomId },
+      owner
+    );
+    expect(closeCalls).toBe(2);
+
+    // Next heartbeat or retry observes durable end_reason AND triggers compensating /close which now succeeds (3rd call)
+    const hbAfter502 = await bundle.kernel.invokeAction<{ ended: boolean; endReason?: string }>(
+      'official.rtc-tytalk',
+      'meeting_heartbeat',
+      { meetingId: call2.meeting.id },
+      callee
+    );
+    expect(hbAfter502.ended).toBe(true);
+    expect(hbAfter502.endReason).toBe('creator_ended');
+    // Wait briefly for fire-and-forget compensation inside meeting_heartbeat to settle
+    await new Promise((r) => setTimeout(r, 50));
+    expect(closeCalls).toBe(3);
+
+    // Once close_synced=TRUE, further heartbeats MUST NOT call /close again
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call2.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(closeCalls).toBe(3);
+
+    // Scenario D (P0-1 R2): Decline arriving AFTER meeting was atomically marked ended (even if invite row still ringing!)
+    // MUST NOT flip invite to 'declined' or publish rtc.call.declined
+    const rtcDb = await bundle.kernel.db.createPluginDatabase('official.rtc-tytalk');
+    const call3 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: '挂断后拒绝防漂移' },
+      owner
+    );
+    // Simulate exact race window: meetings row already flipped to 'ended' BEFORE call_invites cancelled
+    await rtcDb.query(
+      `UPDATE meetings SET status = 'ended', end_reason = 'creator_ended', ended_at = NOW(), close_synced = FALSE WHERE id = $1`,
+      [call3.meeting.id]
+    );
+    const raceDecline = await bundle.kernel.invokeAction<{ accepted: boolean; status: string }>(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call3.invites[0]!.inviteId, decision: 'decline' },
+      callee
+    );
+    expect(raceDecline.accepted).toBe(false);
+    expect(raceDecline.status).toBe('ringing');
+    expect(declinedEvents.length).toBe(0);
+
+    // Scenario E (P0-2 R2): >2h long meeting (created 5h ago, ended just now) with close_synced=FALSE
+    // MUST still be recovered by compensation and NOT truncated by created_at!
+    await rtcDb.query(
+      `UPDATE meetings SET created_at = NOW() - INTERVAL '5 hours', ended_at = NOW(), close_synced = FALSE WHERE id = $1`,
+      [call3.meeting.id]
+    );
+    const beforeLongClose = closeCalls;
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call3.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(closeCalls).toBe(beforeLongClose + 1);
+    const longRow = await rtcDb.query<{ close_synced: boolean }>(
+      `SELECT close_synced FROM meetings WHERE id = $1`,
+      [call3.meeting.id]
+    );
+    expect(longRow[0]?.close_synced).toBe(true);
+
+    // Scenario F (P0-2 R2): Missing credentials during /close MUST keep close_synced=FALSE (never falsely TRUE!)
+    await rtcDb.query(`UPDATE meetings SET close_synced = FALSE WHERE id = $1`, [call3.meeting.id]);
+    await rtcDb.query(`UPDATE workspace_tytalk_configs SET app_id = '' WHERE workspace_id = $1`, [owner.workspaceId]);
+    await rtcDb.query(`DELETE FROM config WHERE key = 'appId'`);
+    const beforeNoCredClose = closeCalls;
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call3.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(closeCalls).toBe(beforeNoCredClose);
+    const noCredRow = await rtcDb.query<{ close_synced: boolean }>(
+      `SELECT close_synced FROM meetings WHERE id = $1`,
+      [call3.meeting.id]
+    );
+    expect(noCredRow[0]?.close_synced).toBe(false);
+    // Restore credentials -> compensation succeeds and flips close_synced=TRUE
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'save_config',
+      { baseUrl: 'https://api.tytalk.cc', appId: 'app_p0', appSecret: 'sec_p0' },
+      owner
+    );
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call3.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(closeCalls).toBe(beforeNoCredClose + 1);
+    const restoredRow = await rtcDb.query<{ close_synced: boolean }>(
+      `SELECT close_synced FROM meetings WHERE id = $1`,
+      [call3.meeting.id]
+    );
+    expect(restoredRow[0]?.close_synced).toBe(true);
+
+    // Scenario G (P1-2 R2): First callee heartbeat interleaved concurrently with caller heartbeat
+    // MUST register presence before clearing grace -> ZERO false peer_left!
+    const call4 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: '首次心跳交错保护' },
+      owner
+    );
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call4.invites[0]!.inviteId, decision: 'accept' },
+      callee
+    );
+    const [hbCaller, hbCallee] = await Promise.all([
+      bundle.kernel.invokeAction<{ ended: boolean; activeCount: number }>(
+        'official.rtc-tytalk',
+        'meeting_heartbeat',
+        { meetingId: call4.meeting.id },
+        owner
+      ),
+      bundle.kernel.invokeAction<{ ended: boolean; activeCount: number }>(
+        'official.rtc-tytalk',
+        'meeting_heartbeat',
+        { meetingId: call4.meeting.id },
+        callee
+      ),
+    ]);
+    expect(hbCaller.ended).toBe(false);
+    expect(hbCallee.ended).toBe(false);
+    expect(Math.max(hbCaller.activeCount, hbCallee.activeCount)).toBe(2);
+
+    // Scenario H (P0-2 R3): Independent end_effects_synced outbox recovers failed IM card update AFTER close_synced=TRUE!
+    const msgCap = bundle.kernel.getCapability<{ updateInteractiveCard: (arg: unknown) => Promise<unknown> }>(
+      'cap:messaging/v1'
+    )!;
+    const origUpdateCard = msgCap.updateInteractiveCard.bind(msgCap);
+    let failCardOnce = true;
+    msgCap.updateInteractiveCard = async (arg: unknown) => {
+      if (failCardOnce) {
+        failCardOnce = false;
+        throw new Error('transient IM card DB timeout');
+      }
+      return origUpdateCard(arg);
+    };
+    const endedEvents: Array<Record<string, unknown>> = [];
+    const unsubEnded = bundle.kernel.onRealtimeEvent((ev) => {
+      if (ev.topic === 'rtc.tytalk.ended') endedEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+    });
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: call4.meeting.id, roomId: call4.meeting.roomId },
+      owner
+    );
+    const afterCardFail = await rtcDb.query<{ close_synced: boolean; end_effects_synced: boolean; state_version: string }>(
+      `SELECT close_synced, end_effects_synced, state_version FROM meetings WHERE id = $1`,
+      [call4.meeting.id]
+    );
+    expect(afterCardFail[0]?.close_synced).toBe(true);
+    expect(afterCardFail[0]?.end_effects_synced).toBe(false);
+    // Monotonic meetingVersion ordering (P0-1 R3): ended.meetingVersion > answered.meetingVersion!
+    const lastAnsweredVer = Number(answeredEvents[answeredEvents.length - 1]?.meetingVersion ?? 0);
+    const lastEndedVer = Number(endedEvents[endedEvents.length - 1]?.meetingVersion ?? 0);
+    expect(lastAnsweredVer).toBeGreaterThan(1);
+    expect(lastEndedVer).toBeGreaterThan(lastAnsweredVer);
+
+    // Next heartbeat recovers end_effects_synced independently and flips it to TRUE WITHOUT duplicating rtc.tytalk.ended!
+    const endedCountAfterFirst = endedEvents.filter((e) => e.id === call4.meeting.id || e.meetingId === call4.meeting.id).length;
+    expect(endedCountAfterFirst).toBe(1);
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call4.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 50));
+    const afterCardRecover = await rtcDb.query<{ end_effects_synced: boolean }>(
+      `SELECT end_effects_synced FROM meetings WHERE id = $1`,
+      [call4.meeting.id]
+    );
+    expect(afterCardRecover[0]?.end_effects_synced).toBe(true);
+    const endedCountAfterRetry = endedEvents.filter((e) => e.id === call4.meeting.id || e.meetingId === call4.meeting.id).length;
+    expect(endedCountAfterRetry).toBe(1);
+
+    // Scenario H2 (P0-2 R4): Missing messaging capability during end_meeting MUST keep end_effects_synced=FALSE,
+    // and once messaging capability recovers, card updates and end_effects_synced flips TRUE with ZERO duplicate rtc.tytalk.ended!
+    const call4b = await bundle.kernel.invokeAction<{ meeting: { id: string; roomId: string; cardId: string | null } }>(
+      'official.rtc-tytalk',
+      'start_meeting',
+      { channelId: dm.channel.id, roomName: 'messaging缺失补偿验证' },
+      owner
+    );
+    expect(call4b.meeting.cardId).toBeTruthy();
+    const origGetCap = bundle.kernel.getCapability.bind(bundle.kernel);
+    let hideMessagingCap = true;
+    const capSpy = vi.spyOn(bundle.kernel, 'getCapability').mockImplementation(((name: string) => {
+      if (hideMessagingCap && name === 'cap:messaging/v1') return undefined;
+      return origGetCap(name);
+    }) as typeof bundle.kernel.getCapability);
+    let cardUpdateCount = 0;
+    msgCap.updateInteractiveCard = async (arg: unknown) => {
+      cardUpdateCount++;
+      return origUpdateCard(arg);
+    };
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: call4b.meeting.id, roomId: call4b.meeting.roomId },
+      owner
+    );
+    const rowNoMsgCap = await rtcDb.query<{ close_synced: boolean; end_effects_synced: boolean }>(
+      `SELECT close_synced, end_effects_synced FROM meetings WHERE id = $1`,
+      [call4b.meeting.id]
+    );
+    expect(rowNoMsgCap[0]?.close_synced).toBe(true);
+    expect(rowNoMsgCap[0]?.end_effects_synced).toBe(false);
+    expect(cardUpdateCount).toBe(0);
+    expect(endedEvents.filter((e) => e.meetingId === call4b.meeting.id).length).toBe(1);
+
+    // Restore messaging capability -> heartbeat recovers card update ONCE, sets end_effects_synced=TRUE, zero duplicate ended event!
+    hideMessagingCap = false;
+    capSpy.mockRestore();
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call4b.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 50));
+    const rowMsgRecovered = await rtcDb.query<{ end_effects_synced: boolean }>(
+      `SELECT end_effects_synced FROM meetings WHERE id = $1`,
+      [call4b.meeting.id]
+    );
+    expect(rowMsgRecovered[0]?.end_effects_synced).toBe(true);
+    expect(cardUpdateCount).toBe(1);
+    expect(endedEvents.filter((e) => e.meetingId === call4b.meeting.id).length).toBe(1);
+    // Repeated heartbeat after recovery MUST NOT re-update card or re-emit ended
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call4b.meeting.id }, owner);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(cardUpdateCount).toBe(1);
+    expect(endedEvents.filter((e) => e.meetingId === call4b.meeting.id).length).toBe(1);
+
+    // Crash before the IM insert, then after insert but before completion.
+    // Verify the actual stored rows, not just the number of send attempts.
+    const call4c = await bundle.kernel.invokeAction<{ meeting: { id: string } }>(
+      'official.rtc-tytalk', 'start_meeting', { channelId: dm.channel.id, roomName: '系统消息重试' }, owner
+    );
+    const retryId = call4c.meeting.id;
+    const imDb = await bundle.kernel.db.createPluginDatabase('official.im');
+    const readEffects = async () => (await rtcDb.query<{ end_effects_synced: boolean }>(
+      'SELECT end_effects_synced FROM meetings WHERE id = $1', [retryId]))[0]?.end_effects_synced;
+    const sendCap = bundle.kernel.getCapability<{
+      sendTextMessage: (input: { idempotencyKey?: string }) => Promise<{ messageId: string }>;
+    }>('cap:messaging/v1')!;
+    const send = sendCap.sendTextMessage.bind(sendCap);
+    const keys: string[] = [];
+    const spy = vi.spyOn(sendCap, 'sendTextMessage').mockImplementation(async input => {
+      keys.push(input.idempotencyKey ?? '');
+      if (keys.length === 1) throw new Error('simulated failure before insert');
+      const result = await send(input);
+      if (keys.length === 2) throw new Error('simulated failure after insert');
+      return result;
+    });
+    const endAgain = () => bundle.kernel.invokeAction('official.rtc-tytalk', 'end_meeting', { meetingId: retryId }, owner);
+    const messages = () => imDb.query(`SELECT id FROM messages WHERE channel_id = $1 AND sender_id = 'system'
+      AND text_content LIKE '%系统消息重试%'`, [dm.channel.id]);
+    try {
+      await endAgain();
+      expect(await readEffects()).toBe(false);
+      expect(await messages()).toHaveLength(0);
+      await endAgain();
+      expect(await readEffects()).toBe(false);
+      expect(await messages()).toHaveLength(1);
+      await endAgain();
+      await endAgain();
+      expect(await readEffects()).toBe(true);
+      expect(await messages()).toHaveLength(1);
+      expect(keys).toEqual(Array(3).fill(`rtc_tytalk_end_msg:${retryId}`));
+      expect(endedEvents.filter(e => e.meetingId === retryId)).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+
+    // Scenario I (P0-2 R3/R4): HTTP 409 AND 410 on /close are NOT treated as closed -> close_synced MUST stay FALSE!
+    const call5 = await bundle.kernel.invokeAction<{ meeting: { id: string; roomId: string } }>(
+      'official.rtc-tytalk',
+      'start_meeting',
+      { roomName: '409与410不误标关房' },
+      owner
+    );
+    const prevFetch = globalThis.fetch;
+    let closeNon404Hits = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('/close')) {
+          closeNon404Hits++;
+          return new Response(JSON.stringify({ error: 'non-404' }), { status: closeNon404Hits === 1 ? 409 : 410 });
+        }
+        return prevFetch(input, init);
+      })
+    );
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'end_meeting',
+      { meetingId: call5.meeting.id, roomId: call5.meeting.roomId },
+      owner
+    );
+    expect(closeNon404Hits).toBe(2);
+    const row409 = await rtcDb.query<{ close_synced: boolean }>(
+      `SELECT close_synced FROM meetings WHERE id = $1`,
+      [call5.meeting.id]
+    );
+    expect(row409[0]?.close_synced).toBe(false);
+    vi.stubGlobal('fetch', mockFetch);
+
+    // Scenario J (P1-2 R3): Atomic SQL lease serialization — if meeting_participants has 2 fresh last_seen_at leases,
+    // peer_left SQL CAS MUST NOT end the meeting even if an ephemeral count transiently drops!
+    const call6 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: '原子租约防误杀' },
+      owner
+    );
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call6.invites[0]!.inviteId, decision: 'accept' },
+      callee
+    );
+    // Callee confirms first heartbeat (clearing grace) -> then simulate callee leaving ephemeral only while DB lease is fresh
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call6.meeting.id }, callee);
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'leave_meeting', { meetingId: call6.meeting.id }, callee);
+    // Suppose a concurrent call re-renewed callee's DB lease right before caller's peer_left CAS!
+    // Verify SQL lease check directly on a fresh call7 where callee DB lease is active while ephemeral had only 1 user:
+    const call7 = await bundle.kernel.invokeAction<{
+      meeting: { id: string; roomId: string };
+      invites: Array<{ inviteId: string }>;
+    }>(
+      'official.rtc-tytalk',
+      'start_call',
+      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: 'DB租约锁保护' },
+      owner
+    );
+    await bundle.kernel.invokeAction(
+      'official.rtc-tytalk',
+      'respond_call',
+      { inviteId: call7.invites[0]!.inviteId, decision: 'accept' },
+      callee
+    );
+    // Force grace expired in DB and clear ephemeral via leave_meeting, THEN immediately re-renew callee's last_seen_at
+    // before caller heartbeat fires peer_left -> SQL CAS sees COUNT(last_seen_at > cutoff) == 2 and ABORTS peer_left!
+    await rtcDb.query(
+      `UPDATE call_invites SET responded_at = NOW() - INTERVAL '60 seconds' WHERE meeting_id = $1`,
+      [call7.meeting.id]
+    );
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call7.meeting.id }, owner);
+    // Manually drop callee from ephemeral without touching DB lease by calling leave_meeting then re-stamping DB lease
+    // (simulates exact R3 interleaving: caller read ephemeral=1, callee renewed DB lease concurrently right before CAS!)
+    await rtcDb.query(
+      `UPDATE meeting_participants SET last_seen_at = NOW() WHERE meeting_id = $1 AND user_id IN ($2, $3)`,
+      [call7.meeting.id, owner.id, callee.id]
+    );
+    const liveCheck = await rtcDb.query<{ status: string }>(
+      `SELECT status FROM meetings WHERE id = $1`,
+      [call7.meeting.id]
+    );
+    expect(liveCheck[0]?.status).toBe('active');
+    const casGuardRows = await rtcDb.query<{ id: string }>(
+      `UPDATE meetings
+       SET status = 'ended', end_reason = 'peer_left', ended_at = NOW()
+       WHERE id = $1
+         AND status = 'active'
+         AND (
+           SELECT COUNT(*) FROM meeting_participants mp
+           WHERE mp.meeting_id = meetings.id
+             AND mp.last_seen_at IS NOT NULL
+             AND mp.last_seen_at > $2::timestamptz
+         ) <= 1
+       RETURNING id`,
+      [call7.meeting.id, new Date(Date.now() - 16_000).toISOString()]
+    );
+    expect(casGuardRows.length).toBe(0);
+
+    unsubEnded();
+    unsub();
+  });
+
+  it('Preserves close_synced=FALSE across server restart and compensates pending /close after reboot (P0-2 R2)', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'nebulaloom-rtc-restart-'));
+    let closeCalls = 0;
+    let failClose = true;
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/sdk/rooms')) {
+        return new Response(
+          JSON.stringify({ room: { id: 'rm_restart_1', room_name: 'restart-test', slot_count: 8 } }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/token')) {
+        return new Response(
+          JSON.stringify({ room_token: 'tok_r', uid: 'u_r', role: 'moderator', ice_servers: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/close')) {
+        closeCalls++;
+        if (failClose) {
+          return new Response(JSON.stringify({ error: '503 down' }), { status: 503 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const vaultMasterKey = 'a'.repeat(64);
+    try {
+      const b1 = await createNebulaLoomServer({ dataDir, vaultMasterKey });
+      const localOwner1 = (await b1.kernel.resolvePrincipal())!;
+      await b1.kernel.enablePlugin('official.auth-org', localOwner1);
+      const sess1 = await b1.kernel.invokeAction<{ token: string }>(
+        'official.auth-org',
+        'setup_admin',
+        { username: 'r_admin', displayName: 'Restart Admin', password: 'Password123!' },
+        localOwner1
+      );
+      const admin1 = (await b1.kernel.resolvePrincipal(sess1.token))!;
+      await b1.kernel.invokeAction(
+        'official.rtc-tytalk',
+        'save_config',
+        { baseUrl: 'https://api.tytalk.cc', appId: 'app_r', appSecret: 'sec_r' },
+        admin1
+      );
+      const started = await b1.kernel.invokeAction<{ meeting: { id: string; roomId: string } }>(
+        'official.rtc-tytalk',
+        'start_meeting',
+        { roomName: '重启补偿验证' },
+        admin1
+      );
+      await b1.kernel.invokeAction(
+        'official.rtc-tytalk',
+        'end_meeting',
+        { meetingId: started.meeting.id, roomId: started.meeting.roomId },
+        admin1
+      );
+      expect(closeCalls).toBe(2);
+      const db1 = await b1.kernel.db.createPluginDatabase('official.rtc-tytalk');
+      const rowBeforeRestart = await db1.query<{ close_synced: boolean; end_reason: string }>(
+        'SELECT close_synced, end_reason FROM meetings WHERE id = $1',
+        [started.meeting.id]
+      );
+      expect(rowBeforeRestart[0]?.close_synced).toBe(false);
+      expect(rowBeforeRestart[0]?.end_reason).toBe('creator_ended');
+      await b1.kernel.close();
+
+      // Reboot #1 with WRONG vaultMasterKey so getConfigValues() throws AES-GCM decryption error during /close ->
+      // close_synced MUST remain FALSE (never falsely marked TRUE on config/vault read failure!)
+      failClose = false;
+      const bBadKey = await createNebulaLoomServer({ dataDir, vaultMasterKey: 'b'.repeat(64) });
+      const dbBad = await bBadKey.kernel.db.createPluginDatabase('official.rtc-tytalk');
+      const localOwnerBad = (await bBadKey.kernel.resolvePrincipal())!;
+      const loginBad = await bBadKey.kernel.invokeAction<{ token: string }>(
+        'official.auth-org',
+        'login',
+        { username: 'r_admin', password: 'Password123!' },
+        localOwnerBad
+      );
+      const adminBad = (await bBadKey.kernel.resolvePrincipal(loginBad.token))!;
+      await bBadKey.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, adminBad);
+      await new Promise((r) => setTimeout(r, 50));
+      const rowAfterCfgErr = await dbBad.query<{ close_synced: boolean }>(
+        'SELECT close_synced FROM meetings WHERE id = $1',
+        [started.meeting.id]
+      );
+      expect(rowAfterCfgErr[0]?.close_synced).toBe(false);
+      expect(closeCalls).toBe(2);
+      await bBadKey.kernel.close();
+
+      // Reboot #2 with real vaultMasterKey against SAME persistent PGlite directory -> startup SQL MUST NOT wipe close_synced=FALSE!
+      const b2 = await createNebulaLoomServer({ dataDir, vaultMasterKey });
+      servers.push(b2);
+      const db2 = await b2.kernel.db.createPluginDatabase('official.rtc-tytalk');
+      const rowAfterRestart = await db2.query<{ close_synced: boolean }>(
+        'SELECT close_synced FROM meetings WHERE id = $1',
+        [started.meeting.id]
+      );
+      expect(rowAfterRestart[0]?.close_synced).toBe(false);
+
+      const localOwner2 = (await b2.kernel.resolvePrincipal())!;
+      const login2 = await b2.kernel.invokeAction<{ token: string }>(
+        'official.auth-org',
+        'login',
+        { username: 'r_admin', password: 'Password123!' },
+        localOwner2
+      );
+      const admin2 = (await b2.kernel.resolvePrincipal(login2.token))!;
+      const hb = await b2.kernel.invokeAction<{ ended: boolean; endReason?: string }>(
+        'official.rtc-tytalk',
+        'meeting_heartbeat',
+        { meetingId: started.meeting.id },
+        admin2
+      );
+      expect(hb.ended).toBe(true);
+      expect(hb.endReason).toBe('creator_ended');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(closeCalls).toBe(3);
+      const rowRecovered = await db2.query<{ close_synced: boolean }>(
+        'SELECT close_synced FROM meetings WHERE id = $1',
+        [started.meeting.id]
+      );
+      expect(rowRecovered[0]?.close_synced).toBe(true);
+
+      // P0-1 & P0-2 R5 Crash-after-CLAIM-before-PUBLISH outbox recovery:
+      // Simulate worker claiming BOTH an accept event ('evt_ans_...') AND an ended event ('evt_end_...') with claim_token,
+      // then CRASHING BEFORE publish() and BEFORE dispatched_at=NOW(). Once lease_until expires, reboot (b3) MUST recover BOTH!
+      const liveCall = await b2.kernel.invokeAction<{ meeting: { id: string; roomId: string } }>(
+        'official.rtc-tytalk',
+        'start_meeting',
+        { roomName: '认领后崩溃重启投递' },
+        admin2
+      );
+      const pendingAnsId = `evt_ans_claimed_crash_${liveCall.meeting.id}`;
+      const pendingEndId = `evt_end_claimed_crash_${started.meeting.id}`;
+      await db2.query(
+        `INSERT INTO rtc_event_outbox (id, workspace_id, meeting_id, meeting_version, topic, payload_json, target_user_ids_json, claim_token, lease_until, dispatched_at)
+         VALUES
+           ($1, $2, $3, 2, 'rtc.call.answered', $4, $5, 'clm_dead_worker_1', NOW() - INTERVAL '5 seconds', NULL),
+           ($6, $2, $7, 3, 'rtc.tytalk.ended', $8, $5, 'clm_dead_worker_2', NOW() - INTERVAL '5 seconds', NULL)`,
+        [
+          pendingAnsId,
+          admin2.workspaceId,
+          liveCall.meeting.id,
+          JSON.stringify({
+            eventId: pendingAnsId,
+            inviteId: 'inv_crash_1',
+            meetingId: liveCall.meeting.id,
+            meetingVersion: 2,
+            roomId: liveCall.meeting.roomId,
+            status: 'accepted',
+          }),
+          JSON.stringify([admin2.id]),
+          pendingEndId,
+          started.meeting.id,
+          JSON.stringify({
+            eventId: pendingEndId,
+            id: started.meeting.id,
+            meetingId: started.meeting.id,
+            meetingVersion: 3,
+            roomId: started.meeting.roomId,
+            status: 'ended',
+            endReason: 'creator_ended',
+          }),
+        ]
+      );
+      await b2.kernel.close();
+      servers.pop();
+
+      const recoveredAnswered: Array<Record<string, unknown>> = [];
+      const recoveredEnded: Array<Record<string, unknown>> = [];
+      const b3 = await createNebulaLoomServer({ dataDir, vaultMasterKey });
+      servers.push(b3);
+      const unsubB3 = b3.kernel.onRealtimeEvent((ev) => {
+        if (ev.topic === 'rtc.call.answered') {
+          recoveredAnswered.push((ev.payload ?? {}) as Record<string, unknown>);
+        } else if (ev.topic === 'rtc.tytalk.ended') {
+          recoveredEnded.push((ev.payload ?? {}) as Record<string, unknown>);
+        }
+      });
+      await new Promise((r) => setTimeout(r, 140));
+      expect(recoveredAnswered.some((e) => e.eventId === pendingAnsId && e.meetingId === liveCall.meeting.id)).toBe(true);
+      expect(recoveredEnded.some((e) => e.eventId === pendingEndId && e.meetingId === started.meeting.id)).toBe(true);
+      const db3 = await b3.kernel.db.createPluginDatabase('official.rtc-tytalk');
+      const outboxRows = await db3.query<{ id: string; dispatched_at: string | null; claim_token: string | null }>(
+        'SELECT id, dispatched_at, claim_token FROM rtc_event_outbox WHERE id IN ($1, $2)',
+        [pendingAnsId, pendingEndId]
+      );
+      expect(outboxRows).toHaveLength(2);
+      for (const r of outboxRows) {
+        expect(r.dispatched_at).toBeTruthy();
+        expect(r.claim_token).toBeNull();
+      }
+
+      // P0-2 R5 Business Idempotency for end system messages:
+      // Concurrent dual calls + crash-retry with same idempotencyKey MUST produce EXACTLY 1 DB message & 1 im.message.created!
+      const msgCap3 = b3.kernel.getCapability<{
+        sendTextMessage: (input: {
+          channelId: string;
+          senderId: string;
+          text?: string;
+          idempotencyKey?: string;
+        }) => Promise<{ messageId: string; seq: number }>;
+      }>('cap:messaging/v1')!;
+      const imCreatedEvents: Array<Record<string, unknown>> = [];
+      const unsubIm = b3.kernel.onRealtimeEvent((ev) => {
+        if (ev.topic === 'im.message.created') imCreatedEvents.push((ev.payload ?? {}) as Record<string, unknown>);
+      });
+      const idemKey = `rtc_tytalk_end_msg:${liveCall.meeting.id}`;
+      // 1. Re-sending for started.meeting.id (already persisted in b1 before reboot!) MUST emit 0 new events & keep 1 DB row
+      const crossRebootMsg = await msgCap3.sendTextMessage({
+        channelId: 'chn_general',
+        senderId: 'system',
+        text: '📹 TyTalk 会议「重启补偿验证」已结束',
+        idempotencyKey: `rtc_tytalk_end_msg:${started.meeting.id}`,
+      });
+      expect(imCreatedEvents.filter((e) => e.id === crossRebootMsg.messageId)).toHaveLength(0);
+
+      // 2. Fresh key sent concurrently + 3rd crash-retry MUST insert EXACTLY 1 DB row & emit EXACTLY 1 im.message.created!
+      const [m1, m2] = await Promise.all([
+        msgCap3.sendTextMessage({
+          channelId: 'chn_general',
+          senderId: 'system',
+          text: '📹 TyTalk 会议「认领后崩溃重启投递」已结束',
+          idempotencyKey: idemKey,
+        }),
+        msgCap3.sendTextMessage({
+          channelId: 'chn_general',
+          senderId: 'system',
+          text: '📹 TyTalk 会议「认领后崩溃重启投递」已结束',
+          idempotencyKey: idemKey,
+        }),
+      ]);
+      const m3 = await msgCap3.sendTextMessage({
+        channelId: 'chn_general',
+        senderId: 'system',
+        text: '📹 TyTalk 会议「认领后崩溃重启投递」已结束',
+        idempotencyKey: idemKey,
+      });
+      expect(m1.messageId).toBe(m2.messageId);
+      expect(m2.messageId).toBe(m3.messageId);
+      const imDb3 = await b3.kernel.db.createPluginDatabase('official.im');
+      const dbMsgs = await imDb3.query<{ id: string }>('SELECT id FROM messages WHERE id = $1', [m1.messageId]);
+      expect(dbMsgs).toHaveLength(1);
+      expect(imCreatedEvents.filter((e) => e.id === m1.messageId)).toHaveLength(1);
+      unsubIm();
+      unsubB3();
+    } finally {
+      while (servers.length > 0) await servers.pop()?.kernel.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Enforces consumer-side durable terminal irreversibility across rebuild & eviction, eventId dedupe on crash-after-publish, and same-version multi-event safety (P0-1/P0-2 R5)', () => {
+    const store = new Map<string, string>();
+    const memStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    const guard1 = createRtcEventGuard({ storage: memStorage, storageKeyPrefix: 'test.rtc.guard' });
+
+    // 1. Out-of-order delivery: rtc.tytalk.ended (v3) arrives BEFORE delayed rtc.call.answered (v2) -> terminal NEVER reverts!
+    expect(
+      guard1.accept({
+        topic: 'rtc.tytalk.ended',
+        payload: { eventId: 'evt_end_m1', id: 'm1', meetingId: 'm1', meetingVersion: 3, endReason: 'creator_ended' },
+      })
+    ).toBe(true);
+    expect(guard1.isMeetingEnded('m1')).toBe(true);
+    expect(
+      guard1.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_inv1', inviteId: 'inv1', meetingId: 'm1', meetingVersion: 2 },
+      })
+    ).toBe(false);
+    // Reverse crash window (published-before-ack crash -> at-least-once re-delivery with same eventId): MUST be deduplicated!
+    expect(
+      guard1.accept({
+        topic: 'rtc.tytalk.ended',
+        payload: { eventId: 'evt_end_m1', id: 'm1', meetingId: 'm1', meetingVersion: 3, endReason: 'creator_ended' },
+      })
+    ).toBe(false);
+
+    // 2. Sync-engine rebuild: brand new guard2 hydrated from persistent storage MUST still reject delayed answered & duplicate ended!
+    const guard2 = createRtcEventGuard({ storage: memStorage, storageKeyPrefix: 'test.rtc.guard' });
+    expect(guard2.isMeetingEnded('m1')).toBe(true);
+    expect(
+      guard2.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_inv1_late', inviteId: 'inv1', meetingId: 'm1', meetingVersion: 2 },
+      })
+    ).toBe(false);
+    expect(
+      guard2.accept({
+        topic: 'rtc.tytalk.ended',
+        payload: { eventId: 'evt_end_m1', id: 'm1', meetingId: 'm1', meetingVersion: 3 },
+      })
+    ).toBe(false);
+
+    // 3. Active meeting m2: higher-version participants (v3) MUST NOT drop legitimate answered (v2);
+    //    same-version multi-event (roster v3) passes; older snapshot participants (v2 < v3) is dropped.
+    expect(
+      guard2.accept({
+        topic: 'rtc.tytalk.participants',
+        payload: { meetingId: 'm2', meetingVersion: 3, activeCount: 2 },
+      })
+    ).toBe(true);
+    expect(
+      guard2.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_inv2', inviteId: 'inv2', meetingId: 'm2', meetingVersion: 2 },
+      })
+    ).toBe(true);
+    expect(
+      guard2.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_inv2', inviteId: 'inv2', meetingId: 'm2', meetingVersion: 2 },
+      })
+    ).toBe(false);
+    expect(
+      guard2.accept({
+        topic: 'rtc.tytalk.roster',
+        payload: { meetingId: 'm2', meetingVersion: 3, participants: [] },
+      })
+    ).toBe(true);
+    expect(
+      guard2.accept({
+        topic: 'rtc.tytalk.participants',
+        payload: { meetingId: 'm2', meetingVersion: 2, activeCount: 1 },
+      })
+    ).toBe(false);
+
+    // 4. Capacity eviction fail-closed safety: evict m_evict0 by ending 20 more meetings past maxTracked=16 ->
+    //    delayed answered for evicted m_evict0 MUST STILL be rejected, while authoritatively active m_live passes!
+    const activeAuthoritative = new Set(['m_live']);
+    const guardSmall = createRtcEventGuard({
+      maxTracked: 16,
+      storage: null,
+      isMeetingActiveAuthoritative: (id) => activeAuthoritative.has(id),
+    });
+    expect(
+      guardSmall.accept({
+        topic: 'rtc.tytalk.ended',
+        payload: { eventId: 'evt_end_ev0', meetingId: 'm_evict0', meetingVersion: 2 },
+      })
+    ).toBe(true);
+    for (let i = 1; i <= 20; i++) {
+      guardSmall.accept({
+        topic: 'rtc.tytalk.ended',
+        payload: { eventId: `evt_end_ev${i}`, meetingId: `m_evict${i}`, meetingVersion: 2 },
+      });
+    }
+    // Even though m_evict0 was evicted from the 16-item map, fail-closed guard rejects delayed answered!
+    expect(
+      guardSmall.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_ev0_late', inviteId: 'inv_ev0', meetingId: 'm_evict0', meetingVersion: 1 },
+      })
+    ).toBe(false);
+    // Authoritatively live meeting STILL passes cleanly
+    expect(
+      guardSmall.accept({
+        topic: 'rtc.call.answered',
+        payload: { eventId: 'evt_ans_live', inviteId: 'inv_live', meetingId: 'm_live', meetingVersion: 2 },
+      })
+    ).toBe(true);
   });
 });

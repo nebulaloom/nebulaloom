@@ -18,6 +18,7 @@ export default defineConfig({
       '@nebulaloom/plugin-im': resolve(__dirname, 'plugins/im/src/index.ts'),
       '@nebulaloom/plugin-integrations': resolve(__dirname, 'plugins/integrations/src/index.ts'),
       '@nebulaloom/plugin-oa-approval': resolve(__dirname, 'plugins/oa-approval/src/index.ts'),
+      '@nebulaloom/plugin-rtc-p2p': resolve(__dirname, 'plugins/rtc-p2p/src/index.ts'),
       '@nebulaloom/plugin-rtc-tytalk': resolve(__dirname, 'plugins/rtc-tytalk/src/index.ts'),
       '@nebulaloom/plugin-tasks': resolve(__dirname, 'plugins/tasks/src/index.ts'),
     },

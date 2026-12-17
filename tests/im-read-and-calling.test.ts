@@ -313,6 +313,7 @@ describe('Admin-Configurable IM Read/Unread Receipts & Multi-Party Calling with 
       const alice = await mkUser('alice', '林晓月');
       const bob = await mkUser('bob', '周明远');
       const carol = await mkUser('carol', '陈思琪');
+      const dave = await mkUser('dave', '林远');
 
       // 1. Alice starts a 1-on-1 voice call ringing Bob
       const dm = await invokeAs(bundle.app, alice.token, 'official.im', 'create_direct', {
@@ -472,31 +473,34 @@ describe('Admin-Configurable IM Read/Unread Receipts & Multi-Party Calling with 
         )
       ).toBe(true);
 
-      const ringBobInMeeting = await invokeAs(
+      const ringInMeeting = await invokeAs(
         bundle.app,
         alice.token,
         'official.rtc-tytalk',
         'invite_to_call',
-        { meetingId: sharedMtgRes.meeting.id, calleeIds: [bob.id] }
+        { meetingId: sharedMtgRes.meeting.id, calleeIds: [bob.id, dave.id] }
       );
-      const bobMeetingInv = (
-        ringBobInMeeting.json.result as { invites: Array<{ inviteId: string }> }
+      // Bob is already in the original call. Dave can still join this meeting.
+      expect(ringInMeeting.json.result).toMatchObject({ busyUserIds: [bob.id], invites: [{ calleeId: dave.id }] });
+      expect(events.filter(e => e.topic === 'rtc.call.incoming' && e.targetUserIds?.includes(bob.id))).toHaveLength(1);
+      const daveMeetingInv = (
+        ringInMeeting.json.result as { invites: Array<{ inviteId: string }> }
       ).invites[0]!;
-      const bobAcceptInMeeting = await invokeAs(
+      const daveAcceptInMeeting = await invokeAs(
         bundle.app,
-        bob.token,
+        dave.token,
         'official.rtc-tytalk',
         'respond_call',
-        { inviteId: bobMeetingInv.inviteId, decision: 'accept' }
+        { inviteId: daveMeetingInv.inviteId, decision: 'accept' }
       );
-      const bobMeetingSession = (
-        bobAcceptInMeeting.json.result as {
+      const daveMeetingSession = (
+        daveAcceptInMeeting.json.result as {
           session: { joinSource?: string; initialMic?: string; initialCamera?: string };
         }
       ).session;
-      expect(bobMeetingSession.joinSource).toBe('callee_accept');
-      expect(bobMeetingSession.initialMic).toBe('on');
-      expect(bobMeetingSession.initialCamera).toBe('off');
+      expect(daveMeetingSession.joinSource).toBe('callee_accept');
+      expect(daveMeetingSession.initialMic).toBe('on');
+      expect(daveMeetingSession.initialCamera).toBe('off');
       await invokeAs(bundle.app, alice.token, 'official.rtc-tytalk', 'end_meeting', {
         meetingId: sharedMtgRes.meeting.id,
       });

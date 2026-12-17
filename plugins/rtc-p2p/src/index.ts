@@ -6,7 +6,7 @@ import {
   type Principal,
   type RtcCapabilityV1,
 } from '@nebulaloom/protocol';
-import { definePlugin } from '@nebulaloom/sdk';
+import { busyRtcUsers, definePlugin, screenRtcInvites, type RtcBusyProvider } from '@nebulaloom/sdk';
 
 export interface P2pIceServer {
   urls: string | string[];
@@ -54,7 +54,7 @@ export interface P2pCallInviteSummary {
   inviterName: string;
   calleeId: string;
   calleeName: string;
-  status: 'ringing' | 'accepted' | 'declined' | 'missed' | 'cancelled';
+  status: 'ringing' | 'accepted' | 'declined' | 'busy' | 'missed' | 'cancelled';
   createdAt: string;
 }
 
@@ -101,6 +101,7 @@ interface P2pMeetingRow extends Record<string, unknown> {
   call_type: 'audio' | 'video';
   mode: 'call' | 'meeting';
   end_reason: string | null;
+  state_version?: number | string | null;
   share_token?: string | null;
   public_join_enabled?: boolean | null;
   created_at: Date | string;
@@ -119,7 +120,7 @@ interface P2pInviteRow extends Record<string, unknown> {
   inviter_name: string;
   callee_id: string;
   callee_name: string;
-  status: 'ringing' | 'accepted' | 'declined' | 'missed' | 'cancelled';
+  status: 'ringing' | 'accepted' | 'declined' | 'busy' | 'missed' | 'cancelled';
   created_at: Date | string;
   responded_at: Date | string | null;
 }
@@ -241,6 +242,8 @@ function endReasonDisplay(reason?: string | null): string {
   switch (reason) {
     case 'peer_left':
       return '对方已离开，通话已结束';
+    case 'call_busy':
+      return '对方忙线中，请稍后再拨';
     case 'call_declined':
       return '对方已拒绝接听';
     case 'call_missed':
@@ -388,6 +391,7 @@ export const rtcP2pPlugin = definePlugin({
       );
       ALTER TABLE p2p_meetings ADD COLUMN IF NOT EXISTS share_token TEXT;
       ALTER TABLE p2p_meetings ADD COLUMN IF NOT EXISTS public_join_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE p2p_meetings ADD COLUMN IF NOT EXISTS state_version BIGINT NOT NULL DEFAULT 1;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_p2p_meetings_share_token
         ON p2p_meetings(share_token) WHERE share_token IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_p2p_meetings_ws_status
@@ -399,6 +403,7 @@ export const rtcP2pPlugin = definePlugin({
         joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (meeting_id, user_id)
       );
+      ALTER TABLE p2p_meeting_participants ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
       CREATE INDEX IF NOT EXISTS idx_p2p_meeting_participants_user
         ON p2p_meeting_participants(user_id);
 
@@ -422,6 +427,25 @@ export const rtcP2pPlugin = definePlugin({
         ON p2p_call_invites(callee_id, status);
       CREATE INDEX IF NOT EXISTS idx_p2p_invites_meeting
         ON p2p_call_invites(meeting_id);
+
+      CREATE TABLE IF NOT EXISTS p2p_event_outbox (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        meeting_id TEXT NOT NULL,
+        meeting_version BIGINT NOT NULL,
+        topic TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        target_user_ids_json TEXT,
+        claim_token TEXT,
+        lease_until TIMESTAMPTZ,
+        dispatched_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      ALTER TABLE p2p_event_outbox ADD COLUMN IF NOT EXISTS claim_token TEXT;
+      ALTER TABLE p2p_event_outbox ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+      ALTER TABLE p2p_event_outbox ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_p2p_event_outbox_pending
+        ON p2p_event_outbox(created_at ASC) WHERE dispatched_at IS NULL AND expired_at IS NULL;
     `);
 
     let disposed = false;
@@ -565,22 +589,12 @@ export const rtcP2pPlugin = definePlugin({
       }));
     };
 
-    const recordedParticipants = new Set<string>();
-
-    const recordMeetingParticipant = async (meetingId: string, userId: string): Promise<void> => {
-      const key = `${meetingId}:${userId}`;
-      if (recordedParticipants.has(key)) return;
-      recordedParticipants.add(key);
-      await ctx.db
-        .query(
-          `INSERT INTO p2p_meeting_participants (meeting_id, user_id)
-           VALUES ($1, $2)
-           ON CONFLICT (meeting_id, user_id) DO NOTHING`,
-          [meetingId, userId]
-        )
-        .catch(() => {
-          recordedParticipants.delete(key);
-        });
+    // Membership is historical; only a fresh lease on an active room means busy.
+    const recordMeetingParticipant = async (meetingId: string, userId: string) => {
+      await ctx.db.query(
+        `INSERT INTO p2p_meeting_participants (meeting_id, user_id, last_seen_at)
+         VALUES ($1, $2, NOW()) ON CONFLICT (meeting_id, user_id)
+         DO UPDATE SET last_seen_at = NOW()`, [meetingId, userId]);
     };
 
     const getAccessibleChannelIds = async (principal: Principal): Promise<Set<string>> => {
@@ -705,6 +719,101 @@ export const rtcP2pPlugin = definePlugin({
       }
     };
 
+    interface P2pOutboxRow extends Record<string, unknown> {
+      id: string;
+      workspace_id: string;
+      meeting_id: string;
+      meeting_version: number | string;
+      topic: string;
+      payload_json: string;
+      target_user_ids_json: string | null;
+    }
+
+    const P2P_OUTBOX_LEASE_MS = 30_000;
+
+    // Two-phase lease-based outbox dispatcher with bounded 24h delivery horizon
+    // and identical recipient resolution across normal & crash-recovery paths (P0-2).
+    const flushPendingP2pOutboxEvents = async (
+      meetingId?: string
+    ): Promise<number> => {
+      await ctx.db
+        .query(
+          `UPDATE p2p_event_outbox
+           SET expired_at = NOW(), claim_token = NULL, lease_until = NULL
+           WHERE dispatched_at IS NULL AND expired_at IS NULL
+             AND (lease_until IS NULL OR lease_until <= NOW())
+             AND created_at <= NOW() - INTERVAL '24 hours'`
+        )
+        .catch(() => {});
+      const claimToken = `p2pclm_${randomUUID()}`;
+      const leaseUntilIso = new Date(Date.now() + P2P_OUTBOX_LEASE_MS).toISOString();
+      const claimed = await ctx.db
+        .query<P2pOutboxRow>(
+          `WITH next_rows AS (
+             SELECT id FROM p2p_event_outbox
+             WHERE dispatched_at IS NULL AND expired_at IS NULL
+               AND created_at > NOW() - INTERVAL '24 hours'
+               AND (lease_until IS NULL OR lease_until <= NOW())
+               AND ($1::text IS NULL OR meeting_id = $1)
+             ORDER BY meeting_version ASC, created_at ASC
+             LIMIT 25
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE p2p_event_outbox o
+           SET claim_token = $2, lease_until = $3::timestamptz
+           FROM next_rows
+           WHERE o.id = next_rows.id
+           RETURNING o.id, o.workspace_id, o.meeting_id, o.meeting_version, o.topic, o.payload_json, o.target_user_ids_json`,
+          [meetingId ?? null, claimToken, leaseUntilIso]
+        )
+        .catch(() => []);
+      let dispatched = 0;
+      for (const row of claimed) {
+        try {
+          if (row.topic === 'rtc.call.answered') {
+            const mtgStatus = await ctx.db.query<Pick<P2pMeetingRow, 'status'>>(
+              'SELECT status FROM p2p_meetings WHERE id = $1 LIMIT 1',
+              [row.meeting_id]
+            );
+            if (!mtgStatus[0] || mtgStatus[0].status !== 'active') {
+              await ctx.db
+                .query(
+                  `UPDATE p2p_event_outbox SET expired_at = NOW(), claim_token = NULL, lease_until = NULL WHERE id = $1 AND claim_token = $2`,
+                  [row.id, claimToken]
+                )
+                .catch(() => {});
+              continue;
+            }
+          }
+          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          // Never recover a private call by re-resolving today's channel membership.
+          // Undefined/empty targets mean broadcast in some event transports.
+          const targetUserIds: unknown = JSON.parse(row.target_user_ids_json ?? 'null');
+          if (!Array.isArray(targetUserIds) || !targetUserIds.length ||
+              !targetUserIds.every(id => typeof id === 'string' && id.trim() && id.trim() !== '*')) {
+            throw new Error('Missing or invalid P2P recipient snapshot');
+          }
+          // Phase 2: Publish FIRST, then ack dispatched_at = NOW() ONLY AFTER publish succeeds!
+          ctx.events.publish(row.topic, payload, targetUserIds, row.workspace_id);
+          await ctx.db.query(
+            `UPDATE p2p_event_outbox
+             SET dispatched_at = NOW(), claim_token = NULL, lease_until = NULL
+             WHERE id = $1 AND claim_token = $2`,
+            [row.id, claimToken]
+          );
+          dispatched++;
+        } catch {
+          await ctx.db
+            .query(
+              `UPDATE p2p_event_outbox SET claim_token = NULL, lease_until = NOW() + INTERVAL '5 seconds' WHERE id = $1 AND claim_token = $2 AND dispatched_at IS NULL`,
+              [row.id, claimToken]
+            )
+            .catch(() => {});
+        }
+      }
+      return dispatched;
+    };
+
     const finalizeMeeting = async (
       meeting: P2pMeetingRow,
       reason: string
@@ -715,14 +824,67 @@ export const rtcP2pPlugin = definePlugin({
         ringTimers.delete(meeting.id);
       }
 
+      const peerIds = Array.from(activePeersByMeeting.get(meeting.id)?.keys() ?? []);
       const updatedRows = await ctx.db.query<P2pMeetingRow>(
-        `UPDATE p2p_meetings
-         SET status = 'ended', end_reason = $1, ended_at = NOW()
-         WHERE id = $2 AND workspace_id = $3 AND status = 'active'
-         RETURNING *`,
-        [reason, meeting.id, meeting.workspace_id]
+        `WITH ended_mtg AS (
+           UPDATE p2p_meetings
+           SET status = 'ended', end_reason = $1, ended_at = NOW(), state_version = state_version + 1
+           WHERE id = $2 AND workspace_id = $3 AND status = 'active'
+           RETURNING *
+         ),
+         outbox_end AS (
+           INSERT INTO p2p_event_outbox (
+             id, workspace_id, meeting_id, meeting_version, topic, payload_json, target_user_ids_json
+           )
+           SELECT
+             'evt_p2p_end_' || em.id,
+             em.workspace_id,
+             em.id,
+             em.state_version,
+             'rtc.p2p.ended',
+             json_build_object(
+               'eventId', 'evt_p2p_end_' || em.id,
+               'id', em.id,
+               'meetingId', em.id,
+               'meetingVersion', em.state_version,
+               'roomId', em.room_id,
+               'roomName', em.room_name,
+               'channelId', em.channel_id,
+               'providerPluginId', 'official.rtc-p2p',
+               'endReason', em.end_reason,
+               'emittedAtMs', (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
+             )::text,
+             (
+               SELECT COALESCE(json_agg(uid ORDER BY uid), '[]'::json)::text
+               FROM (
+                 SELECT em.host_id AS uid
+                 UNION
+                 SELECT mp.user_id AS uid FROM p2p_meeting_participants mp WHERE mp.meeting_id = em.id
+                 UNION
+                 SELECT ci.callee_id AS uid FROM p2p_call_invites ci WHERE ci.meeting_id = em.id
+                 UNION
+                 SELECT ci.inviter_id AS uid FROM p2p_call_invites ci WHERE ci.meeting_id = em.id
+                 UNION
+                 SELECT unnest($4::text[]) AS uid
+               ) recipients
+               WHERE uid IS NOT NULL AND uid <> ''
+             )
+           FROM ended_mtg em
+           ON CONFLICT (id) DO NOTHING
+           RETURNING id
+         )
+         SELECT em.* FROM ended_mtg em`,
+        [reason, meeting.id, meeting.workspace_id, peerIds]
       );
-      const endedMeeting = updatedRows[0] ?? { ...meeting, status: 'ended', end_reason: reason };
+      if (updatedRows.length === 0) {
+        const reread = await ctx.db.query<P2pMeetingRow>(
+          `SELECT * FROM p2p_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+          [meeting.id, meeting.workspace_id]
+        );
+        await flushPendingP2pOutboxEvents(meeting.id).catch(() => {});
+        return reread[0] ?? { ...meeting, status: 'ended', end_reason: meeting.end_reason ?? reason };
+      }
+      const endedMeeting = updatedRows[0]!;
 
       // Cancel any still-ringing invites and notify callees to stop ringing immediately
       const cancelledInvites = await ctx.db.query<P2pInviteRow>(
@@ -733,7 +895,6 @@ export const rtcP2pPlugin = definePlugin({
         [meeting.id, meeting.workspace_id]
       );
 
-      const peerIds = Array.from(activePeersByMeeting.get(meeting.id)?.keys() ?? []);
       activePeersByMeeting.delete(meeting.id);
       clearMeetingMailboxes(meeting.id);
 
@@ -753,26 +914,9 @@ export const rtcP2pPlugin = definePlugin({
         );
       }
 
-      const notifyUserIds = Array.from(
-        new Set([...peerIds, ...cancelledInvites.map((i) => i.callee_id), meeting.host_id])
-      );
-
       await updateChatCard(endedMeeting, endReasonDisplay(reason));
-
-      ctx.events.publish(
-        'rtc.p2p.ended',
-        {
-          id: endedMeeting.id,
-          meetingId: endedMeeting.id,
-          roomId: endedMeeting.room_id,
-          roomName: endedMeeting.room_name,
-          channelId: endedMeeting.channel_id,
-          providerPluginId: 'official.rtc-p2p',
-          endReason: reason,
-        },
-        notifyUserIds.length > 0 ? notifyUserIds : undefined,
-        meeting.workspace_id
-      );
+      // Normal & crash-recovery paths BOTH use the exact same persisted target_user_ids_json in p2p_event_outbox!
+      await flushPendingP2pOutboxEvents(endedMeeting.id);
 
       void ctx.domainEvents
         .emit({
@@ -897,8 +1041,13 @@ export const rtcP2pPlugin = definePlugin({
           }
         })().catch(() => {});
       }
+      void flushPendingP2pOutboxEvents().catch(() => {});
     }, SWEEP_INTERVAL_MS);
     sweepTimer.unref?.();
+    const startupP2pOutboxTimer = setTimeout(() => {
+      if (!disposed) void flushPendingP2pOutboxEvents().catch(() => {});
+    }, 20);
+    startupP2pOutboxTimer.unref?.();
 
     const registerPeerInMeeting = (
       meeting: P2pMeetingRow,
@@ -921,7 +1070,6 @@ export const rtcP2pPlugin = definePlugin({
         screenOn: false,
       };
       map.set(principal.id, state);
-      void recordMeetingParticipant(meeting.id, principal.id);
       return state;
     };
 
@@ -1235,6 +1383,7 @@ export const rtcP2pPlugin = definePlugin({
         joinSource: P2pJoinSession['joinSource'];
         initialMic: 'on' | 'off';
         initialCamera: 'on' | 'off';
+        commitInviteId?: string;
       }
     ): Promise<P2pJoinSession> => {
       ctx.security.assertPermission(principal, 'rtc.meeting.start');
@@ -1250,6 +1399,8 @@ export const rtcP2pPlugin = definePlugin({
         throw new Error('该通话或房间已结束');
       }
 
+      // Run config load, capacity check, and share token ensure BEFORE committing invite acceptance
+      // so capacity/config failures NEVER mutate p2p_call_invites to 'accepted' ("已接听但未入会").
       const { publicConfig, iceServers } = await loadConfig();
       const peerMap = getPeerMap(meeting.id);
       if (!peerMap.has(principal.id) && peerMap.size >= publicConfig.maxMeshPeers) {
@@ -1257,7 +1408,106 @@ export const rtcP2pPlugin = definePlugin({
           `当前免费 P2P 房间已达上限（${publicConfig.maxMeshPeers} 人）。如需更大规模多人会议，请切换至 TyTalk 云端引擎。`
         );
       }
+      const shareToken = await ensureMeetingShareToken(meeting);
+      // Pre-load pending invites BEFORE the 4-CTE accept commit so the 4-CTE SQL transaction
+      // is the SINGLE, IRREVERSIBLE business commit point (zero post-commit rollback!).
+      const prePendingInvites = await listPendingInvitesForMeeting(
+        meeting.id,
+        meeting.workspace_id,
+        meeting.mode
+      ).catch(() => []);
 
+      let committedInvite: P2pInviteRow | undefined;
+      let committedMeetingVersion = Number(meeting.state_version ?? 1) || 1;
+      if (opts.commitInviteId) {
+        // Single atomic 4-CTE SQL transaction: lock active p2p_meetings + bump state_version +
+        // claim ringing -> accepted + insert p2p_meeting_participants + persist 'evt_p2p_ans_<inviteId>' outbox!
+        const committedRows = await ctx.db.query<P2pInviteRow & { meeting_state_version: number | string }>(
+          `WITH locked_meeting AS (
+             UPDATE p2p_meetings
+             SET state_version = state_version + 1
+             WHERE id = $2
+               AND workspace_id = $3
+               AND status = 'active'
+               AND EXISTS (
+                 SELECT 1 FROM p2p_call_invites
+                 WHERE id = $1 AND workspace_id = $3 AND meeting_id = $2 AND status = 'ringing'
+               )
+             RETURNING id, state_version
+           ),
+           committed_invite AS (
+             UPDATE p2p_call_invites
+             SET status = 'accepted', responded_at = NOW()
+             WHERE id = $1
+               AND workspace_id = $3
+               AND meeting_id IN (SELECT id FROM locked_meeting)
+               AND status = 'ringing'
+             RETURNING *
+           ),
+           upserted_participant AS (
+             INSERT INTO p2p_meeting_participants (meeting_id, user_id, last_seen_at)
+             SELECT ci.meeting_id, $4, NOW()
+             FROM committed_invite ci
+             ON CONFLICT (meeting_id, user_id) DO UPDATE SET last_seen_at = NOW()
+             RETURNING meeting_id
+           ),
+           outbox_event AS (
+             INSERT INTO p2p_event_outbox (
+               id, workspace_id, meeting_id, meeting_version, topic, payload_json, target_user_ids_json
+             )
+             SELECT
+               'evt_p2p_ans_' || ci.id,
+               ci.workspace_id,
+               ci.meeting_id,
+               lm.state_version,
+               'rtc.call.answered',
+               json_build_object(
+                 'eventId', 'evt_p2p_ans_' || ci.id,
+                 'inviteId', ci.id,
+                 'meetingId', ci.meeting_id,
+                 'meetingVersion', lm.state_version,
+                 'roomId', ci.room_id,
+                 'calleeId', ci.callee_id,
+                 'calleeName', ci.callee_name,
+                 'providerPluginId', 'official.rtc-p2p',
+                 'emittedAtMs', (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
+               )::text,
+               json_build_array(ci.inviter_id, ci.callee_id)::text
+             FROM committed_invite ci
+             JOIN locked_meeting lm ON lm.id = ci.meeting_id
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id
+           )
+           SELECT ci.*, lm.state_version AS meeting_state_version
+           FROM committed_invite ci
+           JOIN locked_meeting lm ON lm.id = ci.meeting_id`,
+          [opts.commitInviteId, meeting.id, principal.workspaceId, principal.id]
+        );
+        const committedRow = committedRows[0];
+        if (!committedRow) {
+          const [latestMtg, latestInv] = await Promise.all([
+            ctx.db.query<Pick<P2pMeetingRow, 'status'>>(
+              `SELECT status FROM p2p_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+              [meeting.id, principal.workspaceId]
+            ),
+            ctx.db.query<Pick<P2pInviteRow, 'status'>>(
+              `SELECT status FROM p2p_call_invites WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+              [opts.commitInviteId, principal.workspaceId]
+            ),
+          ]);
+          if (!latestMtg[0] || latestMtg[0].status !== 'active') {
+            throw new Error('该通话已结束');
+          }
+          if (latestInv[0]?.status === 'accepted') {
+            throw new Error('该通话已在其他设备接听');
+          }
+          throw new Error('该呼叫已取消、拒绝或超时');
+        }
+        committedInvite = committedRow;
+        committedMeetingVersion = Number(committedRow.meeting_state_version) || committedMeetingVersion;
+      }
+
+      // Post-commit phase: 4-CTE accept commit above is IRREVERSIBLE (zero rollbackP2pAccept split!).
       const existingPeerIds = Array.from(peerMap.keys()).filter((id) => id !== principal.id);
       const joinedPeer = registerPeerInMeeting(
         meeting,
@@ -1265,14 +1515,21 @@ export const rtcP2pPlugin = definePlugin({
         opts.initialMic,
         opts.initialCamera
       );
-      await recordMeetingParticipant(meeting.id, principal.id);
+      if (!committedInvite) {
+        await recordMeetingParticipant(meeting.id, principal.id);
+      }
 
-      // Notify existing peers immediately so they can initiate Perfect Negotiation WebRTC Offer/Answer
+      if (committedInvite) {
+        await flushPendingP2pOutboxEvents(meeting.id).catch(() => {});
+      }
+
       if (existingPeerIds.length > 0) {
         ctx.events.publish(
           'rtc.p2p.peer_joined',
           {
             meetingId: meeting.id,
+            meetingVersion: committedMeetingVersion,
+            emittedAtMs: Date.now(),
             roomId: meeting.room_id,
             peer: joinedPeer,
           },
@@ -1282,11 +1539,9 @@ export const rtcP2pPlugin = definePlugin({
       }
       broadcastRoster(meeting);
 
-      const pendingInvites = await listPendingInvitesForMeeting(
-        meeting.id,
-        meeting.workspace_id,
-        meeting.mode
-      );
+      const pendingInvites = opts.commitInviteId
+        ? prePendingInvites.filter((inv) => inv.inviteId !== opts.commitInviteId)
+        : prePendingInvites;
 
       return {
         providerPluginId: 'official.rtc-p2p',
@@ -1305,7 +1560,7 @@ export const rtcP2pPlugin = definePlugin({
         hostId: meeting.host_id,
         hostName: meeting.host_name,
         isHost: principal.id === meeting.host_id,
-        shareToken: await ensureMeetingShareToken(meeting),
+        shareToken,
         publicJoinEnabled: meeting.public_join_enabled !== false,
         maxMeshPeers: publicConfig.maxMeshPeers,
         iceServers,
@@ -1379,19 +1634,24 @@ export const rtcP2pPlugin = definePlugin({
     });
 
     ctx.actions.register('start_call', async (payload, { principal }) => {
+      ctx.security.assertPermission(principal, 'rtc.meeting.start');
       const calleeIds = Array.isArray(payload.calleeIds)
         ? payload.calleeIds.map(String)
         : [];
-      return createMeetingInternal(
+      const { available, busyUserIds } = await screenRtcInvites(ctx, principal, calleeIds,
+        payload.callType === 'video' ? 'video' : 'audio', payload.channelId ? String(payload.channelId) : null);
+      if (busyUserIds.length && !available.length) return { busy: true, busyUserIds, invites: [] };
+      const started = await createMeetingInternal(
         {
           roomName: typeof payload.roomName === 'string' ? payload.roomName : typeof payload.title === 'string' ? payload.title : undefined,
           channelId: typeof payload.channelId === 'string' ? payload.channelId : null,
           callType: payload.callType === 'video' ? 'video' : 'audio',
           mode: 'call',
-          calleeIds,
+          calleeIds: available,
         },
         principal
       );
+      return { ...started, busyUserIds };
     });
 
     ctx.actions.register('invite_call', async (payload, { principal }) => {
@@ -1415,8 +1675,10 @@ export const rtcP2pPlugin = definePlugin({
         new Set(calleeIds.map((id) => id.trim()).filter((id) => id && id !== principal.id && !peerMap.has(id)))
       ).slice(0, Math.max(1, publicConfig.maxMeshPeers - peerMap.size));
 
+      const { available, busyUserIds } = await screenRtcInvites(ctx, principal, uniqueTargets,
+        meeting.call_type, meeting.channel_id);
       const invites: P2pCallInviteSummary[] = [];
-      for (const calleeId of uniqueTargets) {
+      for (const calleeId of available) {
         const calleeName = await resolveUserDisplayName(principal.workspaceId, calleeId);
         const inviteId = `p2pinv_${randomUUID().slice(0, 12)}`;
         const invRows = await ctx.db.query<P2pInviteRow>(
@@ -1462,7 +1724,7 @@ export const rtcP2pPlugin = definePlugin({
       if (invites.length > 0) {
         scheduleRingTimeout(meeting.id, principal.workspaceId);
       }
-      return { invites };
+      return { invites, busyUserIds };
     });
 
     ctx.actions.register('respond_call', async (payload, { principal }) => {
@@ -1494,48 +1756,46 @@ export const rtcP2pPlugin = definePlugin({
       const meeting = mRows[0];
       if (!meeting || meeting.status !== 'active') {
         await ctx.db.query(
-          `UPDATE p2p_call_invites SET status = 'cancelled', responded_at = NOW() WHERE id = $1`,
-          [invite.id]
+          `UPDATE p2p_call_invites SET status = 'cancelled', responded_at = NOW()
+           WHERE id = $1 AND workspace_id = $2 AND callee_id = $3 AND status = 'ringing'`,
+          [invite.id, principal.workspaceId, principal.id]
         );
         throw new Error('该通话已结束');
       }
 
-      if (decision === 'accept') {
-        await ctx.db.query(
-          `UPDATE p2p_call_invites SET status = 'accepted', responded_at = NOW() WHERE id = $1`,
-          [invite.id]
-        );
-        ctx.events.publish(
-          'rtc.call.answered',
-          {
-            inviteId: invite.id,
-            meetingId: meeting.id,
-            roomId: meeting.room_id,
-            calleeId: principal.id,
-            calleeName: principal.displayName,
-            providerPluginId: 'official.rtc-p2p',
-          },
-          [invite.inviter_id, principal.id],
-          principal.workspaceId
-        );
-
-        // Accepted call: mic ON immediately (and camera ON if 1-on-1 / call video)
+      const busy = payload.decision === 'busy' || (decision === 'accept' &&
+        (await busyRtcUsers(ctx, principal.workspaceId, [principal.id], meeting.id)).has(principal.id));
+      if (decision === 'accept' && !busy) {
         const session = await joinMeetingInternal(meeting.id, principal, {
           joinSource: 'callee_accept',
           initialMic: 'on',
           initialCamera: meeting.call_type === 'video' && meeting.mode !== 'meeting' ? 'on' : 'off',
+          commitInviteId: invite.id,
         });
         return { accepted: true, session };
       }
 
-      // Declined
-      await ctx.db.query(
-        `UPDATE p2p_call_invites SET status = 'declined', responded_at = NOW() WHERE id = $1`,
-        [invite.id]
+      // Declined (atomically locked against active meeting so hangup-then-decline never emits declined)
+      const declinedRows = await ctx.db.query<P2pInviteRow>(
+        `WITH locked_meeting AS (
+           SELECT id FROM p2p_meetings WHERE id = $2 AND workspace_id = $3 AND status = 'active' FOR UPDATE
+         )
+         UPDATE p2p_call_invites
+         SET status = $4, responded_at = NOW()
+         WHERE id = $1
+           AND workspace_id = $3
+           AND meeting_id IN (SELECT id FROM locked_meeting)
+           AND status = 'ringing'
+         RETURNING *`,
+        [invite.id, meeting.id, principal.workspaceId, busy ? 'busy' : 'declined']
       );
+      if (!declinedRows[0]) {
+        return { accepted: false };
+      }
       ctx.events.publish(
         'rtc.call.declined',
         {
+          status: busy ? 'busy' : 'declined',
           inviteId: invite.id,
           meetingId: meeting.id,
           roomId: meeting.room_id,
@@ -1555,9 +1815,9 @@ export const rtcP2pPlugin = definePlugin({
       );
       const peers = getPeerList(meeting.id);
       if (meeting.mode === 'call' && peers.length <= 1 && pending.length === 0) {
-        await finalizeMeeting(meeting, 'call_declined');
+        await finalizeMeeting(meeting, busy ? 'call_busy' : 'call_declined');
       }
-      return { accepted: false };
+      return { accepted: false, status: busy ? 'busy' : 'declined' };
     });
 
     ctx.actions.register('list_pending_incoming_calls', async (_payload, { principal }) => {
@@ -1746,6 +2006,8 @@ export const rtcP2pPlugin = definePlugin({
       const peer = peerMap.get(principal.id);
       if (peer) {
         peer.lastSeenAt = Date.now();
+        await ctx.db.query(`UPDATE p2p_meeting_participants SET last_seen_at = NOW()
+          WHERE meeting_id = $1 AND user_id = $2 AND last_seen_at IS NOT NULL`, [meetingId, principal.id]);
       }
       return {
         ok: true,
@@ -1850,6 +2112,8 @@ export const rtcP2pPlugin = definePlugin({
 
       const peerMap = activePeersByMeeting.get(meeting.id);
       const hadPeer = peerMap?.delete(principal.id) ?? false;
+      await ctx.db.query('UPDATE p2p_meeting_participants SET last_seen_at = NULL WHERE meeting_id = $1 AND user_id = $2',
+        [meeting.id, principal.id]);
 
       if (hadPeer) {
         const remainingIds = Array.from(peerMap?.keys() ?? []);
@@ -2044,7 +2308,7 @@ export const rtcP2pPlugin = definePlugin({
       return `gst_${randomBytes(6).toString('hex')}`;
     };
 
-    const rtcCapability: RtcCapabilityV1 & {
+    const rtcCapability: RtcCapabilityV1 & RtcBusyProvider & {
       getPublicMeetingInfo: (shareToken: string) => Promise<Record<string, unknown> | null>;
       joinPublicMeeting: (
         shareToken: string,
@@ -2076,6 +2340,17 @@ export const rtcP2pPlugin = definePlugin({
       ) => Promise<Record<string, unknown>>;
     } = {
       providerId: 'official.rtc-p2p',
+      async _busyUserIds(workspaceId, candidates, exceptMeeting) {
+        const rows = await ctx.db.query<{ user_id: string }>(
+          `SELECT DISTINCT mp.user_id FROM p2p_meeting_participants mp
+           JOIN p2p_meetings m ON m.id = mp.meeting_id
+           WHERE m.workspace_id = $1 AND m.status = 'active' AND mp.user_id = ANY($2::text[])
+             AND mp.last_seen_at > NOW() - ($3::int * INTERVAL '1 millisecond')
+             AND ($4::text IS NULL OR m.id <> $4)`,
+          [workspaceId, candidates, STALE_PEER_MS, exceptMeeting ?? null]
+        );
+        return rows.map(r => r.user_id);
+      },
       providerName: 'WebRTC P2P 免费直连',
       supportsP2P: true,
       supportsScreenShare: true,
@@ -2147,6 +2422,7 @@ export const rtcP2pPlugin = definePlugin({
           permissions: [],
         };
         const joinedPeer = registerPeerInMeeting(row, guestPrincipal, initialMic, initialCamera);
+        await recordMeetingParticipant(row.id, guestId);
 
         if (existingPeerIds.length > 0) {
           ctx.events.publish(

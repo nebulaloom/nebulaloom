@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TytalkRoom } from '../apps/web/src/lib/tytalk-sdk.js';
 
 class FakeDataChannel {
@@ -244,7 +244,7 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
     }
   });
 
-  it('Uses 220ms anti-pixelation jitter buffer for video receivers (0ms audio), injects bitrate floor hints, and supports independent screen-audio volume', async () => {
+  it('Uses 100ms jitter buffer for video receivers (adaptive microphone audio), injects bitrate floor hints, and supports independent screen-audio volume', async () => {
     FakeRTCPeerConnection.instances = [];
     const origMediaStream = globalThis.MediaStream;
     (globalThis as unknown as { MediaStream: unknown }).MediaStream = FakeMediaStream;
@@ -301,11 +301,12 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       await room.join();
       await room.subscribeVideo({ videoSlots: 2 });
 
-      // 1. Audio mic receivers keep ultra-low 0ms latency; Video receivers keep 100ms NACK jitter buffer!
+      // 1. Audio mic receivers stay in adaptive NetEQ mode (`null`) so Opus FEC & Wi-Fi/5G jitter work smoothly;
+      //    Video receivers keep 100ms NACK jitter buffer!
       const listenPC = FakeRTCPeerConnection.instances[0]!;
       const videoSubPC = FakeRTCPeerConnection.instances[1]!;
-      expect(listenPC.receivers[0]!.jitterBufferTarget).toBe(0);
-      expect(listenPC.receivers[0]!.playoutDelayHint).toBe(0);
+      expect(listenPC.receivers[0]!.jitterBufferTarget).toBeNull();
+      expect(listenPC.receivers[0]!.playoutDelayHint).toBeNull();
       expect(videoSubPC.receivers[0]!.jitterBufferTarget).toBe(100);
       expect(videoSubPC.receivers[0]!.playoutDelayHint).toBe(0.1);
 
@@ -337,7 +338,7 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       expect(fakeMusicEl.muted).toBe(true);
       expect(fakeMicEl.muted).toBe(false);
 
-      // 1c. Dynamic screen-audio lip-sync: aligns music slot receiver to active video latency, keeps mic at 0ms!
+      // 1c. Dynamic screen-audio lip-sync: aligns music slot receiver to active video latency, keeps mic adaptive (null)!
       videoSubPC.dataChannel!.onmessage?.({
         data: JSON.stringify({
           type: 'video_tracks',
@@ -345,9 +346,19 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
         }),
       });
       (room as unknown as { _syncScreenAudioPlayoutDelay: (ms?: number) => void })._syncScreenAudioPlayoutDelay(140);
-      expect(listenPC.receivers[0]!.jitterBufferTarget).toBe(0);
+      expect(listenPC.receivers[0]!.jitterBufferTarget).toBeNull();
       expect(listenPC.receivers[1]!.jitterBufferTarget).toBeGreaterThanOrEqual(180);
       expect(listenPC.receivers[1]!.playoutDelayHint).toBeGreaterThanOrEqual(0.18);
+
+      // Stopping screen share cleanly resets music receiver back to adaptive (null)
+      videoSubPC.dataChannel!.onmessage?.({
+        data: JSON.stringify({
+          type: 'video_tracks',
+          video_tracks: [],
+        }),
+      });
+      expect(listenPC.receivers[1]!.jitterBufferTarget).toBeNull();
+      expect(listenPC.receivers[1]!.playoutDelayHint).toBeNull();
 
       // 2. Start screen share in 'video' mode with separate system audio stream
       const screenVideoTrack = new FakeTrack('scr_vid', 'video');
@@ -391,6 +402,224 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       expect(
         apiCalls.some((c) => c.path === '/api/v1/media/unpublish' && c.body.source_kind === 'music')
       ).toBe(true);
+
+      await room.leave();
+    } finally {
+      (globalThis as unknown as { MediaStream: unknown }).MediaStream = origMediaStream;
+    }
+  });
+
+  it('nets late audio per track, drops old DC samples and ignores callbacks after leave', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    let sample: Record<string, unknown>[] = [];
+    class PC extends FakeRTCPeerConnection {
+      async getStats() { return new Map(sample.map((r, i) => [String(i), r])); }
+    }
+    const room = new TytalkRoom({ baseUrl: 'https://tytalk.example', roomToken: 'local', uid: 'alice', slotCount: 2,
+      fetch: async () => Response.json({node_id: 'l1', grants: [], answer_sdp: 'v=0'}),
+      RTCPeerConnection: PC as unknown as typeof RTCPeerConnection });
+    try {
+      await room.join();
+      const dc = FakeRTCPeerConnection.instances.at(-1)!.dataChannel!;
+      const inbound = (id: string, packetsReceived: number, packetsLost: number, jitter: number) =>
+        ({id, type: 'inbound-rtp', kind: 'audio', packetsReceived, packetsLost, jitter});
+      const reports = () => dc.sent.map(x => JSON.parse(x)).filter(m => m.type === 'net_stats');
+      sample = [inbound('a', 8, 1, 0.01)];
+      await vi.advanceTimersByTimeAsync(400);
+      sample = [inbound('a', 9, 0, 0.001)];
+      await vi.advanceTimersByTimeAsync(2800);
+      expect(reports().at(-1)).toMatchObject({loss_pct: 0, jitter_ms: 10});
+      sample = [inbound('a', 9, 0, 0.12), inbound('b', 30, 0, 0.003)];
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(reports().at(-1)).toMatchObject({loss_pct: 0, jitter_ms: 3});
+      dc.readyState = 'closed';
+      sample = [inbound('b', 60, 20, 0.2)];
+      await vi.advanceTimersByTimeAsync(3600);
+      expect(reports()).toHaveLength(2);
+      dc.readyState = 'open';
+      sample = [inbound('b', 80, 20, 0.005)];
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(reports().at(-1)).toMatchObject({loss_pct: 0, jitter_ms: 5});
+      const ended = vi.fn();
+      room.addEventListener('ended', ended);
+      await room.leave();
+      dc.onmessage?.({data: JSON.stringify({type: 'ended'})});
+      expect(ended).not.toHaveBeenCalled();
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('Reports full-window audio QoE over net_stats, omits loss/jitter on zero-delta windows, and clears failed receiver setter cache (P1-3/P1-4/P2-6)', async () => {
+    const origMediaStream = globalThis.MediaStream;
+    (globalThis as unknown as { MediaStream: unknown }).MediaStream = FakeMediaStream;
+    let statsSample: Array<Record<string, unknown>> = [];
+    let throwOnGetStats = false;
+    class StatsFakePC extends FakeRTCPeerConnection {
+      async getStats() {
+        if (throwOnGetStats) throw new Error('transient getStats failure');
+        return new Map(statsSample.map((r, idx) => [String(r.id || `r${idx}`), r]));
+      }
+    }
+    FakeRTCPeerConnection.instances = [];
+    try {
+      const fakeFetch = async () =>
+        new Response(
+          JSON.stringify({ node_id: 'gz-all1', slot_count: 2, room_epoch: 1, grants: [], answer_sdp: 'v=0\r\n' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      const room = new TytalkRoom({
+        baseUrl: 'https://tytalk.example',
+        roomToken: 'tok_qoe',
+        uid: 'alice-qoe',
+        slotCount: 2,
+        fetch: fakeFetch as unknown as typeof fetch,
+        RTCPeerConnection: StatsFakePC as unknown as typeof RTCPeerConnection,
+      });
+      await room.join();
+      const listenPC = FakeRTCPeerConnection.instances[0]!;
+      const dc = listenPC.dataChannel!;
+
+      // P2-6: throwing setter on receiver deletes cached target so next sync retries and succeeds
+      let jbTarget: number | null = 180;
+      let throwOnce = true;
+      const flakyRec = {
+        playoutDelayHint: 0.18 as number | null,
+        get jitterBufferTarget() {
+          return jbTarget;
+        },
+        set jitterBufferTarget(v: number | null) {
+          if (throwOnce) {
+            throwOnce = false;
+            throw new Error('transient');
+          }
+          jbTarget = v;
+        },
+      };
+      const rAny = room as unknown as {
+        _remoteAudioReceivers: Map<number, unknown>;
+        _appliedPlayoutDelayMs: Map<number, number | null>;
+        _syncScreenAudioPlayoutDelay: (ms?: number | null) => void;
+        _netStatsTicks: number;
+      };
+      rAny._remoteAudioReceivers.set(0, flakyRec);
+      rAny._appliedPlayoutDelayMs.set(0, 180);
+      rAny._syncScreenAudioPlayoutDelay(null);
+      expect(jbTarget).toBe(180);
+      expect(rAny._appliedPlayoutDelayMs.has(0)).toBe(false);
+      rAny._syncScreenAudioPlayoutDelay(null);
+      expect(jbTarget).toBeNull();
+
+      // P1-4: full-window aggregation across ticks captures earlier jitter spike & full JB/PLC deltas
+      dc.sent.length = 0;
+      statsSample = [
+        {
+          id: 'in_a1',
+          type: 'inbound-rtp',
+          kind: 'audio',
+          packetsReceived: 100,
+          packetsLost: 2,
+          jitter: 0.018,
+          jitterBufferDelay: 4.0,
+          jitterBufferEmittedCount: 100,
+          concealedSamples: 960,
+          totalSamplesReceived: 48000,
+        },
+      ];
+      await new Promise((r) => setTimeout(r, 450));
+      statsSample = [
+        {
+          id: 'in_a1',
+          type: 'inbound-rtp',
+          kind: 'audio',
+          packetsReceived: 200,
+          packetsLost: 4,
+          jitter: 0.01,
+          jitterBufferDelay: 10.0,
+          jitterBufferEmittedCount: 200,
+          concealedSamples: 1920,
+          totalSamplesReceived: 96000,
+        },
+      ];
+      rAny._netStatsTicks = 7;
+      await new Promise((r) => setTimeout(r, 450));
+      const msgs1 = dc.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+      const net1 = msgs1.find((m) => m.type === 'net_stats');
+      expect(net1).toBeTruthy();
+      expect(net1?.has_audio_stats).toBe(true);
+      expect(net1?.jitter_ms).toBe(18);
+      expect(net1?.jb_delay_ms).toBe(50);
+      expect(net1?.concealment_pct).toBe(2);
+
+      // P1-3: subsequent window with non-zero cumulative counters (rx=200) but ZERO new delta -> has_audio_stats=false!
+      dc.sent.length = 0;
+      rAny._netStatsTicks = 7;
+      await new Promise((r) => setTimeout(r, 450));
+      const msgs2 = dc.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+      const net2 = msgs2.find((m) => m.type === 'net_stats');
+      expect(net2).toBeTruthy();
+      expect(net2?.has_audio_stats).toBe(false);
+      expect(net2?.loss_pct).toBeUndefined();
+      expect(net2?.jitter_ms).toBeUndefined();
+
+      // P1-3 R3: getStats() failure MUST preserve per-track baseline -> recovery with unchanged rx=200 stays has_audio_stats=false!
+      dc.sent.length = 0;
+      throwOnGetStats = true;
+      rAny._netStatsTicks = 7;
+      await new Promise((r) => setTimeout(r, 450));
+      const errNet = dc.sent.map((s) => JSON.parse(s) as Record<string, unknown>).find((m) => m.type === 'net_stats');
+      expect(errNet?.has_audio_stats).toBe(false);
+
+      dc.sent.length = 0;
+      throwOnGetStats = false;
+      rAny._netStatsTicks = 7;
+      await new Promise((r) => setTimeout(r, 450));
+      const recNet = dc.sent.map((s) => JSON.parse(s) as Record<string, unknown>).find((m) => m.type === 'net_stats');
+      expect(recNet?.has_audio_stats).toBe(false);
+      expect(recNet?.loss_pct).toBeUndefined();
+
+      // P1-4 R3: Track with severe PLC vanishing BEFORE tick 8 MUST still report its ticks 1..7 PLC/JB on tick 8!
+      dc.sent.length = 0;
+      statsSample = [
+        {
+          id: 'in_a_vanish',
+          type: 'inbound-rtp',
+          kind: 'audio',
+          packetsReceived: 50,
+          packetsLost: 5,
+          jitter: 0.025,
+          jitterBufferDelay: 3.0,
+          jitterBufferEmittedCount: 50,
+          concealedSamples: 9600,
+          totalSamplesReceived: 48000,
+        },
+      ];
+      await new Promise((r) => setTimeout(r, 450));
+      statsSample = [];
+      rAny._netStatsTicks = 7;
+      await new Promise((r) => setTimeout(r, 450));
+      const vanNet = dc.sent.map((s) => JSON.parse(s) as Record<string, unknown>).find((m) => m.type === 'net_stats');
+      expect(vanNet?.has_audio_stats).toBe(true);
+      expect(vanNet?.jitter_ms).toBe(25);
+      expect(vanNet?.jb_delay_ms).toBe(60);
+      expect(vanNet?.concealment_pct).toBe(20);
+
+      // Browser reports PLC/JB only or an incomplete packet sample: not measured 0/0.
+      for (const [id, fields, valid] of [
+        ['jb-only', { jitterBufferDelay: 0.8, jitterBufferEmittedCount: 20 }, false],
+        ['missing-jitter', { packetsReceived: 25, packetsLost: 0 }, false],
+        ['missing-loss', { packetsReceived: 25, jitter: 0 }, false],
+        ['measured-zero', { packetsReceived: 25, packetsLost: 0, jitter: 0 }, true],
+      ] as const) {
+        dc.sent.length = 0;
+        statsSample = [{ id, type: 'inbound-rtp', kind: 'audio', ...fields }];
+        rAny._netStatsTicks = 7;
+        await vi.waitFor(() => {
+          const report = dc.sent.map(s => JSON.parse(s)).find(m => m.type === 'net_stats');
+          expect(report?.has_audio_stats, id).toBe(valid);
+          expect(report?.loss_pct).toBe(valid ? 0 : undefined);
+          expect(report?.jitter_ms).toBe(valid ? 0 : undefined);
+        }, { timeout: 2000 });
+      }
 
       await room.leave();
     } finally {
