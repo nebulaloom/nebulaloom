@@ -1,0 +1,46 @@
+name: Check published v2.10.3 iOS simulator bundle
+on:
+  push:
+    branches: [qa/ios-smoke-v2.10.3]
+permissions: {}
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Verify the pinned public asset and boot iOS 26.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL --max-time 80 -o ci.zip https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/NebulaLoom-v2.10.3-ios-simulator.zip
+          echo '837128fd7d091e19af9b3ee970905db7ebce2ef126d4a737b3e6c68654d194be  ci.zip' | shasum -a 256 -c -
+          ditto -xk ci.zip unpacked
+          app="$PWD/unpacked/App.app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 2.10.3
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.nebulaloom.mobile
+          id=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.name == "iPhone 17 Pro" and .state == "Shutdown") | .udid')
+          [[ $id =~ ^[A-F0-9-]{36}$ ]]
+          trap 'xcrun simctl shutdown "$id" || true' EXIT
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" "$app"
+          mkdir frames
+          for attempt in 1 2; do
+            launch=$(xcrun simctl launch "$id" com.nebulaloom.mobile)
+            echo "$launch"
+            pid=${launch##*: }
+            sleep 16
+            kill -0 "$pid"
+            xcrun simctl io "$id" screenshot "frames/start-$attempt.png"
+            sleep 6
+            kill -0 "$pid"
+            xcrun simctl io "$id" screenshot "frames/stable-$attempt.png"
+            xcrun simctl terminate "$id" com.nebulaloom.mobile
+          done
+      - name: Save only synthetic first-run simulator screens for visual inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-2103-boot
+          path: frames/*.png
+          if-no-files-found: error
+          retention-days: 2
