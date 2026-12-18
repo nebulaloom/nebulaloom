@@ -11,11 +11,6 @@ on:
         description: 'Select the SAME existing tag under Run workflow (not a branch)'
         required: true
         type: string
-      recover_android_2103:
-        description: 'Recover only the missing v2.10.3 direct APK, from the original immutable commit'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -29,7 +24,6 @@ concurrency:
 
 jobs:
   check-tag:
-    if: ${{ !inputs.recover_android_2103 }}
     name: Validate release tag and version
     runs-on: ubuntu-latest
     permissions:
@@ -293,15 +287,6 @@ jobs:
 
   build-android:
     needs: check-tag
-    if: >-
-      always() && !cancelled() &&
-      (needs.check-tag.result == 'success' ||
-       (github.event_name == 'workflow_dispatch' && inputs.recover_android_2103 &&
-        github.ref == 'refs/heads/main' && inputs.release_tag == 'v2.10.3' &&
-        github.repository == 'nebulaloom/nebulaloom'))
-    permissions:
-      contents: read
-      actions: read
     env:
       NEBULALOOM_ANDROID_DISTRIBUTION: direct
     name: Mobile (Android APK)
@@ -310,29 +295,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.recover_android_2103 && 'f0a1a4aafe876667956ed1145f903d5225afe1ad' || github.sha }}
-          persist-credentials: false
-
-      - name: Bind the original Android failure, tag and unpublished candidate
-        if: inputs.recover_android_2103
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          SHA=f0a1a4aafe876667956ed1145f903d5225afe1ad
-          test "$(git rev-parse HEAD)" = "$SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 4a362077f357d2491a44f3a4605493dce436aa37
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v2.10.3" --jq '.object.sha')" = "$SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/155066047286" | jq -e --arg sha "$SHA" '.head_sha == $sha and .conclusion == "failure"'
-          gh api "repos/$GITHUB_REPOSITORY/releases/487722730" | jq -e '.tag_name == "v2.10.3" and .prerelease and (.draft | not) and ([.assets[].name | select(endswith(".apk"))] | length == 0)'
-          # Run only the corrected verifier from the dispatch commit; never modify the tagged build inputs.
-          check="$RUNNER_TEMP/apk-check"
-          mkdir -p "$check/scripts" "$check/apps/mobile/android"
-          gh api "repos/$GITHUB_REPOSITORY/contents/scripts/verify-direct-apk.sh?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$check/scripts/verify-direct-apk.sh"
-          echo "fbb85c10c43ef66853bd963454c92e2d49fefb0a2492e1d7b1653a74c161d30e  $check/scripts/verify-direct-apk.sh" | sha256sum --check -
-          cp scripts/android-version-code.mjs "$check/scripts/"
-          cp apps/mobile/android/version-codes.json "$check/apps/mobile/android/"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -371,11 +333,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="$GITHUB_REF_NAME"
-          if [[ "${{ inputs.recover_android_2103 }}" == true ]]; then TAG=v2.10.3; fi
+          TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "NEBULALOOM_BUILD_COMMIT=$(git rev-parse HEAD | cut -c1-7)" >> "$GITHUB_ENV"
+          echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           node scripts/sync-client-version.mjs "$VERSION"
 
       - name: Build unified Web client & sync Capacitor Android
@@ -398,7 +359,7 @@ jobs:
           trap 'rm -f "$NEBULALOOM_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$NEBULALOOM_KEYSTORE_PATH"
           unset KEYSTORE_B64
-          TAG="v$NEBULALOOM_RELEASE_VERSION"
+          TAG="$GITHUB_REF_NAME"
           VERSION_NAME="${TAG#v}"
           VERSION_CODE=$(node scripts/android-version-code.mjs "$TAG")
           cd apps/mobile/android
@@ -407,11 +368,7 @@ jobs:
           APK_PATH="apps/mobile/android/app/build/outputs/apk/direct/release/app-direct-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -x "$APKSIGNER"
-          VERIFY=scripts/verify-direct-apk.sh
-          if [[ "${{ inputs.recover_android_2103 }}" == true ]]; then
-            VERIFY="$RUNNER_TEMP/apk-check/scripts/verify-direct-apk.sh"
-          fi
-          bash "$VERIFY" "$APK_PATH" "$VERSION_NAME" "$(dirname "$APKSIGNER")"
+          bash scripts/verify-direct-apk.sh "$APK_PATH" "$VERSION_NAME" "$(dirname "$APKSIGNER")"
           mkdir -p release-assets
           cp "$APK_PATH" "release-assets/NebulaLoom-${TAG}-android.apk"
 
