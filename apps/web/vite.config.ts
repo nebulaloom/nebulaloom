@@ -33,9 +33,16 @@ function resolveBuildCommit(): string {
   }
 }
 
+const distribution = process.env.NEBULALOOM_ANDROID_DISTRIBUTION || 'direct';
+if (!['direct', 'play'].includes(distribution)) throw new Error('Unknown Android distribution');
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: 'nebulaloom-distribution',
+    transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'nebulaloom-distribution', content: distribution } }],
+  }],
   define: {
+    __NEBULALOOM_PLAY__: JSON.stringify(distribution === 'play'),
     __NEBULALOOM_APP_VERSION__: JSON.stringify(resolveBuildVersion()),
     __NEBULALOOM_BUILD_COMMIT__: JSON.stringify(resolveBuildCommit()),
     __NEBULALOOM_BUILD_TIME__: JSON.stringify(new Date().toISOString()),

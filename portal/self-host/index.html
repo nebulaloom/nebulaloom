@@ -378,7 +378,7 @@
     <section class="hero">
       <div class="pill">
         <span class="pill-dot"></span>
-        <span id="versionPill">Self-Host Lite · v2.10.2 · linux/amd64 + linux/arm64 · Zero Source Checkout</span>
+        <span id="versionPill">Self-Host Lite · v2.10.3 · linux/amd64 + linux/arm64 · Zero Source Checkout</span>
       </div>
       <h1 data-zh="把星织 NebulaLoom 部署到你自己的服务器" data-en="Self-Host NebulaLoom on Your Own Server">把星织 NebulaLoom 部署到你自己的服务器</h1>
       <p data-zh="无需克隆源码或本机编译。拉取官方多架构公开镜像或离线内网包，默认开启插件 Worker 线程隔离、零遥测与停机冷备份回滚，并如实说明全部运维与授权边界。"
@@ -407,7 +407,7 @@
           内置 PGlite + local-fs 文件直存，最低建议配置 2 vCPU / 2 GB RAM + Docker 24+。默认核心数据与主密钥留在自有基础设施。
         </p>
         <div class="spec-strip">
-          <span class="chip ok">ghcr.io/nebulaloom/nebulaloom:<span class="v-tag">v2.10.2</span></span>
+          <span class="chip ok">ghcr.io/nebulaloom/nebulaloom:<span class="v-tag">v2.10.3</span></span>
           <span class="chip">linux/amd64</span>
           <span class="chip">linux/arm64</span>
           <span class="chip">SHA-256 Verified</span>
@@ -435,17 +435,17 @@
           <button class="copy-btn" type="button" data-copy="cmd-online" data-zh="复制" data-en="Copy">复制</button>
           <pre id="cmd-online">curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh
 less install-nebulaloom.sh
-sudo bash install-nebulaloom.sh --version v2.10.2 --domain work.example.com</pre>
+sudo bash install-nebulaloom.sh --version v2.10.3 --domain work.example.com</pre>
         </div>
         <div class="dl-row">
           <a class="btn btn-secondary" href="/install.sh" target="_blank" rel="noopener" data-zh="审阅 install.sh 源码 ↗" data-en="Inspect install.sh ↗">审阅 install.sh 源码 ↗</a>
-          <a id="liteBundleLink" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.2/nebulaloom-lite-v2.10.2.tar.gz" target="_blank" rel="noopener">nebulaloom-lite-<span class="v-tag">v2.10.2</span>.tar.gz</a>
-          <a id="sumsLink1" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.2/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
+          <a id="liteBundleLink" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/nebulaloom-lite-v2.10.3.tar.gz" target="_blank" rel="noopener">nebulaloom-lite-<span class="v-tag">v2.10.3</span>.tar.gz</a>
+          <a id="sumsLink1" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
         </div>
         <div class="note"
-             data-zh="<strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.10.2.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。"
+             data-zh="<strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.10.3.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。"
              data-en="<strong>Dry-Run &amp; Pre-Downloaded Bundle Tip:</strong> Pass <code>--dry-run</code> to stage a <code>chmod 600 .env</code> (read-only on existing installs). Using a local Lite tarball requires <code>--checksums ./SHA256SUMS-selfhost.txt</code> (or <code>--bundle-sha256</code>) and still pulls the Docker image unless paired with <code>--offline-tar</code>.">
-          <strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.10.2.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。
+          <strong>预检 / 本地安装提示：</strong>添加 <code>--dry-run</code> 可先生成 <code>chmod 600 .env</code> 并检查宿主机环境（已有安装不会覆盖）；若使用预下载包，必须附带官方摘要校验 <code>--bundle ./nebulaloom-lite-v2.10.3.tar.gz --checksums ./SHA256SUMS-selfhost.txt</code>（注意 <code>--bundle</code> 不含 Docker 镜像，纯断网请使用「严格离线内网包」）。
         </div>
       </div>
 
@@ -457,15 +457,15 @@ sudo bash install-nebulaloom.sh --version v2.10.2 --domain work.example.com</pre
           适用于完全无外网访问的内网机房。每个正式发行版均由原生 Linux amd64 / arm64 CI 构建打包并附带 SHA-256 校验清单，内置完整镜像 tar、Compose 配置及安装/升级脚本：
         </p>
         <div class="dl-row">
-          <a id="offlineAmd64Link" class="btn btn-primary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.2/nebulaloom-offline-v2.10.2-linux-amd64.tar.gz" target="_blank" rel="noopener">Linux x86_64 / amd64 (.tar.gz)</a>
-          <a id="offlineArm64Link" class="btn btn-secondary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.2/nebulaloom-offline-v2.10.2-linux-arm64.tar.gz" target="_blank" rel="noopener">Linux ARM64 (.tar.gz)</a>
-          <a id="sumsLink2" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.2/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
+          <a id="offlineAmd64Link" class="btn btn-primary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/nebulaloom-offline-v2.10.3-linux-amd64.tar.gz" target="_blank" rel="noopener">Linux x86_64 / amd64 (.tar.gz)</a>
+          <a id="offlineArm64Link" class="btn btn-secondary" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/nebulaloom-offline-v2.10.3-linux-arm64.tar.gz" target="_blank" rel="noopener">Linux ARM64 (.tar.gz)</a>
+          <a id="sumsLink2" class="btn btn-ghost" href="https://github.com/nebulaloom/nebulaloom/releases/download/v2.10.3/SHA256SUMS-selfhost.txt" target="_blank" rel="noopener">SHA256SUMS-selfhost.txt</a>
         </div>
         <div class="code-box">
           <button class="copy-btn" type="button" data-copy="cmd-offline" data-zh="复制" data-en="Copy">复制</button>
           <pre id="cmd-offline"># 1. 严格核验目标离线包的唯一 SHA-256（ARM64 请替换为 linux-arm64）
 set -euo pipefail
-FILE="nebulaloom-offline-v2.10.2-linux-amd64.tar.gz"
+FILE="nebulaloom-offline-v2.10.3-linux-amd64.tar.gz"
 test -f "$FILE"
 awk -v f="$FILE" '$2 == f || $2 == "*" f { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS-selfhost.txt | sha256sum -c -
 
@@ -473,9 +473,9 @@ awk -v f="$FILE" '$2 == f || $2 == "*" f { print; n++ } END { if (n != 1) exit 1
 mkdir -p nebulaloom-offline &amp;&amp; tar -xzf "$FILE" -C nebulaloom-offline
 cd nebulaloom-offline
 sudo bash install-selfhost.sh \
-  --offline-tar ./nebulaloom-image-v2.10.2-linux-amd64.tar \
-  --image ghcr.io/nebulaloom/nebulaloom:v2.10.2 \
-  --expected-version 2.10.2 \
+  --offline-tar ./nebulaloom-image-v2.10.3-linux-amd64.tar \
+  --image ghcr.io/nebulaloom/nebulaloom:v2.10.3 \
+  --expected-version 2.10.3 \
   --dir /opt/nebulaloom \
   --domain work.intranet.local</pre>
         </div>
@@ -484,15 +484,17 @@ sudo bash install-selfhost.sh \
       <!-- Tab 3: Upgrade & Rollback -->
       <div class="tab-panel" id="panel-upgrade" role="tabpanel" aria-labelledby="tab-upgrade">
         <p class="panel-lead"
-           data-zh="安装目录内置维护窗口冷备份升级脚本。升级前先完整停服并备份 data/ + .env；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）："
-           data-en="Every Lite install ships with a maintenance-window cold-backup upgrader. It stops the service first, snapshots data/ + .env, verifies /api/ready on the new pinned image, and restores pre-upgrade bytes on failure (replace placeholder v2.9.X below with the target future version):">
-          安装目录内置维护窗口冷备份升级脚本。升级前先完整停服并备份 data/ + .env；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）：
+           data-zh="安装目录内置维护窗口冷备份升级脚本。请先另行备份 .env 和 docker-compose.yml。脚本停服后只归档 data/；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）："
+           data-en="Every Lite install ships with a maintenance-window cold-backup upgrader. Back up .env and docker-compose.yml separately. The script stops the service, snapshots data/ only, verifies /api/ready on the new pinned image, and restores pre-upgrade bytes on failure (replace placeholder v2.9.X below with the target future version):">
+          安装目录内置维护窗口冷备份升级脚本。请先另行备份 .env 和 docker-compose.yml。脚本停服后只归档 data/；若新版本启动或 /api/ready 失败，自动清空被修改数据并按字节还原旧快照（以下 v2.9.X 为未来目标版本占位示例，请替换为实际新版本号）：
         </p>
         <div class="sub-heading" data-zh="方式 A：在线镜像升级（将 v2.9.X 替换为目标新版本）" data-en="Option A: Online Image Upgrade (Replace v2.9.X with Target Release)">方式 A：在线镜像升级（将 v2.9.X 替换为目标新版本）</div>
         <div class="code-box">
           <button class="copy-btn" type="button" data-copy="cmd-upgrade-online" data-zh="复制" data-en="Copy">复制</button>
-          <pre id="cmd-upgrade-online">sudo bash /opt/nebulaloom/scripts/upgrade-selfhost.sh \
+          <pre id="cmd-upgrade-online">sudo docker pull ghcr.io/nebulaloom/nebulaloom:v2.9.X &amp;&amp; \
+sudo bash /opt/nebulaloom/scripts/upgrade-selfhost.sh \
   ghcr.io/nebulaloom/nebulaloom:v2.9.X \
+  --expected-version 2.9.X \
   --dir /opt/nebulaloom</pre>
         </div>
         <div class="sub-heading" data-zh="方式 B：严格离线包升级与回执检查" data-en="Option B: Air-Gapped Offline Upgrade &amp; Receipt Check">方式 B：严格离线包升级与回执检查</div>
@@ -500,7 +502,8 @@ sudo bash install-selfhost.sh \
           <button class="copy-btn" type="button" data-copy="cmd-upgrade-offline" data-zh="复制" data-en="Copy">复制</button>
           <pre id="cmd-upgrade-offline">sudo bash /opt/nebulaloom/scripts/upgrade-selfhost.sh \
   ghcr.io/nebulaloom/nebulaloom:v2.9.X \
-  --offline-tar ./nebulaloom-image-v2.9.X-linux-amd64.tar \
+  --expected-version 2.9.X \
+  --offline-tar "$PWD/nebulaloom-image-v2.9.X-linux-amd64.tar" \
   --dir /opt/nebulaloom
 
 cat /opt/nebulaloom/backups/last-upgrade-receipt.json</pre>
@@ -611,7 +614,7 @@ cat /opt/nebulaloom/backups/last-upgrade-receipt.json</pre>
 
   <script>
     (function () {
-      const DEFAULT_TAG = 'v2.10.2';
+      const DEFAULT_TAG = 'v2.10.3';
       const STORAGE_KEY = 'nebulaloom_portal_locale';
       let currentTag = DEFAULT_TAG;
 

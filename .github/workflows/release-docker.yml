@@ -79,6 +79,21 @@ jobs:
           echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
           echo "Resolved ${TAG} -> ${COMMIT_SHA} (package.json=${PKG_VER})"
 
+      - name: Refuse a second publication of an official release before registry writes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          file=$(mktemp)
+          code=$(curl -sS -o "$file" -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+          case "$code" in
+            404) ;;
+            200) jq -e '.prerelease == true' "$file" >/dev/null ;;
+            *) echo "Cannot confirm release status (HTTP $code)" >&2; exit 1 ;;
+          esac
+
   build-and-smoke-arch:
     name: Build, Audit & Clean-Room Offline Smoke (${{ matrix.arch }})
     needs: resolve-release

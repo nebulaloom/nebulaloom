@@ -9,7 +9,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(AppUpdaterPlugin.class);
+        AndroidDistribution.registerPlugins(this);
         registerPlugin(ScreenSharePlugin.class);
         registerPlugin(AudioRoutePlugin.class);
         registerPlugin(MobilePushPlugin.class);
@@ -29,18 +29,19 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         BgSyncStore.setAppInForeground(true);
-        RealtimeKeepAliveService.notifyStateChanged();
+        AndroidDistribution.notifyStateChanged();
     }
 
     @Override
     public void onPause() {
         BgSyncStore.setAppInForeground(false);
-        RealtimeKeepAliveService.notifyStateChanged();
+        AndroidDistribution.notifyStateChanged();
         super.onPause();
     }
 
     private void handleNebulaLoomActionIntent(Intent intent) {
         if (intent == null) return;
+        AndroidDistribution.handleAnswer(this, intent);
         String actionJson = intent.getStringExtra(BgSyncStore.EXTRA_NEBULALOOM_ACTION_JSON);
         if (actionJson != null && !actionJson.isEmpty()) {
             intent.removeExtra(BgSyncStore.EXTRA_NEBULALOOM_ACTION_JSON);

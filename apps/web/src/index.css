@@ -1,5 +1,88 @@
 @import "tailwindcss";
 
+/* Legacy Android WebView color tokens generated from the build palette. */
+@supports not (color: oklch(0.5 0.2 240)) {
+  :root {
+    --color-amber-100: #fef3c6;
+    --color-amber-200: #fee685;
+    --color-amber-300: #ffd230;
+    --color-amber-400: #ffb900;
+    --color-amber-500: #fe9a00;
+    --color-amber-600: #e17100;
+    --color-amber-900: #7b3306;
+    --color-amber-950: #461901;
+    --color-blue-600: #155dfc;
+    --color-cyan-100: #cefafe;
+    --color-cyan-200: #a2f4fd;
+    --color-cyan-300: #53eafd;
+    --color-cyan-400: #00d3f2;
+    --color-cyan-500: #00b8db;
+    --color-cyan-600: #0092b8;
+    --color-cyan-950: #053345;
+    --color-emerald-100: #d0fae5;
+    --color-emerald-200: #a4f4cf;
+    --color-emerald-300: #5ee9b5;
+    --color-emerald-400: #00d492;
+    --color-emerald-500: #00bc7d;
+    --color-emerald-600: #009966;
+    --color-emerald-700: #007a55;
+    --color-emerald-900: #004f3b;
+    --color-emerald-950: #002c22;
+    --color-fuchsia-500: #e12afb;
+    --color-indigo-100: #e0e7ff;
+    --color-indigo-200: #c6d2ff;
+    --color-indigo-300: #a3b3ff;
+    --color-indigo-400: #7c86ff;
+    --color-indigo-500: #615fff;
+    --color-indigo-600: #4f39f6;
+    --color-indigo-900: #312c85;
+    --color-indigo-950: #1e1a4d;
+    --color-lime-400: #9ae600;
+    --color-orange-600: #f54900;
+    --color-pink-600: #e60076;
+    --color-purple-600: #9810fa;
+    --color-rose-100: #ffe4e6;
+    --color-rose-200: #ffccd3;
+    --color-rose-300: #ffa1ad;
+    --color-rose-400: #ff637e;
+    --color-rose-500: #ff2056;
+    --color-rose-600: #ec003f;
+    --color-rose-700: #c70036;
+    --color-rose-800: #a50036;
+    --color-rose-900: #8b0836;
+    --color-rose-950: #4d0218;
+    --color-sky-100: #dff2fe;
+    --color-sky-200: #b8e6fe;
+    --color-sky-300: #74d4ff;
+    --color-sky-400: #00bcff;
+    --color-sky-500: #00a6f4;
+    --color-sky-600: #0084d1;
+    --color-sky-950: #052f4a;
+    --color-slate-100: #f1f5f9;
+    --color-slate-200: #e2e8f0;
+    --color-slate-300: #cad5e2;
+    --color-slate-400: #90a1b9;
+    --color-slate-500: #62748e;
+    --color-slate-600: #45556c;
+    --color-slate-700: #314158;
+    --color-slate-800: #1d293d;
+    --color-slate-900: #0f172b;
+    --color-slate-950: #020618;
+    --color-teal-300: #46ecd5;
+    --color-teal-400: #00d5be;
+    --color-teal-500: #00bba7;
+    --color-teal-600: #009689;
+    --color-teal-950: #022f2e;
+    --color-violet-200: #ddd6ff;
+    --color-violet-300: #c4b4ff;
+    --color-violet-400: #a684ff;
+    --color-violet-500: #8e51ff;
+    --color-violet-600: #7f22fe;
+    --color-violet-950: #2f0d68;
+  }
+}
+
+
 * {
   box-sizing: border-box;
 }
@@ -910,4 +993,38 @@ html[data-theme="light"] .nebulaloom-doc-editor .doc-mermaid-bar,
 html[data-theme="warm"] .nebulaloom-doc-editor .doc-mermaid-bar {
   background: #f1f5f9;
   border-color: #e2e8f0;
+}
+
+
+/* Give the title and description full width on narrow Android screens. */
+/* Use real viewport height on legacy WebViews. Add, rather than replace, safe-area padding. */
+.nl-entry-viewport {
+  min-height: 100vh;
+  padding: 1rem;
+  padding-top: calc(1rem + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+@supports (min-height: 100dvh) {
+  .nl-entry-viewport { min-height: 100dvh; }
+}
+@media (min-width: 640px) {
+  .nl-entry-viewport {
+    padding: 1.5rem;
+    padding-top: calc(1.5rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+.nl-entry-viewport.pt-12 { padding-top: calc(3rem + env(safe-area-inset-top, 0px)); }
+@media (max-width: 419px) {
+  .nl-server-header, .nl-auth-header { flex-direction: column-reverse; }
+  .nl-server-controls, .nl-auth-controls { align-self: flex-end; }
+  .nl-server-brand, .nl-auth-brand { width: 100%; align-items: flex-start; }
+}
+
+@supports not (background: color-mix(in srgb, #fff, transparent)) {
+  .nl-server-gate { background: var(--color-slate-950, #020617); color: var(--color-slate-100, #f1f5f9); }
+  .nl-server-card { background: var(--color-slate-900, #0f172a); border-color: var(--color-slate-800, #1e293b); }
+  .nl-server-control, .nl-server-custom { border-color: var(--color-slate-700, #334155); }
+  .nl-server-primary { background: rgba(79, 70, 229, 0.18); border-color: rgba(124, 112, 249, 0.55); }
+  .nl-server-action { background: var(--color-indigo-600, #4f46e5); color: #fff; }
 }

@@ -5,10 +5,11 @@
  *   - Lite self-host Compose, install-selfhost.sh, install.sh -> mirrored byte-identically to portal/install.sh
  *   - Portal homepage, i18n-packs.js, self-host guide & docs/SELF_HOSTING.md (preserving future-version upgrade examples!)
  *
- * Also prints the computed Android numeric VERSION_CODE (major*10000 + minor*100 + patch).
+ * Also prints the separately allocated direct APK VERSION_CODE.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { directVersionCode } from './android-version-code.mjs';
 
 const rawArg = (process.argv[2] || process.env.NEBULALOOM_RELEASE_VERSION || '').trim();
 const version = rawArg.replace(/^v/i, '');
@@ -17,6 +18,7 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/.test(version)) {
   process.exit(1);
 }
 
+const versionCode = directVersionCode(version);
 const rootDir = resolve(process.cwd());
 const jsonFiles = [
   'package.json',
@@ -149,7 +151,5 @@ if (existsSync(srcInstall)) {
   }
 }
 
-const [maj = 0, min = 0, pat = 0] = version.split('-')[0].split('.').map((n) => Number(n) || 0);
-const versionCode = Math.max(1, maj * 10000 + min * 100 + pat);
 console.log(`VERSION=${version}`);
 console.log(`VERSION_CODE=${versionCode}`);

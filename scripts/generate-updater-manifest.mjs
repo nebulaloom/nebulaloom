@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { directVersionCode } from './android-version-code.mjs';
 
 /**
  * Extracts the release highlights section for `tag` (e.g. `v0.1.11` or `0.1.11`)
@@ -117,6 +118,7 @@ export function generateUpdaterManifests({
   cwd = process.cwd(),
   changelogPath,
   envNotes,
+  strict = false,
 }) {
   const tag = rawTag.startsWith('v') ? rawTag : `v${rawTag}`;
   const version = tag.replace(/^v/i, '');
@@ -178,6 +180,7 @@ export function generateUpdaterManifests({
   }
 
   if (missing.length > 0) {
+    if (strict) throw new Error(`Missing signed updater artifacts: ${missing.join(', ')}`);
     console.warn(`[updater-manifest] Some desktop platforms missing updater sigs: ${missing.join(', ')}`);
   }
 
@@ -215,6 +218,8 @@ export function generateUpdaterManifests({
       notes,
       pub_date: pubDate,
       android: {
+        channel: 'direct',
+        versionCode: directVersionCode(version),
         fileName: androidAssetName,
         url: `${baseUrl}/${encodeURIComponent(androidAssetName)}`,
         size,
@@ -227,6 +232,7 @@ export function generateUpdaterManifests({
       `[updater-manifest] Wrote ${mobileOutPath} -> ${androidAssetName} (${size} bytes, sha256=${sha256.slice(0, 12)}...)`
     );
   } else {
+    if (strict) throw new Error(`Missing signed APK: ${androidAssetName}`);
     console.warn(`[updater-manifest] Android APK ${androidAssetName} not found in ${resolvedDistDir}; skipping mobile-latest.json`);
   }
 
@@ -247,6 +253,7 @@ if (isDirectRun) {
   try {
     generateUpdaterManifests({
       rawTag,
+      strict: true,
       distDir: process.argv[3] || 'release-dist',
       repo: (process.argv[4] || process.env.GITHUB_REPOSITORY || 'nebulaloom/nebulaloom').trim(),
       summaryOutPath: process.argv[5] || undefined,

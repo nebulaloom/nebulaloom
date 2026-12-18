@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNebulaLoomServer, type ServerBundle } from '@nebulaloom/server';
-import { TytalkRoom } from '../apps/web/src/lib/tytalk-sdk.js';
+import { TytalkRoom } from '@tytalk/sdk';
 import { subscribeNativePushActions } from '../apps/web/src/lib/mobile-push.js';
 import { subscribeAndroidAudioRoute } from '../apps/web/src/lib/android-audio-route.js';
 

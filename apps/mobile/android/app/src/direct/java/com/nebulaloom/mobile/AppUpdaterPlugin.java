@@ -2,6 +2,8 @@ package com.nebulaloom.mobile;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -17,6 +19,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -34,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Native Android in-app APK updater for NebulaLoom:
  * - Downloads the signed release APK in-app with live progress events (`downloadProgress`)
- * - Verifies SHA-256 digest when provided
+ * - Requires SHA-256, package identity, signing continuity and an increasing version code
  * - Requests Android 8+ "Install unknown apps" permission cleanly for this package if needed
  * - Launches the native Android system package installer directly via FileProvider
  */
@@ -129,6 +132,27 @@ public class AppUpdaterPlugin extends Plugin {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void verifyUpgrade(File apkFile, String expectedSha256) throws Exception {
+        if (!expectedSha256.matches("[0-9a-f]{64}")) throw new IllegalStateException("Missing APK SHA-256");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream stream = new BufferedInputStream(new FileInputStream(apkFile))) {
+            byte[] buf = new byte[16384];
+            for (int n; (n = stream.read(buf)) != -1;) digest.update(buf, 0, n);
+        }
+        if (!expectedSha256.equals(toHex(digest.digest()))) throw new IllegalStateException("APK SHA-256 mismatch");
+        PackageManager pm = getContext().getPackageManager();
+        String packageName = getContext().getPackageName();
+        PackageInfo installed = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
+        PackageInfo next = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        if (next == null || !packageName.equals(next.packageName) || next.versionCode <= installed.versionCode
+                || !apkFile.getName().equals("NebulaLoom-v" + next.versionName + "-android.apk")
+                || installed.signatures == null || installed.signatures.length != 1 || next.signatures == null
+                || next.signatures.length != 1 || !installed.signatures[0].equals(next.signatures[0])) {
+            throw new IllegalStateException("APK package, version or signing certificate mismatch");
+        }
+    }
+
     private void launchApkInstaller(File apkFile) {
         Context ctx = getContext();
         Uri apkUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);
@@ -173,23 +197,33 @@ public class AppUpdaterPlugin extends Plugin {
             call.reject("本地安装包不存在或已过期，请重新点击下载更新");
             return;
         }
-        try {
-            if (!hasInstallPermission()) {
-                openInstallPermissionSettings();
+        String expected = call.getString("expectedSha256", "").trim().toLowerCase(Locale.ROOT);
+        if (!downloadInProgress.compareAndSet(false, true)) {
+            call.reject("An update is already in progress");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                verifyUpgrade(apkFile, expected);
+                if (!hasInstallPermission()) {
+                    openInstallPermissionSettings();
+                    JSObject ret = new JSObject();
+                    ret.put("status", "permission-required");
+                    ret.put("fileName", fileName);
+                    call.resolve(ret);
+                    return;
+                }
+                launchApkInstaller(apkFile);
                 JSObject ret = new JSObject();
-                ret.put("status", "permission-required");
+                ret.put("status", "installer-launched");
                 ret.put("fileName", fileName);
                 call.resolve(ret);
-                return;
+            } catch (Exception e) {
+                call.reject("无法调起系统安装程序: " + e.getMessage(), e);
+            } finally {
+                downloadInProgress.set(false);
             }
-            launchApkInstaller(apkFile);
-            JSObject ret = new JSObject();
-            ret.put("status", "installer-launched");
-            ret.put("fileName", fileName);
-            call.resolve(ret);
-        } catch (Exception e) {
-            call.reject("无法调起系统安装程序: " + e.getMessage(), e);
-        }
+        });
     }
 
     @PluginMethod
@@ -242,12 +276,16 @@ public class AppUpdaterPlugin extends Plugin {
             call.reject("无效的安装包下载地址");
             return;
         }
+        final String expectedSha256 = call.getString("expectedSha256", "").trim().toLowerCase(Locale.ROOT);
+        if (!expectedSha256.matches("[0-9a-f]{64}")) {
+            call.reject("Missing APK SHA-256");
+            return;
+        }
         if (!downloadInProgress.compareAndSet(false, true)) {
             call.reject("更新包正在下载中，请稍候");
             return;
         }
         final String fileName = sanitizeFileName(call.getString("fileName", "NebulaLoom-update.apk"));
-        final String expectedSha256 = call.getString("expectedSha256", "").trim().toLowerCase(Locale.ROOT);
 
         executor.execute(() -> {
             HttpURLConnection conn = null;
@@ -319,7 +357,7 @@ public class AppUpdaterPlugin extends Plugin {
                 notifyListeners("downloadProgress", doneProgress);
 
                 String actualSha256 = toHex(digest.digest());
-                if (!expectedSha256.isEmpty() && !expectedSha256.equals(actualSha256)) {
+                if (!expectedSha256.equals(actualSha256)) {
                     //noinspection ResultOfMethodCallIgnored
                     tmpFile.delete();
                     call.reject("安装包 SHA-256 校验失败，文件可能已损坏，请重试");
@@ -333,6 +371,7 @@ public class AppUpdaterPlugin extends Plugin {
                 if (!tmpFile.renameTo(targetFile)) {
                     throw new IllegalStateException("无法保存已下载的安装包");
                 }
+                verifyUpgrade(targetFile, expectedSha256);
 
                 if (!hasInstallPermission()) {
                     openInstallPermissionSettings();

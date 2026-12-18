@@ -63,6 +63,7 @@ if [[ -z "$TARGET_IMAGE" ]] || [[ ! "$TARGET_IMAGE" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:
   exit 2
 fi
 
+if [[ -n "$OFFLINE_TAR" && "$OFFLINE_TAR" != /* ]]; then OFFLINE_TAR="$PWD/$OFFLINE_TAR"; fi
 cd "$STACK_DIR"
 test -f .env && test ! -L .env || { echo "ERROR: .env missing in ${STACK_DIR}" >&2; exit 2; }
 if [[ -z "$READY_URL" ]]; then

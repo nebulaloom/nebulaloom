@@ -19,9 +19,9 @@ All multi-platform builds are automatically compiled from source by GitHub Actio
 
 ### Android: Google Play and direct APK downloads
 
-[Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) is pending public release. If the listing is unavailable, download the signed APK from [GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases/latest). The Play build requires HTTPS and updates through Google Play. The direct APK keeps its built-in updater and supports private LAN HTTP servers.
+[Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) is pending public release. For a new installation, download the signed APK from [GitHub Releases](https://github.com/nebulaloom/nebulaloom/releases/latest). The Play build requires HTTPS and updates through Google Play. The direct APK keeps its built-in updater and supports private LAN HTTP servers. Stay on the original update channel: the two packages use the same application ID, and a manual cross-channel install can change the update and notification behavior.
 
-Google Play 版待上架，若商店提示找不到内容，请先使用上方签名 APK。商店版仅支持 HTTPS，由 Google Play 更新；独立 APK 保留应用内更新和局域网 HTTP 支持。
+Google Play 版待上架。首次安装可使用上方签名 APK；已安装用户请保留原分发渠道，不要手动跨渠道覆盖。商店版仅支持 HTTPS，由 Google Play 更新；独立 APK 保留应用内更新和局域网 HTTP 支持。
 
 ### macOS First-Launch / macOS 首次打开提示「已损坏，无法打开」处理说明
 
@@ -112,7 +112,7 @@ pnpm run mobile:sync
 
 # Android APK
 cd apps/mobile/android
-./gradlew assembleRelease
+bash gradlew :app:assembleDirectRelease
 
 # iOS (Xcode)
 pnpm --filter @nebulaloom/mobile open:ios
@@ -139,7 +139,7 @@ To eliminate the macOS Gatekeeper *"damaged / unverified developer"* warning for
 
 When these secrets are unset, `.github/workflows/release-clients.yml` automatically skips Apple signing and builds unsigned community `.dmg` packages cleanly.
 
-### Android Release Keystore (Optional Production Signing)
+### Android Release Keystore (Required for the official APK)
 
 For your own organization's signed APK upgrades, set these environment variables (or GitHub Actions repository secrets):
 - `NEBULALOOM_ANDROID_KEYSTORE_BASE64` (Base64-encoded `.keystore`/`.jks` file)
@@ -147,13 +147,13 @@ For your own organization's signed APK upgrades, set these environment variables
 - `NEBULALOOM_KEY_ALIAS`
 - `NEBULALOOM_KEY_PASSWORD`
 
-When unset in CI, `.github/workflows/release-clients.yml` generates an installable CI release signing key automatically so every tagged release ships a directly installable Android APK.
+Official releases fail closed if signing settings are missing or the certificate differs from the previous direct APK. Forks must use their own application ID, signing identity and matching certificate check. See [mobile builds](../apps/mobile/README.md) for distribution selection and version allocation.
 
 ---
 
 ## 4. Publishing a New Multi-Platform Release
 
-Push a semantic version tag (`v*`), or trigger **Release Desktop & Mobile Clients** manually via GitHub Actions `workflow_dispatch`:
+Push a semantic version tag (`v*`), or trigger **Release Desktop & Mobile Clients** manually via GitHub Actions `workflow_dispatch` with the same existing tag selected as the workflow ref and input (never a branch). Check the Android allocation before tagging. The release remains a prerelease until both workflows, package signatures and checksums are verified:
 
 ```bash
 git tag v0.1.0

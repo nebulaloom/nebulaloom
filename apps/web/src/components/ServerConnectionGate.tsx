@@ -181,7 +181,7 @@ export function ServerConnectionGate({
 
   return (
     <div
-      className={`min-h-[100dvh] bg-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6 safe-pt safe-pb overflow-y-auto ${
+      className={`nl-entry-viewport nl-server-gate bg-slate-950 text-slate-100 flex items-center justify-center overflow-y-auto ${
         macDesktop ? 'pt-12' : ''
       }`}
     >
@@ -192,11 +192,11 @@ export function ServerConnectionGate({
           className="fixed top-0 inset-x-0 h-10 z-30"
         />
       )}
-      <div className="w-full max-w-xl rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-7 shadow-2xl space-y-5">
+      <div className="nl-server-card w-full max-w-xl rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-7 shadow-2xl space-y-5">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <NebulaLoomLogo size={44} className="shadow-lg rounded-xl" />
+        <div className="nl-server-header flex items-start justify-between gap-3">
+          <div className="nl-server-brand flex items-center gap-3 min-w-0">
+            <NebulaLoomLogo size={44} className="shrink-0 shadow-lg rounded-xl" />
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-base sm:text-lg font-bold text-white">
@@ -222,12 +222,12 @@ export function ServerConnectionGate({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="nl-server-controls flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={cycleQuickTheme}
               title={l('切换主题', 'Switch Theme')}
-              className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+              className="nl-server-control p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
             >
               {effectiveTheme === 'light' || effectiveTheme === 'warm' ? (
                 <Sun className="w-3.5 h-3.5 text-amber-400" />
@@ -316,7 +316,7 @@ export function ServerConnectionGate({
                   l('NebulaLoom 官方云工作台', OFFICIAL_DEMO_SERVER.name)
                 )
               }
-              className="flex items-center justify-between gap-2.5 p-3.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/50 text-left transition cursor-pointer disabled:opacity-50"
+              className="nl-server-primary flex items-center justify-between gap-2.5 p-3.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/50 text-left transition cursor-pointer disabled:opacity-50"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <Wifi className="w-4 h-4 text-indigo-400 shrink-0" />
@@ -329,7 +329,7 @@ export function ServerConnectionGate({
                   </div>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-[11px] font-semibold text-white keep-white shrink-0">
+              <span className="nl-server-action inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-[11px] font-semibold text-white keep-white shrink-0">
                 {connecting && connectingUrl === OFFICIAL_DEMO_SERVER.url ? (
                   <>
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -380,7 +380,7 @@ export function ServerConnectionGate({
         )}
 
         {/* Collapsible Custom Self-Hosted Server Form (collapsed by default so users never mistake it for username/password!) */}
-        <div className="pt-2 border-t border-slate-800 space-y-3">
+        <div className="nl-server-custom pt-2 border-t border-slate-800 space-y-3">
           <button
             type="button"
             onClick={() => setShowCustomForm((v) => !v)}

@@ -5,6 +5,7 @@ import { CLIENT_VERSION } from './app-version';
 export interface NativePushStatus {
   supported: boolean;
   platform: 'android' | 'ios' | 'web';
+  distribution?: 'direct' | 'play';
   sdkInt?: number;
   deviceId?: string;
   deviceName?: string;
@@ -67,6 +68,7 @@ interface CapacitorPushPlugin {
     serverUrl: string;
     token: string;
     userId: string;
+    workspaceId?: string;
     instanceId?: string;
     lastEventSeq?: number;
     enabled: boolean;
@@ -147,6 +149,7 @@ export async function getNativePushStatus(): Promise<NativePushStatus | null> {
 
 export async function syncNativeBackgroundPushSession(params: {
   userId: string;
+  workspaceId?: string;
   instanceId?: string;
   lastEventSeq?: number;
   enabledOverride?: boolean;
@@ -171,12 +174,13 @@ export async function syncNativeBackgroundPushSession(params: {
       serverUrl,
       token,
       userId: params.userId,
+      workspaceId: params.workspaceId,
       instanceId: params.instanceId ?? '',
       lastEventSeq: params.lastEventSeq ?? 0,
       enabled,
     });
 
-    if (enabled && status.deviceId) {
+    if (enabled && status.deviceId && status.distribution !== 'play') {
       registeredDeviceToken = status.deviceId;
       void apiRequest('/api/push/devices/register', {
         method: 'POST',

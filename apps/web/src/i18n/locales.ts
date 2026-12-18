@@ -1,3 +1,5 @@
+import { getClientPlatform } from '../lib/server-connection';
+
 export type Locale =
   | 'zh-CN'
   | 'zh-TW'
@@ -277,6 +279,8 @@ export function detectInitialLocale(
       // ignore storage restrictions
     }
   }
+  // Only native first runs default to English. URLs and user choices take precedence.
+  if (!navigatorLanguages && getClientPlatform() !== 'web') return 'en';
   const candidates =
     navigatorLanguages ??
     (typeof navigator !== 'undefined'

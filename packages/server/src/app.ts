@@ -1258,7 +1258,11 @@ export async function createNebulaLoomServer(
       );
       const clientInstanceId = c.req.query('instanceId')?.trim() || undefined;
 
+      // seq=1 is a real event, but ordinary cursor 0 intentionally means "bookmark only".
+      // Only opt into authenticated replay for that first wake on the same server instance.
       let result = await kernel.getRealtimeEventsSince({
+        replayFirstWake: afterEventSeq === 0 && c.req.query('wakeSeq') === '1' &&
+          clientInstanceId === kernel.instanceFingerprint,
         workspaceId: principal.workspaceId,
         userId: principal.id,
         afterEventSeq,
@@ -1341,6 +1345,7 @@ export async function createNebulaLoomServer(
     'unifiedpush',
     'webhook',
     'native_fgs',
+    'fcm_play',
   ]);
 
   const assertPushAdmin = (principal: Principal) => {
@@ -1380,7 +1385,7 @@ export async function createNebulaLoomServer(
       if (!VALID_PUSH_PLATFORMS.has(platform)) {
         return c.json({ error: `Unsupported push platform: ${platform}` }, 400);
       }
-      if (!VALID_PUSH_PROVIDERS.has(provider)) {
+      if (!VALID_PUSH_PROVIDERS.has(provider) || (provider === 'fcm_play' && platform !== 'android')) {
         return c.json({ error: `Unsupported push provider: ${provider}` }, 400);
       }
       const device = await kernel.pushGateway.registerDevice({

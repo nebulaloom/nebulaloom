@@ -3,6 +3,14 @@
 All notable user-facing changes for Desktop (macOS / Windows / Linux), Mobile (Android / iOS), and Web releases are documented here.
 The release pipeline (`scripts/generate-updater-manifest.mjs`) automatically extracts the matching version section into `latest.json`, `mobile-latest.json`, and GitHub Release notes so every in-app update prompt shows clear release highlights.
 
+## [v2.10.3] - 2026-12-18
+
+- **会议与通话**：使用统一的 TyTalk 官方 SDK，切换网络后优先恢复原有通话，保留麦克风静音状态。会中可以查看网络中断提示并主动重连。
+- **屏幕共享**：支持桌面和 Android 的独立共享音轨。系统未提供声音或伴音被占用时，保留画面并提示当前未共享声音，停止共享不会误停已有的伴音。
+- **音视频状态**：修复远端画面重新出现时的订阅状态、撤销发布权限后的采集清理，以及离会等待网络响应的问题。
+- **移动端**：修复旧版 Android WebView 的登录、选服布局和配色，完善 iOS 场景启动与登录回跳。原生客户端首次启动默认英文，保留已选语言；设置中可查看隐私政策和申请删除账号。
+- **更新渠道**：直装 APK 继续支持局域网、原生后台服务和校验更新。Google Play 构建独立使用 HTTPS 与 Firebase 唤醒，由商店更新；请沿用原安装渠道。旧客户端无需强制升级。
+
 ## [v2.10.2] - 2026-12-17
 
 - **通话与会议防打扰**：正在通话或开会时，新来电不抢占当前会话。主叫会看到忙线提示，被叫可以在消息中心查看未接来电。群呼仍会通知空闲成员。

@@ -24,6 +24,7 @@ import { invokePluginAction } from '../api';
 import { resolveApiUrl } from '../lib/server-connection';
 import { useI18n } from '../i18n';
 import { MeetingShareModal } from './MeetingShareModal';
+import { ScreenSharePending } from './ScreenSharePickerModal';
 import {
   activateAndroidAudioRoute,
   deactivateAndroidAudioRoute,
@@ -36,7 +37,6 @@ import {
   hasAndroidNativeScreenShare,
   setActiveAndroidScreenAudioGain,
   startAndroidNativeScreenShare,
-  stopActiveAndroidScreenShare,
   type ScreenShareQualityMode,
 } from '../lib/android-screen-share';
 import { unlockAudioGesture } from '../lib/call-ringtone';
@@ -45,7 +45,6 @@ import {
   requestDesktopScreenPermission,
   setActiveDesktopScreenAudioGain,
   startDesktopNativeScreenShare,
-  stopActiveDesktopScreenShare,
   type DesktopScreenSource,
 } from '../lib/desktop-screen-share';
 import {
@@ -54,6 +53,7 @@ import {
   type PreCapturedMediaResult,
 } from '../lib/media-permissions';
 import { subscribeRealtimeEvent } from '../lib/realtime-sync';
+import { claimGestureCapture } from '../lib/tytalk-recovery';
 import {
   WebRtcP2pMesh,
   type P2pCandidateType,
@@ -250,6 +250,7 @@ export function P2pRoomPanel({
   const [micOn, setMicOn] = useState(session.initialMic === 'on');
   const [cameraOn, setCameraOn] = useState(session.initialCamera === 'on');
   const [screenOn, setScreenOn] = useState(false);
+  const [screenStarting, setScreenStarting] = useState(false);
   const [localCamStream, setLocalCamStream] = useState<MediaStream | null>(null);
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [mediaBanner, setMediaBanner] = useState<string | null>(null);
@@ -290,6 +291,8 @@ export function P2pRoomPanel({
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenAudioRef = useRef<MediaStream | null>(null);
   const screenStopFnRef = useRef<(() => Promise<void>) | null>(null);
+  const pendingCapturesRef = useRef<{ mic: () => void; camera: () => void } | null>(null);
+  const releaseMediaRef = useRef<(() => void) | null>(null);
   const closingRef = useRef(false);
   const micOnRef = useRef(micOn);
   const camOnRef = useRef(cameraOn);
@@ -358,6 +361,7 @@ export function P2pRoomPanel({
   // Main WebRTC P2P Mesh + Direct Realtime Signaling subscription (zero event coalescing!)
   useEffect(() => {
     closingRef.current = false;
+    setScreenStarting(false);
     unlockAudioGesture();
 
     const mesh = new WebRtcP2pMesh({
@@ -400,6 +404,7 @@ export function P2pRoomPanel({
       },
     });
     meshRef.current = mesh;
+    const isCurrent = () => !closingRef.current && meshRef.current === mesh;
 
     // Keep latest peers in a ref so we NEVER call mesh.syncPeers inside a React state updater
     let latestPeers: P2pPeerSummary[] = session.peers ?? [];
@@ -408,7 +413,7 @@ export function P2pRoomPanel({
     const mountedAt = Date.now();
 
     const drainSignals = async () => {
-      if (closingRef.current || drainingSignals) return;
+      if (!isCurrent() || drainingSignals) return;
       drainingSignals = true;
       try {
         const result = guestAccess
@@ -431,7 +436,7 @@ export function P2pRoomPanel({
                 afterSeq: lastSignalSeq,
               })
             ).result;
-        if (closingRef.current) return;
+        if (!isCurrent()) return;
         if (result.ended) {
           onToast(l('通话或房间已结束', 'Call / room ended'));
           onClose();
@@ -519,86 +524,74 @@ export function P2pRoomPanel({
       }
     });
 
-    // Initialize local media first (reusing gesture-captured streams on WKWebView/Safari), then connect peers
+    // Claim both before awaiting either: the mic prompt may outlive the entire room.
+    // An effect replay claims the same promises before the old releases run.
+    const mic = claimGestureCapture(session.preAcquiredMicPromise);
+    const camera = claimGestureCapture(session.preAcquiredCamPromise);
+    pendingCapturesRef.current = { mic: mic.release, camera: camera.release };
+    if (session.initialMic !== 'on') mic.release();
+    if (session.initialCamera !== 'on') camera.release();
+
+    // Once installed in a room ref, only the room stops the stream.
+    const releaseMedia = () => {
+      mic.release();
+      camera.release();
+      stopStreamTracks(micStreamRef.current);
+      micStreamRef.current = null;
+      stopStreamTracks(camStreamRef.current);
+      camStreamRef.current = null;
+      stopStreamTracks(screenStreamRef.current);
+      screenStreamRef.current = null;
+      stopStreamTracks(screenAudioRef.current);
+      screenAudioRef.current = null;
+      void screenStopFnRef.current?.().catch(() => {});
+      screenStopFnRef.current = null;
+    };
+    releaseMediaRef.current = releaseMedia;
+
+    const startInitialMedia = async (kind: 'microphone' | 'camera') => {
+      const isMic = kind === 'microphone';
+      const capture = isMic ? mic : camera;
+      const ref = isMic ? micStreamRef : camStreamRef;
+      const wanted = () => isCurrent() && !ref.current && (isMic ? micOnRef.current : camOnRef.current);
+      try {
+        let stream = await capture.stream();
+        if (!wanted()) return capture.release();
+        if (!stream) {
+          stream = await navigator.mediaDevices.getUserMedia(isMic ? {
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false,
+          } : {
+            audio: false,
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
+          });
+          if (!wanted()) return stopStreamTracks(stream);
+        }
+        ref.current = stream;
+        capture.handOff();
+        if (isMic) {
+          setMicOn(true);
+          await mesh.setMicStream(stream);
+        } else {
+          setLocalCamStream(stream);
+          setCameraOn(true);
+          await mesh.setCameraStream(stream);
+        }
+      } catch (err) {
+        capture.release();
+        if (!isCurrent()) return;
+        if (isMic) setMicOn(false);
+        else setCameraOn(false);
+        reportMediaState(isMic ? { micOn: false } : { cameraOn: false });
+        const cls = classifyMediaError(err, kind, l);
+        setMediaBanner(`${cls.title}：${cls.detail}`);
+      }
+    };
+
     void (async () => {
-      if (session.initialMic === 'on') {
-        try {
-          const pre = session.preAcquiredMicPromise
-            ? await session.preAcquiredMicPromise
-            : null;
-          let stream = pre?.stream ?? null;
-          if (!stream && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-              video: false,
-            });
-          }
-          if (closingRef.current) {
-            stopStreamTracks(stream);
-            return;
-          }
-          if (stream) {
-            micStreamRef.current = stream;
-            setMicOn(true);
-            await mesh.setMicStream(stream);
-          } else {
-            setMicOn(false);
-            reportMediaState({ micOn: false });
-            if (pre?.error) {
-              const cls = classifyMediaError(pre.error, 'microphone', l);
-              setMediaBanner(`${cls.title}：${cls.detail}`);
-            }
-          }
-        } catch (err) {
-          setMicOn(false);
-          reportMediaState({ micOn: false });
-          const cls = classifyMediaError(err, 'microphone', l);
-          setMediaBanner(`${cls.title}：${cls.detail}`);
-        }
-      } else if (session.preAcquiredMicPromise) {
-        void session.preAcquiredMicPromise.then((r) => stopStreamTracks(r.stream));
-      }
-
-      if (session.initialCamera === 'on') {
-        try {
-          const pre = session.preAcquiredCamPromise
-            ? await session.preAcquiredCamPromise
-            : null;
-          let stream = pre?.stream ?? null;
-          if (!stream && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
-            });
-          }
-          if (closingRef.current) {
-            stopStreamTracks(stream);
-            return;
-          }
-          if (stream) {
-            camStreamRef.current = stream;
-            setLocalCamStream(stream);
-            setCameraOn(true);
-            await mesh.setCameraStream(stream);
-          } else {
-            setCameraOn(false);
-            reportMediaState({ cameraOn: false });
-          }
-        } catch (err) {
-          setCameraOn(false);
-          reportMediaState({ cameraOn: false });
-          const cls = classifyMediaError(err, 'camera', l);
-          setMediaBanner(`${cls.title}：${cls.detail}`);
-        }
-      } else if (session.preAcquiredCamPromise) {
-        void session.preAcquiredCamPromise.then((r) => stopStreamTracks(r.stream));
-      }
-
-      if (!closingRef.current) {
+      if (session.initialMic === 'on') await startInitialMedia('microphone');
+      if (isCurrent() && session.initialCamera === 'on') await startInitialMedia('camera');
+      if (isCurrent()) {
         mesh.syncPeers(latestPeers.map((p) => p.userId));
         void drainSignals();
       }
@@ -655,6 +648,7 @@ export function P2pRoomPanel({
     const handleGuestPageHide = () => {
       if (!guestAccess || closingRef.current) return;
       closingRef.current = true;
+      releaseMedia();
       void postPublicGuestApi('leave', {}, true).catch(() => {});
     };
     if (guestAccess) {
@@ -669,26 +663,20 @@ export function P2pRoomPanel({
       clearInterval(signalDrainTimer);
       clearInterval(hbTimer);
       unsubRealtime();
+      releaseMedia();
+      pendingCapturesRef.current = null;
+      releaseMediaRef.current = null;
       mesh.close();
       meshRef.current = null;
-      stopStreamTracks(micStreamRef.current);
-      micStreamRef.current = null;
-      stopStreamTracks(camStreamRef.current);
-      camStreamRef.current = null;
-      stopStreamTracks(screenStreamRef.current);
-      screenStreamRef.current = null;
-      stopStreamTracks(screenAudioRef.current);
-      screenAudioRef.current = null;
-      void screenStopFnRef.current?.().catch(() => {});
-      screenStopFnRef.current = null;
-      void stopActiveDesktopScreenShare().catch(() => {});
-      void stopActiveAndroidScreenShare().catch(() => {});
     };
   }, [session.meetingId]);
 
   const handleToggleMic = async () => {
+    const mesh = meshRef.current;
+    if (!mesh || closingRef.current) return;
     setMediaBanner(null);
     if (micOn) {
+      pendingCapturesRef.current?.mic();
       if (micStreamRef.current) {
         for (const t of micStreamRef.current.getAudioTracks()) t.enabled = false;
       }
@@ -711,8 +699,13 @@ export function P2pRoomPanel({
           },
           video: false,
         });
+        if (closingRef.current || meshRef.current !== mesh || micStreamRef.current !== existing) {
+          stopStreamTracks(stream);
+          return;
+        }
         micStreamRef.current = stream;
-        await meshRef.current?.setMicStream(stream);
+        await mesh.setMicStream(stream);
+        if (closingRef.current || meshRef.current !== mesh) return;
       }
       setMicOn(true);
       reportMediaState({ micOn: true });
@@ -723,8 +716,11 @@ export function P2pRoomPanel({
   };
 
   const handleToggleCamera = async () => {
+    const mesh = meshRef.current;
+    if (!mesh || closingRef.current) return;
     setMediaBanner(null);
     if (cameraOn) {
+      pendingCapturesRef.current?.camera();
       stopStreamTracks(camStreamRef.current);
       camStreamRef.current = null;
       setLocalCamStream(null);
@@ -739,10 +735,15 @@ export function P2pRoomPanel({
         audio: false,
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
       });
+      if (closingRef.current || meshRef.current !== mesh || camStreamRef.current) {
+        stopStreamTracks(stream);
+        return;
+      }
       camStreamRef.current = stream;
       setLocalCamStream(stream);
       setCameraOn(true);
-      await meshRef.current?.setCameraStream(stream);
+      await mesh.setCameraStream(stream);
+      if (closingRef.current || meshRef.current !== mesh) return;
       reportMediaState({ cameraOn: true });
     } catch (err) {
       const cls = classifyMediaError(err, 'camera', l);
@@ -751,22 +752,22 @@ export function P2pRoomPanel({
   };
 
   const stopScreenShare = async () => {
+    const mesh = meshRef.current;
     const stopFn = screenStopFnRef.current;
     screenStopFnRef.current = null;
-    if (stopFn) {
-      await stopFn().catch(() => {});
-    }
+    void stopFn?.().catch(() => {});
     stopStreamTracks(screenStreamRef.current);
     stopStreamTracks(screenAudioRef.current);
     screenStreamRef.current = null;
     screenAudioRef.current = null;
     setLocalScreenStream(null);
     setScreenOn(false);
-    await meshRef.current?.setScreenShareStreams(null, null);
+    await mesh?.setScreenShareStreams(null, null);
+    if (closingRef.current || meshRef.current !== mesh) return;
     reportMediaState({ screenOn: false });
   };
 
-  const startWebScreenShare = async () => {
+  const startWebScreenShare = async (mesh: WebRtcP2pMesh) => {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
       setMediaBanner(l('当前环境不支持浏览器屏幕共享', 'Screen sharing is not supported in this browser'));
       return;
@@ -780,6 +781,10 @@ export function P2pRoomPanel({
         },
         audio: shareAudio,
       });
+      if (closingRef.current || meshRef.current !== mesh) {
+        stopStreamTracks(stream);
+        return;
+      }
       const vTrack = stream.getVideoTracks()[0];
       if (vTrack) {
         try {
@@ -789,14 +794,14 @@ export function P2pRoomPanel({
           // ignore
         }
         vTrack.onended = () => {
-          void stopScreenShare();
+          if (screenStreamRef.current === stream) void stopScreenShare();
         };
       }
       screenStreamRef.current = stream;
       setLocalScreenStream(stream);
       setScreenOn(true);
-      await meshRef.current?.setScreenShareStreams(stream, null);
-      reportMediaState({ screenOn: true });
+      await mesh.setScreenShareStreams(stream, null);
+      if (screenStreamRef.current === stream) reportMediaState({ screenOn: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!/cancel|abort|denied/i.test(msg)) {
@@ -806,6 +811,8 @@ export function P2pRoomPanel({
   };
 
   const handleClickScreenShare = async () => {
+    const mesh = meshRef.current;
+    if (!mesh || closingRef.current || screenStarting) return;
     setMediaBanner(null);
     if (screenOn) {
       await stopScreenShare();
@@ -818,13 +825,21 @@ export function P2pRoomPanel({
       return;
     }
 
-    // 2. macOS Desktop Native ScreenCaptureKit (Window / Display + System Audio)
-    const desktopRes = await listDesktopScreenSources();
-    if (desktopRes.supported) {
-      if (!desktopRes.hasPermission) {
+    setScreenStarting(true);
+    const isCurrent = () => !closingRef.current && meshRef.current === mesh;
+    try {
+      let desktop = await listDesktopScreenSources();
+      if (!isCurrent()) return;
+      if (!desktop.supported) {
+        await startWebScreenShare(mesh);
+        return;
+      }
+      if (!desktop.hasPermission) {
         await requestDesktopScreenPermission();
-        const retry = await listDesktopScreenSources();
-        if (!retry.hasPermission) {
+        if (!isCurrent()) return;
+        desktop = await listDesktopScreenSources();
+        if (!isCurrent()) return;
+        if (!desktop.hasPermission) {
           setMediaBanner(
             l(
               '请先在 macOS 系统设置 → 隐私与安全性 → 录屏与系统录音 中授权 NebulaLoom',
@@ -833,64 +848,54 @@ export function P2pRoomPanel({
           );
           return;
         }
-        setDesktopSources(retry.sources);
-        setDesktopSupportsAudio(retry.supportsSystemAudio);
-      } else {
-        setDesktopSources(desktopRes.sources);
-        setDesktopSupportsAudio(desktopRes.supportsSystemAudio);
       }
+      setDesktopSources(desktop.sources);
+      setDesktopSupportsAudio(desktop.supportsSystemAudio);
       setDesktopPickerOpen(true);
-      return;
+    } finally {
+      if (isCurrent()) setScreenStarting(false);
     }
-
-    // 3. Standard Web getDisplayMedia
-    await startWebScreenShare();
   };
 
-  const handleStartDesktopSource = async (source: DesktopScreenSource) => {
+  const handleStartNativeShare = async (source?: DesktopScreenSource) => {
+    const mesh = meshRef.current;
+    if (!mesh || closingRef.current || screenStarting || screenStreamRef.current) return;
     setDesktopPickerOpen(false);
-    try {
-      const s = await startDesktopNativeScreenShare({
-        source,
-        mode: shareQuality,
-        shareAudio: desktopSupportsAudio && shareAudio,
-        onStopped: () => {
-          void stopScreenShare();
-        },
-      });
-      setActiveDesktopScreenAudioGain(shareAudioGain);
-      screenStreamRef.current = s.stream;
-      screenAudioRef.current = s.audioStream ?? null;
-      screenStopFnRef.current = s.stop;
-      setLocalScreenStream(s.stream);
-      setScreenOn(true);
-      await meshRef.current?.setScreenShareStreams(s.stream, s.audioStream ?? null);
-      reportMediaState({ screenOn: true });
-    } catch (err) {
-      setMediaBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleStartAndroidShare = async () => {
     setAndroidPickerOpen(false);
+    setScreenStarting(true);
+    const isCurrent = () => !closingRef.current && meshRef.current === mesh;
+    const controller = new AbortController();
+    if (!source) screenStopFnRef.current = async () => controller.abort();
     try {
-      const s = await startAndroidNativeScreenShare({
+      let stopped = false;
+      const options = {
         mode: shareQuality,
-        shareAudio,
+        shareAudio: shareAudio && (!source || desktopSupportsAudio),
         onStopped: () => {
-          void stopScreenShare();
+          stopped = true;
+          if (isCurrent()) void stopScreenShare();
         },
-      });
-      setActiveAndroidScreenAudioGain(shareAudioGain);
+      };
+      const s = source
+        ? await startDesktopNativeScreenShare({ ...options, source })
+        : await startAndroidNativeScreenShare({ ...options, signal: controller.signal });
+      if (!isCurrent() || stopped) {
+        await s.stop().catch(() => {});
+        return;
+      }
+      if (source) setActiveDesktopScreenAudioGain(shareAudioGain);
+      else setActiveAndroidScreenAudioGain(shareAudioGain);
       screenStreamRef.current = s.stream;
       screenAudioRef.current = s.audioStream ?? null;
       screenStopFnRef.current = s.stop;
       setLocalScreenStream(s.stream);
       setScreenOn(true);
-      await meshRef.current?.setScreenShareStreams(s.stream, s.audioStream ?? null);
-      reportMediaState({ screenOn: true });
+      await mesh.setScreenShareStreams(s.stream, s.audioStream ?? null);
+      if (screenStreamRef.current === s.stream) reportMediaState({ screenOn: true });
     } catch (err) {
-      setMediaBanner(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) setMediaBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (isCurrent()) setScreenStarting(false);
     }
   };
 
@@ -929,6 +934,7 @@ export function P2pRoomPanel({
 
   const handleLeave = async (endForAll = false) => {
     closingRef.current = true;
+    releaseMediaRef.current?.();
     try {
       if (guestAccess) {
         await postPublicGuestApi('leave', {}, true);
@@ -1463,6 +1469,7 @@ export function P2pRoomPanel({
 
           <button
             type="button"
+            disabled={screenStarting}
             onClick={() => void handleClickScreenShare()}
             className="flex flex-col items-center gap-1 cursor-pointer group min-w-0"
           >
@@ -1630,6 +1637,8 @@ export function P2pRoomPanel({
         </div>
       )}
 
+      {screenStarting && <ScreenSharePending />}
+
       {/* Desktop Native Window/Display Picker Modal */}
       {desktopPickerOpen && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4">
@@ -1685,7 +1694,7 @@ export function P2pRoomPanel({
                 <button
                   key={src.id}
                   type="button"
-                  onClick={() => void handleStartDesktopSource(src)}
+                  onClick={() => void handleStartNativeShare(src)}
                   className="text-left rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-indigo-500/60 p-2.5 space-y-2 cursor-pointer transition"
                 >
                   {src.thumbnail ? (
@@ -1759,7 +1768,7 @@ export function P2pRoomPanel({
               </button>
               <button
                 type="button"
-                onClick={() => void handleStartAndroidShare()}
+                onClick={() => void handleStartNativeShare()}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
               >
                 {l('开始共享', 'Start Sharing')}

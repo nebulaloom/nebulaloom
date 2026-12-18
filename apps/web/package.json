@@ -1,6 +1,6 @@
 {
   "name": "@nebulaloom/web",
-  "version": "2.10.2",
+  "version": "2.10.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
+    "@tytalk/sdk": "1.3.0",
     "@univerjs/preset-sheets-core": "^1.6.3",
     "@univerjs/presets": "^1.6.3",
     "jsqr": "1.4.0",

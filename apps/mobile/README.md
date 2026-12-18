@@ -26,7 +26,7 @@ pnpm --filter @nebulaloom/web build
 pnpm --filter @nebulaloom/mobile sync
 
 # 3. Build Android APK (requires JDK 21 + Android SDK)
-cd apps/mobile/android && ./gradlew assembleRelease
+(cd apps/mobile/android && bash gradlew :app:assembleDirectRelease)
 
 # 4. Open in Android Studio or Xcode
 pnpm --filter @nebulaloom/mobile open:android
@@ -34,3 +34,22 @@ pnpm --filter @nebulaloom/mobile open:ios
 ```
 
 See [docs/CLIENTS.md](../../docs/CLIENTS.md) for signing instructions and automated GitHub Actions release builds.
+
+### Android distributions
+
+Use the same distribution for Web build, Capacitor sync and Gradle. **Direct** is the default: min API 23, target 35, LAN HTTP, native background polling and APK updates. The **Play** variant is HTTPS only (min 24, target 36), uses FCM data-only wake hints followed by authenticated event replay, and has no APK installer or long-running messaging service. The server needs a configured FCM HTTP v1 sender for the matching Firebase project. Registration alone does not establish delivery. Older servers can still be used for foreground work.
+
+```bash
+# Local Play smoke test only; no signing credentials or production configuration.
+(
+  export NEBULALOOM_ANDROID_DISTRIBUTION=play
+  pnpm --filter @nebulaloom/web build
+  pnpm --filter @nebulaloom/mobile sync:android
+  cd apps/mobile/android
+  bash gradlew :app:testPlayDebugUnitTest :app:assemblePlayDebug
+)
+```
+
+Rebuild and sync without this variable before building the standalone APK. The Gradle gate rejects stale assets from a different channel. The Play release configuration belongs in ignored `android/app/src/play/google-services.json`, never in the repository. A server service-account key must never enter either client. GitHub only distributes the direct APK, never an AAB. Stay on the original installation channel; identical package IDs and signing certificates do not guarantee safe cross-channel upgrades.
+
+Allocate the next unused, increasing code in `android/version-codes.json` after checking **both** channels. Pass `-PVERSION_NAME` and `-PVERSION_CODE` to Gradle; GitHub resolves the direct code with `node scripts/android-version-code.mjs <version>` from the repo root. An independent Play release requires its own new allocation. Do not reuse a version code just because a draft was replaced.

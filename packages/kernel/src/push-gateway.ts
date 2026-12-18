@@ -7,6 +7,7 @@ import type { KernelDatabase } from './db.js';
 export type PushPlatform = 'android' | 'ios' | 'web' | 'desktop';
 export type PushProvider =
   | 'fcm'
+  | 'fcm_play'
   | 'apns'
   | 'apns_voip'
   | 'unifiedpush'
@@ -84,6 +85,8 @@ export interface PushNotificationEnvelope {
   silent?: boolean;
   data: Record<string, string>;
 }
+
+type PlayWake = { instanceId: string; eventSeq: number; topic: string };
 
 export interface PushDeliveryDetail {
   deviceId: string;
@@ -377,7 +380,7 @@ export class PushGatewayService {
    * Automatically translates durable kernel realtime events into mobile push payloads.
    * Fire-and-forget safe: never blocks live WebSocket broadcast.
    */
-  handleRealtimeEvent(event: RealtimeEvent): void {
+  handleRealtimeEvent(event: RealtimeEvent, instanceId?: string): void {
     if (this.config.enabled === false || event.ephemeral) return;
     const p = (event.payload ?? {}) as Record<string, unknown>;
 
@@ -489,7 +492,10 @@ export class PushGatewayService {
     }
 
     if (!envelope || targetUserIds.length === 0) return;
-    void this.dispatchToUsers(event.workspaceId, targetUserIds, envelope).catch(() => {});
+    // Never put Play metadata in the shared envelope: other relays serialize it verbatim.
+    const wake = instanceId && event.eventSeq && event.eventSeq > 0
+      ? { instanceId, eventSeq: event.eventSeq, topic: event.topic } : undefined;
+    void this.dispatchToUsers(event.workspaceId, targetUserIds, envelope, wake).catch(() => {});
   }
 
   async sendTestPush(params: {
@@ -515,7 +521,8 @@ export class PushGatewayService {
   async dispatchToUsers(
     workspaceId: string,
     userIds: string[],
-    envelope: PushNotificationEnvelope
+    envelope: PushNotificationEnvelope,
+    playWake?: PlayWake
   ): Promise<{ sent: number; failed: number; skipped: number; details: PushDeliveryDetail[] }> {
     const devices = await this.findTargetDevices(workspaceId, userIds);
     const details: PushDeliveryDetail[] = [];
@@ -579,8 +586,12 @@ export class PushGatewayService {
         }
 
         try {
-          if (device.provider === 'fcm') {
-            await this.deliverFcm(device, envelope);
+          if (device.provider === 'fcm_play' && (!playWake || device.platform !== 'android')) {
+            details.push({ deviceId: device.id, provider: device.provider, platform: device.platform, ok: true, skipped: true });
+            return;
+          }
+          if (device.provider === 'fcm' || device.provider === 'fcm_play') {
+            await this.deliverFcm(device, envelope, device.provider === 'fcm_play' ? playWake : undefined);
           } else if (device.provider === 'apns' || device.provider === 'apns_voip') {
             await this.deliverApns(device, envelope);
           } else if (device.provider === 'unifiedpush') {
@@ -674,13 +685,18 @@ export class PushGatewayService {
 
   private async deliverFcm(
     device: PushDeviceRecord,
-    envelope: PushNotificationEnvelope
+    envelope: PushNotificationEnvelope,
+    wake?: PlayWake
   ): Promise<void> {
     if (!this.config.fcmProjectId) {
       throw new Error('FCM projectId not configured');
     }
     const accessToken = await this.getFcmAccessToken();
-    const message: Record<string, unknown> = {
+    const message: Record<string, unknown> = wake ? {
+      token: device.pushToken,
+      data: { kind: 'nebulaloom_wake', instanceId: wake.instanceId, eventSeq: String(wake.eventSeq), topic: wake.topic },
+      android: { priority: envelope.priority === 'high' ? 'HIGH' : 'NORMAL', ttl: `${envelope.ttlSeconds}s` },
+    } : {
       token: device.pushToken,
       data: {
         ...envelope.data,
@@ -703,7 +719,7 @@ export class PushGatewayService {
             }),
       },
     };
-    if (!envelope.silent && envelope.kind !== 'call_incoming') {
+    if (!wake && !envelope.silent && envelope.kind !== 'call_incoming') {
       message.notification = {
         title: envelope.title,
         body: envelope.body,

@@ -84,6 +84,7 @@ import {
 } from '../lib/mobile-push';
 import { LOCALE_OPTIONS, getIntlLocaleTag, useI18n } from '../i18n';
 import { useTheme, type AccentColor, type ThemeMode } from '../theme';
+import { PLAY_BUILD, PLAY_URL } from '../lib/distribution';
 import { usePreferredRtcPlugin } from '../lib/rtc-preference';
 
 const ACCENT_SWATCHES: Array<{ id: AccentColor; labelZh: string; labelEn: string; hex: string }> = [
@@ -229,6 +230,7 @@ export function SettingsView({
       bootstrap.principal?.permissions.includes('org.roles.manage')
   );
   const [nativePushStatus, setNativePushStatus] = useState<NativePushStatus | null>(null);
+  const playPush = PLAY_BUILD || nativePushStatus?.distribution === 'play';
   const [pushDevices, setPushDevices] = useState<RegisteredPushDevice[]>([]);
   const [pushConfig, setPushConfig] = useState<PushGatewayPublicConfig | null>(null);
   const [pushGatewayOpen, setPushGatewayOpen] = useState(false);
@@ -284,6 +286,7 @@ export function SettingsView({
     }
     const updated = await syncNativeBackgroundPushSession({
       userId: bootstrap.principal.id,
+      workspaceId: bootstrap.principal.workspaceId,
       instanceId: bootstrap.instanceFingerprint,
       lastEventSeq: getRealtimeStatus().lastEventSeq,
       enabledOverride: nextEnabled,
@@ -291,7 +294,11 @@ export function SettingsView({
     if (updated) {
       setNativePushStatus(updated);
       onToast(
-        nextEnabled
+        playPush
+          ? !nextEnabled ? l('已关闭后台通知', 'Background notifications disabled')
+            : updated.serviceRunning ? l('已注册推送设备', 'Push device registered')
+              : l('推送尚未注册，请检查 Google Play 服务与服务器支持。', 'Push is not registered. Check Google Play services and server support.')
+          : nextEnabled
           ? l('已开启后台保活与锁屏来电响铃服务', 'Background keep-alive & lock-screen call ringing enabled')
           : l('已关闭后台保活服务', 'Background keep-alive service stopped')
       );
@@ -332,8 +339,8 @@ export function SettingsView({
       const res = await sendTestPushNotification();
       onToast(
         l(
-          `测试推送完成：成功 ${res.sent}，直连保活跳过 ${res.skipped}，失败 ${res.failed}`,
-          `Test push finished: ${res.sent} sent, ${res.skipped} native-FGS skipped, ${res.failed} failed`
+          `测试推送完成：成功 ${res.sent}，已跳过 ${res.skipped}，失败 ${res.failed}`,
+          `Test push finished: ${res.sent} sent, ${res.skipped} skipped, ${res.failed} failed`
         ),
         res.failed > 0 && res.sent === 0 ? 'error' : 'info'
       );
@@ -1148,10 +1155,10 @@ export function SettingsView({
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
                 <BellRing className="w-4 h-4 text-indigo-400" />
-                {l('移动端后台保活与推送通知', 'Mobile Background Keep-Alive & Push Notifications')}
+                {playPush ? l('移动端推送通知', 'Mobile Push Notifications') : l('移动端后台保活与推送通知', 'Mobile Background Keep-Alive & Push Notifications')}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                {l(
+                {playPush ? l('Google Play 版使用 Firebase 接收后台消息与来电。', 'The Google Play edition uses Firebase for background messages and incoming calls.') : l(
                   '支持 Android 原生后台保活（锁屏/退后台即时来电全屏响铃，无需 Google 服务）及 FCM v1 / APNs / UnifiedPush 推送网关。',
                   'Native Android keep-alive for lock-screen incoming calls (zero-Google) plus optional FCM v1 / APNs / UnifiedPush gateway.'
                 )}
@@ -1170,7 +1177,7 @@ export function SettingsView({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-semibold text-white flex items-center gap-2">
-                    <span>{l('Android 后台常驻消息与锁屏来电服务', 'Android Always-On Call & Message Service')}</span>
+                    <span>{playPush ? l('Android 后台消息与来电通知', 'Android Messages & Calls') : l('Android 后台常驻消息与锁屏来电服务', 'Android Always-On Call & Message Service')}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                         nativePushStatus?.serviceRunning
@@ -1179,12 +1186,12 @@ export function SettingsView({
                       }`}
                     >
                       {nativePushStatus?.serviceRunning
-                        ? l('运行中', 'Running')
-                        : l('未启动', 'Stopped')}
+                        ? playPush ? l('已注册', 'Registered') : l('运行中', 'Running')
+                        : playPush ? l('未注册', 'Not registered') : l('未启动', 'Stopped')}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
-                    {l(
+                    {playPush ? l('后台通知需要 Google Play 服务及支持 Firebase 推送的工作区。', 'Background notifications require Google Play services and a workspace configured for Firebase push.') : l(
                       '使用长轮询零耗电通道（remoteMessaging 前台服务），切后台、锁屏或划掉卡片后仍可第一时间响铃弹屏。',
                       'Uses low-battery long-poll remoteMessaging service so calls ring over lock screen even when backgrounded.'
                     )}
@@ -1201,7 +1208,7 @@ export function SettingsView({
                 >
                   {nativePushStatus?.keepAliveEnabled
                     ? l('已开启 · 点击关闭', 'Enabled · Turn Off')
-                    : l('开启后台保活', 'Enable Keep-Alive')}
+                    : playPush ? l('开启通知', 'Enable Notifications') : l('开启后台保活', 'Enable Keep-Alive')}
                 </button>
               </div>
 
@@ -1232,6 +1239,7 @@ export function SettingsView({
                   )}
                 </div>
 
+                {!playPush && (
                 <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[11px] font-medium text-white">
@@ -1257,6 +1265,7 @@ export function SettingsView({
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   )}
                 </div>
+                )}
 
                 <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex items-center justify-between gap-2">
                   <div>
@@ -1285,7 +1294,7 @@ export function SettingsView({
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
                 <span>
-                  {l(
+                  {!playPush && l(
                     '国产手机（华为/荣耀/小米/OPPO/vivo）请在系统「应用启动管理/电池」中允许 NebulaLoom 后台活动与自启动。',
                     'On aggressive OEM ROMs, also allow Auto-Start & Background Activity in Android App Settings.'
                   )}
@@ -1532,7 +1541,7 @@ export function SettingsView({
           </div>
           <a
             href={
-              bootstrap.clientUpdateBaseUrl
+              PLAY_BUILD ? PLAY_URL : bootstrap.clientUpdateBaseUrl
                 ? `${bootstrap.clientUpdateBaseUrl.replace(/\/+$/, '')}/`
                 : getPreferredManualDownloadUrl() || GITHUB_RELEASES_URL
             }
@@ -1541,7 +1550,7 @@ export function SettingsView({
             className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline"
           >
             <span>
-              {bootstrap.clientUpdateBaseUrl
+              {PLAY_BUILD ? 'Google Play' : bootstrap.clientUpdateBaseUrl
                 ? l('打开客户端下载镜像', 'Download Mirror')
                 : l('查看全部发布版本', 'All Releases')}
             </span>
@@ -1593,6 +1602,17 @@ export function SettingsView({
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-4 text-xs">
+          <a href="https://nebulaloom.com/delete-account/" target="_blank" rel="noopener noreferrer" className="text-sky-400 underline">
+            {l('申请删除账号及关联数据', 'Request account and data deletion')}
+          </a>
+          <a href="https://nebulaloom.com/privacy/" target="_blank" rel="noopener noreferrer" className="text-sky-400 underline">
+            {l('隐私政策', 'Privacy policy')}
+          </a>
+        </div>
+        {PLAY_BUILD ? (
+          <div className="text-xs text-slate-400">{l('请通过 Google Play 更新应用', 'Get app updates through Google Play.')}</div>
+        ) : (
         <div className="space-y-3 pt-1">
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -1835,6 +1855,7 @@ export function SettingsView({
             </div>
           )}
         </div>
+        )}
       </section>
     </div>
   );

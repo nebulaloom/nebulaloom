@@ -392,7 +392,7 @@ export function AuthGate({
 
   return (
     <div
-      className={`w-full min-h-[100dvh] bg-slate-950 flex items-center justify-center p-3 sm:p-6 safe-pt safe-pb overflow-x-hidden ${
+      className={`nl-entry-viewport w-full bg-slate-950 flex items-center justify-center overflow-x-hidden ${
         macDesktop ? 'pt-12' : ''
       }`}
     >
@@ -404,9 +404,9 @@ export function AuthGate({
         />
       )}
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-7 shadow-2xl">
-        <div className="flex items-start justify-between gap-3 mb-5">
-          <div className="flex items-center gap-3">
-            <NebulaLoomLogo size={42} className="shadow-lg rounded-xl" />
+        <div className="nl-auth-header flex items-start justify-between gap-3 mb-5">
+          <div className="nl-auth-brand flex items-center gap-3 min-w-0">
+            <NebulaLoomLogo size={42} className="shrink-0 shadow-lg rounded-xl" />
             <div>
               <h1 className="text-lg font-bold text-white">
                 {requiresSetupAdmin
@@ -425,7 +425,7 @@ export function AuthGate({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="nl-auth-controls flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={cycleQuickTheme}

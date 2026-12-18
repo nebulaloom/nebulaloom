@@ -8,11 +8,14 @@ import {
   discoverServerClientUpdateBaseUrls,
   getPreferredManualDownloadUrl,
   getServerClientUpdateBaseUrls,
+  isVerifiedDirectApk,
+  compareSemver,
   resolveDesktopUpdaterEndpoints,
   type AndroidApkAsset,
   type ClientUpdateErrorKind,
 } from './app-version';
 import { tl } from '../i18n';
+import { PLAY_BUILD, PLAY_URL } from './distribution';
 
 export type DesktopUpdaterStatus =
   | 'idle'
@@ -61,6 +64,7 @@ interface NativeAndroidUpdaterPlugin {
   }) => Promise<{ status: 'permission-required' | 'installer-launched'; fileName: string; sha256?: string }>;
   installCachedApk: (opts: {
     fileName: string;
+    expectedSha256: string;
   }) => Promise<{ status: 'permission-required' | 'installer-launched'; fileName: string }>;
   addListener?: (
     eventName: 'downloadProgress',
@@ -108,7 +112,7 @@ export function isTauriDesktop(): boolean {
 }
 
 function getAndroidUpdaterPlugin(): NativeAndroidUpdaterPlugin | null {
-  if (typeof window === 'undefined') return null;
+  if (PLAY_BUILD || typeof window === 'undefined') return null;
   const w = window as unknown as {
     Capacitor?: {
       isNativePlatform?: () => boolean;
@@ -201,7 +205,7 @@ let state: DesktopUpdaterState = {
   canInstallInApp: false,
   status: 'idle',
   currentVersion: CLIENT_VERSION,
-  releaseUrl: getPreferredManualDownloadUrl(),
+  releaseUrl: PLAY_BUILD ? PLAY_URL : getPreferredManualDownloadUrl(),
   downloadedBytes: 0,
   totalBytes: 0,
   percent: 0,
@@ -317,6 +321,7 @@ function buildFailurePatch(
 export async function checkForClientUpdates(options?: {
   silent?: boolean;
 }): Promise<DesktopUpdaterState> {
+  if (PLAY_BUILD) return state;
   const silent = Boolean(options?.silent);
   if (state.status === 'downloading' || state.status === 'installing' || state.status === 'ready-to-relaunch') {
     return state;
@@ -508,7 +513,7 @@ export async function checkForClientUpdates(options?: {
     // Native Android Capacitor in-app updater OR Web / iOS Releases check
     try {
       const res = await checkLatestClientRelease({ clientUpdateBaseUrls: serverBases });
-      const canInstallAndroid = Boolean(isAndroid && res.hasUpdate && res.androidApk?.url);
+      const canInstallAndroid = isAndroid && res.hasUpdate && isVerifiedDirectApk(res.androidApk, res.latestTag);
       return setState({
         supported: isAndroid,
         platformKind,
@@ -551,6 +556,7 @@ export async function checkForClientUpdates(options?: {
  *   requests Android "Install unknown apps" permission if needed, and launches native installer!
  */
 export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterState> {
+  if (PLAY_BUILD) return state;
   const androidPlugin = getAndroidUpdaterPlugin();
   if (androidPlugin) {
     let apk = state.androidApk;
@@ -573,6 +579,10 @@ export async function downloadAndInstallDesktopUpdate(): Promise<DesktopUpdaterS
       }
     }
 
+    if (!isVerifiedDirectApk(apk, state.latestTag ?? '') || compareSemver(state.latestVersion ?? '', CLIENT_VERSION) <= 0) {
+      return setState({ status: 'error', errorKind: 'install', canInstallInApp: false,
+        error: tl('更新包或校验信息无效，请重新检查更新', 'Invalid APK or checksum. Check for updates again.') });
+    }
     setState({
       status: 'downloading',
       downloadedBytes: 0,
@@ -788,7 +798,10 @@ export async function installCachedAndroidUpdate(): Promise<DesktopUpdaterState>
     return downloadAndInstallDesktopUpdate();
   }
   try {
-    const res = await androidPlugin.installCachedApk({ fileName });
+    if (!isVerifiedDirectApk(state.androidApk, state.latestTag ?? '') || compareSemver(state.latestVersion ?? '', CLIENT_VERSION) <= 0) {
+      throw new Error('Invalid cached APK metadata');
+    }
+    const res = await androidPlugin.installCachedApk({ fileName, expectedSha256: state.androidApk!.sha256! });
     return setState({
       status: res.status === 'permission-required' ? 'permission-required' : 'installer-launched',
       error: undefined,

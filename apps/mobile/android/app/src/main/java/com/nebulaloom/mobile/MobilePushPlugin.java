@@ -94,10 +94,9 @@ public class MobilePushPlugin extends Plugin {
         ret.put("supported", true);
         ret.put("platform", "android");
         ret.put("sdkInt", Build.VERSION.SDK_INT);
-        ret.put("deviceId", BgSyncStore.getOrCreateDeviceId(ctx));
+        AndroidDistribution.addStatus(ctx, ret);
         ret.put("deviceName", Build.MANUFACTURER + " " + Build.MODEL);
         ret.put("keepAliveEnabled", BgSyncStore.isEnabled(ctx));
-        ret.put("serviceRunning", RealtimeKeepAliveService.isRunning());
         ret.put("notificationsGranted", isNotificationPermissionGranted());
         ret.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations());
         ret.put("fullScreenIntentAllowed", canUseFullScreenIntent());
@@ -121,14 +120,9 @@ public class MobilePushPlugin extends Plugin {
             long lastEventSeq = call.getData().optLong("lastEventSeq", 0L);
             boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
 
-            BgSyncStore.saveConfig(ctx, serverUrl, token, userId, lastEventSeq, instanceId, enabled);
-
-            if (enabled && BgSyncStore.hasValidCredentials(ctx)) {
-                RealtimeKeepAliveService.startIfEnabled(ctx);
-            } else {
-                RealtimeKeepAliveService.stopService(ctx);
-            }
-            call.resolve(buildStatusObject());
+            AndroidDistribution.configure(ctx, serverUrl, token, userId, lastEventSeq, instanceId,
+                call.getString("workspaceId", ""), enabled,
+                () -> call.resolve(buildStatusObject()));
         } catch (Throwable t) {
             JSObject fallback = new JSObject();
             fallback.put("supported", true);
@@ -152,9 +146,7 @@ public class MobilePushPlugin extends Plugin {
 
     @PluginMethod
     public void stopBackgroundSync(PluginCall call) {
-        BgSyncStore.clearSession(getContext());
-        RealtimeKeepAliveService.stopService(getContext());
-        RealtimeKeepAliveService.cancelIncomingCallAlert(getContext(), null, null);
+        AndroidDistribution.clear(getContext());
         call.resolve(buildStatusObject());
     }
 
@@ -162,7 +154,7 @@ public class MobilePushPlugin extends Plugin {
     public void dismissIncomingCall(PluginCall call) {
         String inviteId = call.getString("inviteId", null);
         String meetingId = call.getString("meetingId", null);
-        RealtimeKeepAliveService.cancelIncomingCallAlert(getContext(), inviteId, meetingId);
+        AndroidDistribution.cancelIncomingCallAlert(getContext(), inviteId, meetingId);
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
@@ -198,10 +190,7 @@ public class MobilePushPlugin extends Plugin {
             return;
         }
         try {
-            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
+            AndroidDistribution.openBatterySettings(getContext());
             JSObject ret = buildStatusObject();
             ret.put("opened", true);
             call.resolve(ret);
@@ -267,7 +256,7 @@ public class MobilePushPlugin extends Plugin {
         String body = call.getString("body", "");
         String route = call.getString("route", "/im");
         String channelId = call.getString("channelId", "");
-        RealtimeKeepAliveService.postMessageNotification(getContext(), title, body, route, channelId);
+        AndroidDistribution.postMessageNotification(getContext(), title, body, route, channelId);
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

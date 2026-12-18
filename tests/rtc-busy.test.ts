@@ -82,6 +82,30 @@ describe('call interruption policy', () => {
         .toMatchObject({ status: 'busy', accepted: false });
       expect(await kernel.invokeAction(ty, 'meeting_heartbeat', { meetingId: redial.meeting.id }, owner))
         .toMatchObject({ ended: true, endReason: 'call_busy' });
+
+      // A manual participant can have a valid SQL lease while a single cache
+      // write failed. The last ringing invite must not terminate that live call.
+      for (const decision of ['decline', 'busy']) {
+        const active = await start(ty, [bob.id]);
+        const meetingId = active.meeting.id;
+        const cache = kernel.ephemeral;
+        const original = cache.hset.bind(cache);
+        const missed = vi.spyOn(cache, 'hset').mockImplementation(async (bucket, user, value, ttl) => {
+          if (bucket === `${ty}:participants:${meetingId}` && user === carol.id) throw new Error('missing presence');
+          return original(bucket, user, value, ttl);
+        });
+        try {
+          expect(await kernel.invokeAction(ty, 'join_meeting', { meetingId }, carol))
+            .toMatchObject({ session: { meetingId } });
+        } finally { missed.mockRestore(); }
+        expect(Object.keys(await cache.hgetall(`${ty}:participants:${meetingId}`))).toEqual([owner.id]);
+        expect(await kernel.invokeAction(ty, 'respond_call', { inviteId: active.invites[0]!.inviteId, decision }, bob))
+          .toMatchObject({ accepted: false, autoEnded: false });
+        for (const user of [owner, carol]) {
+          expect(await kernel.invokeAction(ty, 'meeting_heartbeat', { meetingId }, user)).toMatchObject({ ended: false });
+        }
+        await kernel.invokeAction(ty, 'end_meeting', { meetingId }, owner);
+      }
     } finally { off(); await kernel.close(); vi.unstubAllGlobals(); }
   }, 60_000);
 });

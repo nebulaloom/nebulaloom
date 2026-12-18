@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TytalkRoom } from '../apps/web/src/lib/tytalk-sdk.js';
+import { TytalkRoom } from '@tytalk/sdk';
+import { listenRouting, watchTytalkListen } from '../apps/web/src/lib/tytalk-recovery';
 
 class FakeDataChannel {
   readyState = 'open';
@@ -292,6 +293,7 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       const room = new TytalkRoom({
         baseUrl: 'https://tytalk.example',
         roomToken: 'tok_screen_pro',
+        screenAudioVolume: 0.5,
         uid: 'alice-1',
         slotCount: 2,
         fetch: fakeFetch as unknown as typeof fetch,
@@ -314,12 +316,15 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       const fakeMicEl = { volume: 1, muted: false };
       const fakeMusicEl = { volume: 1, muted: false };
       const rAny = room as unknown as {
-        _screenAudioLevel: number;
-        _remoteAudioBySlot: Map<number, { volume: number; muted: boolean }>;
+        _slotAudioEls: Map<number, { volume: number; muted: boolean }>;
+        _speakerReadyEls: WeakSet<object>;
       };
-      expect(rAny._screenAudioLevel).toBe(0.5);
-      rAny._remoteAudioBySlot.set(0, fakeMicEl);
-      rAny._remoteAudioBySlot.set(1, fakeMusicEl);
+      expect(room.screenAudioVolume).toBe(0.5);
+      rAny._slotAudioEls.set(0, fakeMicEl);
+      rAny._slotAudioEls.set(1, fakeMusicEl);
+      // The official SDK deliberately keeps unverified output devices muted.
+      rAny._speakerReadyEls.add(fakeMicEl);
+      rAny._speakerReadyEls.add(fakeMusicEl);
       listenPC.dataChannel!.onmessage?.({
         data: JSON.stringify({
           type: 'slots',
@@ -329,12 +334,12 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
           ],
         }),
       });
-      room.setRemoteMusicVolume(0.35);
+      room.setScreenAudioPlaybackVolume(0.35);
       expect(fakeMusicEl.volume).toBe(0.35);
       expect(fakeMusicEl.muted).toBe(false);
       expect(fakeMicEl.volume).toBe(1);
       expect(fakeMicEl.muted).toBe(false);
-      room.setRemoteMusicVolume(0);
+      room.setScreenAudioPlaybackVolume(0);
       expect(fakeMusicEl.muted).toBe(true);
       expect(fakeMicEl.muted).toBe(false);
 
@@ -374,11 +379,13 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
       });
 
       const screenPC = FakeRTCPeerConnection.instances[2]!;
-      expect(screenPC.remoteDescription?.sdp).toContain('x-google-min-bitrate=550');
-      expect(screenPC.remoteDescription?.sdp).toContain('x-google-start-bitrate=1100');
-      expect(screenPC.remoteDescription?.sdp).toContain('x-google-max-bitrate=2000');
+      // The SDK's motion profile leaves more headroom for voice on weak links.
+      expect(screenPC.remoteDescription?.sdp).toContain('x-google-min-bitrate=200;');
+      expect(screenPC.remoteDescription?.sdp).toContain('x-google-start-bitrate=960;');
+      expect(screenPC.remoteDescription?.sdp).toContain('x-google-max-bitrate=1600');
 
       expect(started.hasAudio).toBe(true);
+      expect(apiCalls.find(c => c.body.source_kind === 'music')?.body.force).toBe(false);
       expect(started.mode).toBe('video');
       expect(screenVideoTrack.contentHint).toBe('motion');
       expect(room.screenActive).toBe(true);
@@ -625,5 +632,257 @@ describe('TyTalk SDK: virtual video/screen slots & synchronized mic events', () 
     } finally {
       (globalThis as unknown as { MediaStream: unknown }).MediaStream = origMediaStream;
     }
+  });
+});
+
+describe('TyTalk in-room recovery', () => {
+  async function fixture(reconnectMaxAttempts?: number) {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    const events = new EventTarget();
+    const connection = Object.assign(new EventTarget(), { type: 'wifi', rtt: 50 });
+    vi.stubGlobal('navigator', { connection, onLine: true });
+    vi.stubGlobal('addEventListener', events.addEventListener.bind(events));
+    vi.stubGlobal('removeEventListener', events.removeEventListener.bind(events));
+    const request = vi.fn(async (_url: string, _opts?: RequestInit) => Response.json({
+      node_id: 'local', answer_sdp: 'v=0', grants: [], video_tracks: [], slot: 1,
+    }));
+    const routing = listenRouting(request as unknown as typeof fetch);
+    const room = new TytalkRoom({ roomToken: 'local', uid: 'alice', slotCount: 1,
+      reconnectMaxAttempts, fetch: routing.fetch, RTCPeerConnection: FakeRTCPeerConnection as unknown as typeof RTCPeerConnection });
+    routing.bind(room);
+    await room.join();
+    request.mockClear();
+    return { room, request, connection, events, pc: () => FakeRTCPeerConnection.instances.at(-1)! };
+  }
+
+  it.each([401, 403, 503])('retires a failed listen on HTTP %i before a fresh watchdog cycle can start', async status => {
+    const { room, request } = await fixture(3);
+    const failure = vi.fn(() => { void room.leave(); });
+    const watch = watchTytalkListen(room, () => {}, failure);
+    watch.joined();
+    try {
+      const mic = new FakeTrack('mic', 'audio');
+      await room.startSpeaking({ stream: new FakeMediaStream([mic]) as unknown as MediaStream });
+      request.mockClear();
+      request.mockImplementation(async url => url.endsWith('/listen')
+        ? Response.json({ error: 'failed' }, { status }) : Response.json({ answer_sdp: 'v=0' }));
+      // Use the SDK's actual nested error and retry budget, not a synthetic UI event.
+      const reconnect = room.reconnect();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await reconnect;
+      expect(failure).toHaveBeenCalledExactlyOnceWith(status !== 503);
+      expect(watch.canBeat()).toBe(false);
+      expect(mic.readyState).toBe('ended');
+      const attempts = request.mock.calls.filter(([url]) => url.endsWith('/listen')).length;
+      expect(attempts).toBe(status === 503 ? 3 : 1);
+      expect(request.mock.calls.filter(([url]) => url.endsWith('/leave'))).toHaveLength(1);
+    } finally { watch.stop(); await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('honors a directed region on one auto-routed listen only, never on the next ordinary reconnect', async () => {
+    const { room, request, pc } = await fixture();
+    try {
+      request.mockImplementation(async () => Response.json({ answer_sdp: 'v=0', node_region: 'hk', grants: [] }));
+      const reroute = (target_uid: string) => pc().dataChannel!.onmessage?.({
+        data: JSON.stringify({ type: 'reroute_listen', target_uid, meta: { target_region: 'hk' } }),
+      });
+      reroute('other'); await vi.advanceTimersByTimeAsync(0); expect(request).not.toHaveBeenCalled();
+      reroute('alice'); await vi.advanceTimersByTimeAsync(0);
+      await room.reconnect();
+      const offers = request.mock.calls.filter(([url]) => url.endsWith('/listen')).map(([, init]) => JSON.parse(String(init?.body)));
+      expect(offers).toHaveLength(2);
+      expect(offers[0]).toMatchObject({ preferred_region: 'hk', region_auto: true });
+      expect(offers[1]).not.toHaveProperty('preferred_region');
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('reconnects existing media once without joining again, opening devices or unmuting', async () => {
+    const { room, request, pc } = await fixture();
+    try {
+      const old = pc();
+      const ended = vi.fn(); room.addEventListener('ended', ended);
+      await room.subscribeVideo({ videoSlots: 2 });
+      const oldVideo = pc();
+      const audio = new FakeTrack('mic', 'audio'); const video = new FakeTrack('cam', 'video');
+      await room.startSpeaking({ stream: new FakeMediaStream([audio]) as unknown as MediaStream });
+      room.setMuted(true);
+      await room.startCamera({ stream: new FakeMediaStream([video]) as unknown as MediaStream });
+      request.mockClear();
+      await Promise.all([room.reconnect(), room.reconnect()]);
+      expect(request.mock.calls.map(([u]) => u).sort()).toEqual([
+        '/api/v1/media/listen', '/api/v1/media/publish', '/api/v1/media/video/publish', '/api/v1/media/video/subscribe',
+      ]);
+      expect([room.micMuted, audio.enabled, room.cameraActive, video.readyState]).toEqual([true, false, true, 'live']);
+      old.dataChannel?.onmessage?.({ data: '{"type":"ended"}' });
+      oldVideo.dataChannel?.onmessage?.({ data: '{"type":"video_tracks","video_tracks":[{"uid":"stale"}]}' });
+      expect(room.videoTracks).toEqual([]); expect(ended).not.toHaveBeenCalled();
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('debounces route changes, ignores RTT jitter and detaches on leave', async () => {
+    const { room, request, connection, events } = await fixture();
+    try {
+      connection.rtt = 140; connection.dispatchEvent(new Event('change'));
+      await vi.advanceTimersByTimeAsync(700); expect(request).not.toHaveBeenCalled();
+      connection.type = 'cellular'; connection.dispatchEvent(new Event('change'));
+      events.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(700); expect(request).toHaveBeenCalledTimes(1);
+      await room.leave();
+      // A clean departure is a separate keepalive, not another listen attempt.
+      expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/media/listen', '/api/v1/media/leave']);
+      expect(request.mock.calls[1]?.[1]?.keepalive).toBe(true);
+      events.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/media/listen', '/api/v1/media/leave']);
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('ignores an old PC becoming connected and cancels short disconnects', async () => {
+    const { room, request, pc } = await fixture();
+    try {
+      const old = pc(); await room.reconnect(); const current = pc(); request.mockClear();
+      current.connectionState = 'disconnected'; current.onconnectionstatechange?.();
+      await vi.advanceTimersByTimeAsync(300);
+      current.connectionState = 'connected'; current.onconnectionstatechange?.();
+      await vi.advanceTimersByTimeAsync(1400); expect(request).not.toHaveBeenCalled();
+      current.connectionState = 'disconnected'; current.onconnectionstatechange?.();
+      old.connectionState = 'connected'; old.onconnectionstatechange?.();
+      await vi.advanceTimersByTimeAsync(1400); expect(request).toHaveBeenCalledTimes(1);
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('does not resurrect an explicitly stopped camera or emit recovery after leaving', async () => {
+    const { room, request } = await fixture();
+    try {
+      const cam = new FakeTrack('cam', 'video');
+      await room.startCamera({ stream: new FakeMediaStream([cam]) as unknown as MediaStream, takeOwnership: true });
+      const done = vi.fn(); room.addEventListener('reconnected', done);
+      let resume!: () => void;
+      const pause = new Promise<void>(r => { resume = r; });
+      request.mockImplementation(async url => { if (!url.endsWith('unpublish')) await pause; return Response.json({answer_sdp:'v=0'}); });
+      const work = room.reconnect(); await vi.advanceTimersByTimeAsync(5);
+      await room.stopCamera(); await room.leave(); resume(); await work;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(done).not.toHaveBeenCalled(); expect(room.cameraActive).toBe(false); expect(cam.readyState).toBe('ended');
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('reports offline until the replacement actually connects, not merely on SDP success', async () => {
+    const { room, events, request, pc } = await fixture();
+    const seen: string[] = [];
+    room.addEventListener('networkStateChange', e => seen.push(e.detail.state));
+    try {
+      events.dispatchEvent(new Event('offline'));
+      expect(await room.reconnect()).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      request.mockImplementation(async () => {
+        pc().connectionState = 'connecting';
+        return Response.json({ answer_sdp: 'v=0' });
+      });
+      events.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(seen).toEqual(['offline', 'reconnecting']);
+      pc().connectionState = 'connected'; pc().onconnectionstatechange?.();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(seen).toEqual(['offline', 'reconnecting', 'connected']);
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it('does not let the original video subscription retry replace a recovered connection', async () => {
+    const { room, request } = await fixture();
+    try {
+      request.mockRejectedValueOnce(new Error('route changed'));
+      const initial = room.subscribeVideo().catch(() => null);
+      await vi.advanceTimersByTimeAsync(10);
+      await room.reconnect();
+      await vi.advanceTimersByTimeAsync(2000); await initial;
+      expect(request.mock.calls.filter(([url]) => url.endsWith('/video/subscribe'))).toHaveLength(2);
+    } finally { await room.leave(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+});
+
+describe('local-first-v1 routing', () => {
+  const stun = 'stun:local.test:3478';
+  const gz = 'turn:gz.test:3478';
+  const hk = 'turns:hk.test:443';
+  const plan = { stages: [
+    { kind: 'direct', ice_servers: [{ urls: [stun] }] },
+    { kind: 'regional_turn', region: 'gz', ice_servers: [{ urls: [gz], username: 'test', credential: 'test' }] },
+    { kind: 'fallback_turn', region: 'hk', ice_servers: [{ urls: [hk] }] },
+  ] };
+  function setup(states: string[], policy = true, code = 200) {
+    const configs: string[][] = [];
+    const bodies: Record<string, string>[] = [];
+    const paths: string[] = [];
+    class PC extends FakeRTCPeerConnection {
+      iceConnectionState = 'connected';
+      constructor(config: RTCConfiguration) {
+        super(); configs.push(config.iceServers!.flatMap(s => s.urls));
+        const state = states.shift() ?? 'connected';
+        if (state === 'ice-failed') this.iceConnectionState = 'failed';
+        else this.connectionState = state;
+      }
+    }
+    const room = new TytalkRoom({roomToken:'test', slotCount:1, uid:'alice',
+      iceServers: [{urls:[stun, hk], ...(policy ? {route_policy:'local-first-v1'} : {})}],
+      RTCPeerConnection: PC as unknown as typeof RTCPeerConnection,
+      fetch: async (url, init) => {
+        paths.push(String(url)); bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({answer_sdp:'v=0',node_region:'gz',ice_plan:plan,ice_servers:[{urls:[hk]}]}, {status:code});
+      },
+    });
+    return {room, configs, bodies, paths};
+  }
+  it('keeps all six first offers STUN-only even when the listen response contains TURN', async () => {
+    vi.stubGlobal('MediaStream',FakeMediaStream);
+    const {room, configs, bodies, paths} = setup([]);
+    const stream = (kind: 'audio'|'video') => new FakeMediaStream([new FakeTrack(kind,kind)]) as unknown as MediaStream;
+    try {
+      await room.join(); await room.startSpeaking({stream:stream('audio')}); await room.subscribeVideo();
+      await room.startCamera({stream:stream('video')}); await room.startMusic({stream:stream('audio')});
+      await room.startScreenShare({stream:stream('video'),shareAudio:false});
+      expect(configs).toEqual(Array(6).fill([stun]));
+      expect(bodies.every(b=>b.ice_policy==='local-first-v1')).toBe(true);
+      expect(paths.some(url=>url.endsWith('ice-plan'))).toBe(false);
+      room.setMuted(true);
+      expect(await room.reconnect()).toBe(true);
+      expect(configs).toEqual(Array(12).fill([stun]));
+      expect(room.micMuted && room.cameraActive && room.screenActive && room.musicActive).toBe(true);
+    } finally {await room.leave();vi.unstubAllGlobals()}
+  });
+  it('allows regional TURN only after direct fails and starts direct again on reconnect', async () => {
+    const {room, configs, bodies} = setup(['ice-failed','connected','failed','connected']);
+    try {
+      await room.join(); expect(configs).toEqual([[stun],[gz]]);
+      expect(bodies[1]?.preferred_region).toBe('gz');
+      expect(await room.reconnect()).toBe(true);expect(configs).toEqual([[stun],[gz],[stun],[gz]]);
+    } finally {await room.leave()}
+  });
+  it('does not treat ICE alone as DTLS success and falls back in order', async () => {
+    vi.useFakeTimers(); const {room,configs}=setup(['connecting','failed','connected']);
+    try {
+      const joined=room.join();await vi.advanceTimersByTimeAsync(200);
+      expect(configs).toEqual([[stun]]);await vi.advanceTimersByTimeAsync(1800);await joined;
+      expect(configs).toEqual([[stun],[gz],[hk]]);
+    } finally {await room.leave(); vi.useRealTimers()}
+  });
+  it.each([401,403,503])('never escalates an HTTP %i error to another TURN',async code=>{
+    const {room,configs}=setup(['failed'],true,code);
+    try {await expect(room.join()).rejects.toMatchObject({status:code});expect(configs).toEqual([[stun]])} finally {await room.leave()}
+  });
+  it('retains legacy ICE and payload without an explicit policy flag',async()=>{
+    const {room,configs,bodies}=setup([],false);
+    try {await room.join();expect(configs).toEqual([[stun,hk]]);expect(bodies[0]).not.toHaveProperty('ice_policy')} finally {await room.leave()}
+  });
+
+  it('aborts a pending direct attempt on leave without starting a relay', async () => {
+    vi.useFakeTimers(); const {room, configs} = setup(['connecting']);
+    try {
+      const result = room.join().catch(e => e.name);
+      await vi.advanceTimersByTimeAsync(100); await room.leave();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await result).toBe('AbortError'); expect(configs).toEqual([[stun]]);
+    } finally {vi.useRealTimers()}
   });
 });

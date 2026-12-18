@@ -1,7 +1,8 @@
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createNebulaLoomServer } from '@nebulaloom/server';
+import { RealtimeEventJournal } from '../packages/kernel/src/realtime-journal';
 
 async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -16,6 +17,19 @@ async function getFreePort(): Promise<number> {
 }
 
 describe('Stage 2: Mobile Background Long-Poll & Multi-Channel Push Gateway', () => {
+  it('replays a first Play wake only for its recipient without changing normal cursor-zero behavior', async () => {
+    const journal = new RealtimeEventJournal({ backend: { driverName: 'pglite' }, coreQuery: async () => [] } as never);
+    const event = journal.record({ workspaceId: 'ws', pluginId: 'official.im', topic: 'im.message.created',
+      targetUserIds: ['recipient'], payload: { id: 'first' }, timestamp: new Date().toISOString() });
+    expect(event.eventSeq).toBe(1);
+    const query = { workspaceId: 'ws', userId: 'recipient', afterEventSeq: 0 };
+    expect((await journal.getEventsSince(query)).events).toEqual([]);
+    expect((await journal.getEventsSince({ ...query, replayFirstWake: true })).events).toEqual([event]);
+    expect((await journal.getEventsSince({ ...query, userId: 'other', replayFirstWake: true })).events).toEqual([]);
+    expect((await journal.getEventsSince({ ...query, workspaceId: 'other', replayFirstWake: true })).events).toEqual([]);
+    await journal.close();
+  });
+
   it('resolves GET /api/events/since?waitMs=5000 immediately (<1s) when an authorized event arrives', async () => {
     const bundle = await createNebulaLoomServer({
       autoEnablePlugins: ['official.auth-org', 'official.im'],
@@ -322,6 +336,48 @@ describe('Stage 2: Mobile Background Long-Poll & Multi-Channel Push Gateway', ()
       expect(fcmPayload.message.data.inviteId).toBe('inv_push_99');
       expect(fcmPayload.message.data.callType).toBe('video');
       expect(fcmPayload.message.android.priority).toBe('HIGH');
+
+      // Google Play uses a distinct, authenticated wake-only registration. Never change
+      // the old FCM payload or expose the wake metadata in an unrelated webhook.
+      const registerPlay = (platform: string) => fetch(`${running.url}/api/push/devices/register`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ platform, provider: 'fcm_play', pushToken: 'fixture_play' }),
+      });
+      expect((await registerPlay('ios')).status).toBe(400);
+      expect((await registerPlay('android')).status).toBe(201);
+      const messages = () => outboundCalls.filter(c => c.url.includes('fcm.googleapis.com/v1/'))
+        .map(c => JSON.parse(c.body).message);
+      for (const topic of ['rtc.call.incoming', 'im.message.created', 'rtc.tytalk.ended']) {
+        outboundCalls.length = 0;
+        bundle.kernel.broadcastRealtime({
+          workspaceId: 'ws_default', pluginId: 'official.rtc-tytalk', topic, targetUserIds: [adminId],
+          timestamp: new Date().toISOString(), payload: { calleeId: adminId, text: 'private fixture',
+            inviterName: 'private fixture', inviteId: 'fixture-invite', meetingId: 'fixture-room' },
+        });
+        const cursor = bundle.kernel.getRealtimeCursor();
+        await vi.waitFor(() => {
+          expect(messages()).toHaveLength(2);
+          expect(outboundCalls.some(c => c.url === 'https://relay.example.internal/push')).toBe(true);
+        });
+        const wake = messages().find(m => m.token === 'fixture_play');
+        expect(wake).toEqual({ token: 'fixture_play', data: { kind: 'nebulaloom_wake',
+          instanceId: cursor.instanceId, eventSeq: String(cursor.latestSeq), topic },
+          android: { priority: 'HIGH', ttl: topic === 'rtc.call.incoming' ? '35s' : topic === 'im.message.created' ? '3600s' : '30s' } });
+        const relay = outboundCalls.find(c => c.url === 'https://relay.example.internal/push')!;
+        expect(relay.body).not.toContain(cursor.instanceId);
+        if (topic === 'rtc.call.incoming') expect(messages().find(m => m.token === 'fcm_tok_abc123').data.inviteId).toBe('fixture-invite');
+        const replay = await fetch(`${running.url}/api/events/since?afterEventSeq=${cursor.latestSeq - 1}&instanceId=${cursor.instanceId}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        expect(await replay.json()).toMatchObject({ ok: true, gap: false, events: [
+          { topic, eventSeq: cursor.latestSeq, payload: { inviteId: 'fixture-invite' } },
+        ] });
+      }
+      outboundCalls.length = 0;
+      const check = await bundle.kernel.pushGateway.sendTestPush({ workspaceId: 'ws_default', userId: adminId });
+      expect(check.skipped).toBe(1);
+      expect(messages().map(m => m.token)).toEqual(['fcm_tok_abc123']);
+      expect(await bundle.kernel.pushGateway.unregisterDevice({ workspaceId: 'ws_default', userId: adminId, pushToken: 'fixture_play' })).toBe(1);
 
       // 6. Simulate FCM 404 UNREGISTERED -> token must auto-deactivate!
       simulateUnregisteredFcm = true;

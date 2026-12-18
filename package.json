@@ -1,6 +1,6 @@
 {
   "name": "nebulaloom",
-  "version": "2.10.2",
+  "version": "2.10.3",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "author": "daxing <stephen@orangelab.cn>",
@@ -34,6 +34,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@tytalk/sdk": "1.3.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^3.0.4"

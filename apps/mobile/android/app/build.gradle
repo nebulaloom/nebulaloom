@@ -1,8 +1,22 @@
 apply plugin: 'com.android.application'
 
+def distribution = System.getenv('NEBULALOOM_ANDROID_DISTRIBUTION') ?: 'direct'
+if (!(distribution in ['direct', 'play'])) throw new GradleException('Unknown Android distribution')
+def playConfig = file('src/play/google-services.json')
+
 android {
     namespace "com.nebulaloom.mobile"
     compileSdk rootProject.ext.compileSdkVersion
+    buildFeatures { buildConfig true }
+    flavorDimensions += 'distribution'
+    productFlavors {
+        direct { dimension 'distribution' }
+        play {
+            dimension 'distribution'
+            minSdkVersion 24
+            targetSdkVersion 36
+        }
+    }
     defaultConfig {
         applicationId "com.nebulaloom.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -40,6 +54,41 @@ android {
     }
 }
 
+// The Capacitor sync directory is shared. Reject mismatched/stale Web assets before packaging.
+androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        variant.enable = variant.productFlavors.any { it.second == distribution }
+    }
+}
+def checkDistribution = tasks.register('checkDistribution') {
+    doLast {
+        def index = file('src/main/assets/public/index.html').text
+        def config = new groovy.json.JsonSlurper().parse(file('src/main/assets/capacitor.config.json'))
+        if (!index.contains("name=\"nebulaloom-distribution\" content=\"${distribution}\"") ||
+            config.server.cleartext != (distribution == 'direct')) {
+            throw new GradleException('Web and Android distribution differ. Rebuild Web and sync Android with the same distribution.')
+        }
+    }
+}
+tasks.configureEach { task ->
+    if (task.name ==~ /merge(Play|Direct)(Debug|Release)Assets/) task.dependsOn(checkDistribution)
+    if (task.name == 'prePlayReleaseBuild') {
+        task.doFirst {
+            if (!playConfig.isFile()) throw new GradleException('Play release requires src/play/google-services.json')
+            if (!project.hasProperty('VERSION_CODE') || !project.hasProperty('VERSION_NAME')) {
+                throw new GradleException('Play releases need an explicitly allocated version code and name')
+            }
+            def ledger = new groovy.json.JsonSlurper().parse(rootProject.file('version-codes.json'))
+            def allocated = ledger.last()
+            if (allocated.channel != 'play' || allocated.version != project.property('VERSION_NAME') ||
+                allocated.code != project.property('VERSION_CODE').toInteger() ||
+                ledger.dropRight(1).any { it.code >= allocated.code }) {
+                throw new GradleException('Allocate a new Play code in version-codes.json first')
+            }
+        }
+    }
+}
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
@@ -47,6 +96,7 @@ repositories {
 }
 
 dependencies {
+    playImplementation 'com.google.firebase:firebase-messaging:26.0.3'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
@@ -60,11 +110,6 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
-    }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+if (distribution == 'play' && playConfig.isFile()) {
+    apply plugin: 'com.google.gms.google-services'
 }

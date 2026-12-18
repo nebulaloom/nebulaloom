@@ -449,6 +449,18 @@ export interface AndroidApkAsset {
   url: string;
   size?: number;
   sha256?: string;
+  channel?: string;
+  versionCode?: number;
+}
+
+export function isVerifiedDirectApk(apk: AndroidApkAsset | undefined, tag: string): boolean {
+  if (!apk || (apk.channel !== undefined && apk.channel !== 'direct') ||
+      !/^v\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(tag) || apk.fileName !== `NebulaLoom-${tag}-android.apk` ||
+      !Number.isSafeInteger(apk.size) || !(Number(apk.size) > 0) || !/^[0-9a-f]{64}$/i.test(apk.sha256 ?? '')) return false;
+  try {
+    const url = new URL(apk.url);
+    return ['https:', 'http:'].includes(url.protocol) && url.pathname.endsWith(`/${apk.fileName}`);
+  } catch { return false; }
 }
 
 export interface ClientUpdateCheckResult {
@@ -622,6 +634,14 @@ export async function checkLatestClientRelease(options?: {
     nativeUpdater?.isNativePlatform?.() && nativeUpdater.getPlatform?.() === 'android'
       ? nativeUpdater.Plugins?.NebulaLoomUpdater?.fetchJson
       : undefined;
+  const direct = Boolean(nativeUpdater?.isNativePlatform?.() && nativeUpdater.getPlatform?.() === 'android'
+    && nativeUpdater.Plugins?.NebulaLoomUpdater);
+  const validate = (result: ClientUpdateCheckResult) => {
+    if (direct && (result.latestTag !== `v${result.latestVersion}` || !isVerifiedDirectApk(result.androidApk, result.latestTag))) {
+      throw new Error('Missing or invalid signed APK metadata');
+    }
+    return result;
+  };
 
   let lastError: unknown = null;
 
@@ -637,7 +657,7 @@ export async function checkLatestClientRelease(options?: {
     const sourceKind: 'cdn' | 'mirror' = isCdnSource ? 'cdn' : 'mirror';
     const querySuffix = isOriginFallback ? '?source=origin' : '';
 
-    for (const manifestFile of ['mobile-latest.json', 'latest.json']) {
+    for (const manifestFile of direct ? ['mobile-latest.json'] : ['mobile-latest.json', 'latest.json']) {
       const manifestUrl = `${base}/${manifestFile}${querySuffix}`;
       try {
         const mirrorRes = await fetchWithTimeout(
@@ -655,7 +675,7 @@ export async function checkLatestClientRelease(options?: {
             releaseUrl?: string;
             android?: AndroidApkAsset;
           };
-          return parseManifestResult(m, `${base}/`, sourceKind, currentVersion);
+          return validate(parseManifestResult(m, `${base}/`, sourceKind, currentVersion));
         }
         lastError = new Error(`Mirror HTTP ${mirrorRes.status}`);
       } catch (err) {
@@ -673,7 +693,7 @@ export async function checkLatestClientRelease(options?: {
                 releaseUrl?: string;
                 android?: AndroidApkAsset;
               };
-              return parseManifestResult(m, `${base}/`, sourceKind, currentVersion);
+              return validate(parseManifestResult(m, `${base}/`, sourceKind, currentVersion));
             }
           } catch (nativeErr) {
             lastError = nativeErr;
@@ -706,14 +726,14 @@ export async function checkLatestClientRelease(options?: {
         html_url?: string;
         body?: string;
         published_at?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+        assets?: Array<{ name?: string; browser_download_url?: string; size?: number; digest?: string }>;
       };
       const latestTag = String(data.tag_name || `v${currentVersion}`).trim();
       const latestVersion = latestTag.replace(/^v/i, '');
       const apk = (data.assets ?? []).find(
-        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk') && a.browser_download_url
+        (a) => a.name === `NebulaLoom-${latestTag}-android.apk` && a.browser_download_url
       );
-      return {
+      return validate({
         currentVersion,
         latestVersion,
         latestTag,
@@ -728,10 +748,11 @@ export async function checkLatestClientRelease(options?: {
               fileName: apk.name || `NebulaLoom-${latestTag}-android.apk`,
               url: apk.browser_download_url,
               size: apk.size,
+              sha256: apk.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1],
             }
           : undefined,
         source: 'github',
-      };
+      });
     }
     lastError = new Error(`GitHub API HTTP ${res.status}`);
   } catch (err) {
@@ -754,12 +775,12 @@ export async function checkLatestClientRelease(options?: {
           android?: AndroidApkAsset;
         };
         const tag = m.tag?.trim() || `v${String(m.version || currentVersion).trim().replace(/^v/i, '')}`;
-        return parseManifestResult(
+        return validate(parseManifestResult(
           m,
           fallbackManualBase ? `${fallbackManualBase}/` : `${GITHUB_RELEASES_URL}/tag/${tag}`,
           'github',
           currentVersion
-        );
+        ));
       }
     } catch (err) {
       lastError = err;

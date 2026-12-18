@@ -16,3 +16,5 @@ permissive open-source licenses (Apache-2.0, MIT, BSD-2-Clause), including:
 5. Hono — MIT License
 6. PGlite (@electric-sql/pglite) — Apache-2.0 License
 7. React / Vite / Tailwind CSS / Lucide — MIT License
+8. TyTalk Web SDK (@tytalk/sdk) — MIT License, Copyright (c) 2026 TyTalk Cloud
+   Full notice included in apps/web/public/tytalk-LICENSE.txt and the bundled Web assets.

@@ -56,7 +56,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
             uid: req.uid,
             role: req.role,
             room: { id: 'rm_tytalk_99', room_name: '架构同步会', slot_count: 8 },
-            ice_servers: [{ urls: ['stun:app.tytalk.cn:3478'] }],
+            ice_servers: [{ urls: ['stun:app.tytalk.cn:3478'], route_policy: 'local-first-v1' }],
           }),
           { status: 200 }
         );
@@ -133,6 +133,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(started.session.role).toBe('moderator');
     expect(started.session.roomToken).toContain('moderator');
     expect(started.session.iceServers.length).toBe(1);
+    expect(started.session.iceServers[0]).toMatchObject({ route_policy: 'local-first-v1' });
 
     // Verify A2UI card appeared in IM chat
     const msgsBefore = await bundle.kernel.invokeAction<{
@@ -378,7 +379,10 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       [started.meeting.id]))[0]?.status).toBe('active');
     await leaseDb.query('UPDATE meeting_participants SET last_seen_at = NULL WHERE meeting_id = $1 AND user_id = $2',
       [started.meeting.id, test1.id]);
-    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, admin);
+    // A delayed beat cannot silently rejoin. Only an explicit join re-establishes the lease.
+    expect(await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: started.meeting.id }, admin))
+      .toMatchObject({ ended: true });
+    await bundle.kernel.invokeAction('official.rtc-tytalk', 'join_meeting', { meetingId: started.meeting.id }, admin);
 
     // 4. Last participant (admin) leaves -> meeting AUTOMATICALLY ends and updates IM card!
     const adminLeft = await bundle.kernel.invokeAction<{
@@ -413,12 +417,59 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       { channelId: dmChan.channel.id, roomName: '1对1 私聊视频' },
       test1
     );
-    await bundle.kernel.invokeAction(
-      'official.rtc-tytalk',
-      'join_meeting',
-      { meetingId: dmStarted.meeting.id, roomId: dmStarted.meeting.roomId },
-      admin
-    );
+    // A failed cache write after the SQL commit must not roll back a successful
+    // join as a voluntary departure. The first host heartbeat still sees a live DM.
+    const store = bundle.kernel.ephemeral;
+    const put = store.hset.bind(store);
+    let failedOnce = false;
+    const outage = vi.spyOn(store, 'hset').mockImplementation(async (bucket, user, value, ttl) => {
+      if (!failedOnce && bucket.endsWith(`:participants:${dmStarted.meeting.id}`) && user === admin.id) {
+        failedOnce = true;
+        throw new Error('transient presence write failure');
+      }
+      return put(bucket, user, value, ttl);
+    });
+    try {
+      const joined = await bundle.kernel.invokeAction('official.rtc-tytalk', 'join_meeting',
+        { meetingId: dmStarted.meeting.id, roomId: dmStarted.meeting.roomId }, admin);
+      expect(joined).toMatchObject({ session: { meetingId: dmStarted.meeting.id } });
+      expect(failedOnce).toBe(true);
+      expect(await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat',
+        { meetingId: dmStarted.meeting.id }, test1)).toMatchObject({ ended: false });
+    } finally { outage.mockRestore(); }
+    // The roster warns two missed beats before the durable lease can close a direct call.
+    const heartbeat = (user: typeof admin, reconnecting?: boolean) => bundle.kernel.invokeAction<{
+      ended: boolean; mediaStates: { userId: string; reconnecting: boolean; uid: string }[];
+    }>('official.rtc-tytalk', 'meeting_heartbeat', {
+      meetingId: dmStarted.meeting.id,
+      ...(reconnecting === undefined ? {} : { reconnecting }),
+    }, user);
+    const peer = async () => {
+      const hb = await heartbeat(test1);
+      expect(hb.ended).toBe(false);
+      return hb.mediaStates.find(p => p.userId === admin.id)!;
+    };
+    const baseline = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(baseline);
+    try {
+      await heartbeat(admin);
+      clock.mockReturnValue(baseline + 6_499);
+      expect((await peer()).reconnecting).toBe(false);
+      clock.mockReturnValue(baseline + 6_500);
+      const interrupted = await peer();
+      expect(interrupted.reconnecting).toBe(true);
+      expect(interrupted).not.toHaveProperty('beatVersion');
+      expect(interrupted).not.toHaveProperty('lastBeat');
+      expect(interrupted).not.toHaveProperty('mediaInterrupted');
+      await bundle.kernel.invokeAction('official.rtc-tytalk', 'update_network_quality',
+        { meetingId: dmStarted.meeting.id, uid: interrupted.uid, level: 'excellent' }, admin);
+      clock.mockReturnValue(baseline + 19000);
+      expect((await peer()).reconnecting).toBe(true);
+      await heartbeat(admin, true);
+      expect((await peer()).reconnecting).toBe(true);
+      await heartbeat(admin); // An old client omitting the new flag also clears a previous interruption.
+      expect((await peer()).reconnecting).toBe(false);
+    } finally { clock.mockRestore(); }
     const adminLeftDm = await bundle.kernel.invokeAction<{
       autoEnded: boolean;
       endReason?: string;
@@ -432,6 +483,40 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     }>('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: dmStarted.meeting.id }, test1);
     expect(hostHb.ended).toBe(true);
     expect(hostHb.endReason).toBe('peer_left');
+
+    // A public link alone is not a lease. A real guest leaving this DM must
+    // produce the same durable reason as a member, even on the next heartbeat.
+    const { meeting } = await bundle.kernel.invokeAction<{ meeting: { id: string; shareToken: string } }>(
+      'official.rtc-tytalk', 'start_meeting', { channelId: dmChan.channel.id }, test1);
+    const request = (action: string, data: Record<string, string>) =>
+      bundle.app.request(`/api/meet/public/${meeting.shareToken}/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      });
+    expect(await (await request('leave', { guestId: 'gst_neverjoined' })).json()).toMatchObject({ autoEnded: false });
+    const { guestId } = await (await request('join', { displayName: 'Guest' })).json() as { guestId: string };
+    expect(guestId).toMatch(/^gst_/);
+    const backend = bundle.kernel.db.backend;
+    const query = backend.queryInSchema.bind(backend);
+    let conflicts = 0;
+    const race = vi.spyOn(backend, 'queryInSchema').mockImplementation(async (schema, sql, params, role) => {
+      if (schema === leaseDb.schemaName && params?.[0] === meeting.id && params[1] === 'peer_left' && conflicts < 2) {
+        conflicts++;
+        // A stale guest beat and racing host lease must not turn a voluntary leave into a timeout.
+        expect(await (await request('heartbeat', { guestId })).json()).toMatchObject({ ended: true });
+        await query(schema, 'UPDATE meetings SET state_version = state_version + 1 WHERE id = $1', [meeting.id], role);
+      }
+      return query(schema, sql, params, role);
+    });
+    try {
+      expect(await (await request('leave', { guestId })).json()).toMatchObject({ autoEnded: false });
+      expect(conflicts).toBe(2);
+    } finally { race.mockRestore(); }
+    expect((await leaseDb.query('SELECT last_seen_at FROM meeting_participants WHERE meeting_id = $1 AND user_id = $2',
+      [meeting.id, guestId]))[0]).toMatchObject({ last_seen_at: null });
+    expect(await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: meeting.id }, test1))
+      .toMatchObject({ ended: true, endReason: 'peer_left' });
+    expect((await leaseDb.query('SELECT status, end_reason FROM meetings WHERE id = $1', [meeting.id]))[0])
+      .toMatchObject({ status: 'ended', end_reason: 'peer_left' });
   });
 
   it('Auto-provisions TyTalk Cloud credentials via Ed25519 signature, enforces 60m multi-party countdown with daily_fair_use (zero billing prompts), and handles 429 daily fair-use cap cleanly', async () => {
@@ -943,6 +1028,17 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(guestEntry?.micMuted).toBe(true);
     expect(guestEntry?.network?.level).toBe('excellent');
 
+    for (const reconnecting of [true, false]) {
+      const state = await bundle.app.request(`/api/meet/public/${token1}/heartbeat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestId: joinJson.guestId, uid: joinJson.session.uid, reconnecting }),
+      });
+      expect(state.status).toBe(200);
+      const snapshot = await bundle.kernel.invokeAction<typeof hbJson>('official.rtc-tytalk',
+        'meeting_heartbeat', { meetingId: started.meeting.id }, owner);
+      expect(snapshot.mediaStates.find(m => m.userId === joinJson.guestId)).toMatchObject({ reconnecting, micMuted: true });
+    }
+
     // 4. Host disables public link -> new guest join gets 403
     await bundle.kernel.invokeAction(
       'official.rtc-tytalk',
@@ -975,6 +1071,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       body: JSON.stringify({ guestId: joinJson.guestId }),
     });
     expect(leaveRes.status).toBe(200);
+    expect(await leaveRes.json()).toMatchObject({ autoEnded: false, remainingCount: 1 });
 
     await bundle.kernel.invokeAction(
       'official.rtc-tytalk',
@@ -990,6 +1087,98 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       })
     ).json()) as { ended: boolean };
     expect(endedHb.ended).toBe(true);
+  });
+
+  it('reconciles mixed-version heartbeats across independent rosters without sharing media or identities', async () => {
+    const plugin = 'official.rtc-tytalk';
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/rooms')) return Response.json({ room: { id: 'rm_ha', slot_count: 8 } });
+      if (String(input).endsWith('/token')) {
+        const { uid, role } = JSON.parse(String(init?.body));
+        return Response.json({ room_token: 'test-token', uid, role, ice_servers: [] });
+      }
+      return Response.json({ ok: true });
+    }));
+    const a = await createNebulaLoomServer({ autoEnablePlugins: [plugin] });
+    servers.push(a);
+    const owner = (await a.kernel.resolvePrincipal())!;
+    await a.kernel.invokeAction(plugin, 'save_config', {
+      baseUrl: 'https://app.tytalk.cn', appId: 'app_ha', appSecret: 'test-secret',
+    }, owner);
+    const shared = a.kernel.ephemeral;
+    const b = await createNebulaLoomServer({ dbBackend: a.kernel.db.backend, ephemeralStore: shared });
+    servers.push(b);
+    const { meeting } = await a.kernel.invokeAction<{ meeting: { id: string; shareToken: string } }>(
+      plugin, 'start_meeting', { channelId: 'chn_dm_ha' }, owner);
+    const post = async (server: ServerBundle, action: string, data: Record<string, unknown>) => {
+      const response = await server.app.request(`/api/meet/public/${meeting.shareToken}/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const { guestId, session } = await post(a, 'join', { displayName: 'Local Alias' }) as {
+      guestId: string; session: { uid: string };
+    };
+    const guest = { guestId, uid: session.uid };
+    const snapshot = async () => {
+      const hb = await a.kernel.invokeAction<{ ended: boolean; activeCount: number; mediaStates: { userId: string }[] }>(
+        plugin, 'meeting_heartbeat', { meetingId: meeting.id }, owner);
+      expect(hb).toMatchObject({ ended: false, activeCount: 2 });
+      return hb.mediaStates.find(st => st.userId === guestId);
+    };
+    const bucket = `${plugin}:participants:${meeting.id}`;
+    const hints = `${plugin}:participant_beats:${meeting.id}`;
+    const base = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      await post(a, 'heartbeat', { ...guest, reconnecting: true });
+      expect(await snapshot()).toMatchObject({ reconnecting: true });
+      clock.mockReturnValue(base + 7_000);
+      await post(b, 'heartbeat', guest); // Old browser routed to B, roster on A.
+      expect(await snapshot()).toMatchObject({ reconnecting: false, displayName: 'Local Alias' });
+      const saved = (await shared.hgetall(hints))[guestId];
+      expect(saved).toEqual({ at: base + 7_000, version: expect.any(Number), interrupted: false });
+      for (const offset of [15_000, 24_000, 33_000]) {
+        clock.mockReturnValue(base + offset);
+        await post(b, 'heartbeat', { ...guest, reconnecting: true });
+        expect(await snapshot()).toMatchObject({ reconnecting: true, displayName: 'Local Alias' });
+      }
+      expect((await shared.hgetall(bucket))[guestId]).toBe(base + 33_000);
+      // Replaying an older beat must not replace the newer media signal.
+      await shared.hset(hints, guestId, saved, 32_000);
+      expect(await snapshot()).toMatchObject({ reconnecting: true });
+      // A legacy server only renews the numeric lease. It does not understand the sidecar.
+      clock.mockReturnValue(base + 40_000);
+      await shared.hset(bucket, guestId, Date.now(), 16_000);
+      expect(await snapshot()).toMatchObject({ reconnecting: false, updatedAt: Date.now() });
+      expect(await post(b, 'leave', { guestId })).toMatchObject({ autoEnded: true, endReason: 'peer_left' });
+      expect(await shared.hgetall(hints)).toEqual({});
+      expect(await post(a, 'heartbeat', guest)).toMatchObject({ ended: true, endReason: 'peer_left' });
+      // A second DM was only observed by A. B sees an empty ephemeral bucket but the durable
+      // expired peer still has to end the call after a replica switch.
+      const next = await a.kernel.invokeAction<{ meeting: { id: string; shareToken: string } }>(
+        plugin, 'start_meeting', { channelId: 'chn_dm_ha' }, owner);
+      const joined = await a.app.request(`/api/meet/public/${next.meeting.shareToken}/join`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: 'Guest' }),
+      });
+      expect(joined.status).toBe(200);
+      await shared.del(`${plugin}:participants:${next.meeting.id}`);
+      clock.mockReturnValue(base + 73_000);
+      expect(await b.kernel.invokeAction(plugin, 'meeting_heartbeat', { meetingId: next.meeting.id }, owner))
+        .toMatchObject({ ended: true, endReason: 'peer_timeout' });
+      // Reverse direction: only the guest survives. No dependency on the sweep selecting this meeting.
+      const reverse = await a.kernel.invokeAction<{ meeting: { id: string; shareToken: string } }>(
+        plugin, 'start_meeting', { channelId: 'chn_dm_reverse' }, owner);
+      const endpoint = `/api/meet/public/${reverse.meeting.shareToken}`;
+      const send = async (name: string, body: unknown) => (await b.app.request(`${endpoint}/${name}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })).json();
+      const survivor = await send('join', { displayName: 'Guest' }) as { guestId: string };
+      expect(survivor.guestId).toMatch(/^gst_/);
+      clock.mockReturnValue(base + 106_000);
+      expect(await send('heartbeat', { guestId: survivor.guestId })).toMatchObject({ ended: true, endReason: 'peer_timeout' });
+    } finally { clock.mockRestore(); }
   });
 
   it('Prevents false instant peer_left hangup when caller heartbeats collide with slow callee respond_call accept, and deduplicates concurrent finalizeMeeting /close calls', async () => {
@@ -1689,8 +1878,7 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
     expect(row409[0]?.close_synced).toBe(false);
     vi.stubGlobal('fetch', mockFetch);
 
-    // Scenario J (P1-2 R3): Atomic SQL lease serialization — if meeting_participants has 2 fresh last_seen_at leases,
-    // peer_left SQL CAS MUST NOT end the meeting even if an ephemeral count transiently drops!
+    // Scenario J: exercise the real lease predicate and version fence rather than a copy of the SQL.
     const call6 = await bundle.kernel.invokeAction<{
       meeting: { id: string; roomId: string };
       invites: Array<{ inviteId: string }>;
@@ -1706,59 +1894,42 @@ describe('NebulaLoom Official TyTalk RTC Plugin Integration', () => {
       { inviteId: call6.invites[0]!.inviteId, decision: 'accept' },
       callee
     );
-    // Callee confirms first heartbeat (clearing grace) -> then simulate callee leaving ephemeral only while DB lease is fresh
-    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call6.meeting.id }, callee);
-    await bundle.kernel.invokeAction('official.rtc-tytalk', 'leave_meeting', { meetingId: call6.meeting.id }, callee);
-    // Suppose a concurrent call re-renewed callee's DB lease right before caller's peer_left CAS!
-    // Verify SQL lease check directly on a fresh call7 where callee DB lease is active while ephemeral had only 1 user:
-    const call7 = await bundle.kernel.invokeAction<{
-      meeting: { id: string; roomId: string };
-      invites: Array<{ inviteId: string }>;
-    }>(
-      'official.rtc-tytalk',
-      'start_call',
-      { channelId: dm.channel.id, calleeIds: [callee.id], callType: 'audio', roomName: 'DB租约锁保护' },
-      owner
-    );
-    await bundle.kernel.invokeAction(
-      'official.rtc-tytalk',
-      'respond_call',
-      { inviteId: call7.invites[0]!.inviteId, decision: 'accept' },
-      callee
-    );
-    // Force grace expired in DB and clear ephemeral via leave_meeting, THEN immediately re-renew callee's last_seen_at
-    // before caller heartbeat fires peer_left -> SQL CAS sees COUNT(last_seen_at > cutoff) == 2 and ABORTS peer_left!
-    await rtcDb.query(
-      `UPDATE call_invites SET responded_at = NOW() - INTERVAL '60 seconds' WHERE meeting_id = $1`,
-      [call7.meeting.id]
-    );
-    await bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId: call7.meeting.id }, owner);
-    // Manually drop callee from ephemeral without touching DB lease by calling leave_meeting then re-stamping DB lease
-    // (simulates exact R3 interleaving: caller read ephemeral=1, callee renewed DB lease concurrently right before CAS!)
-    await rtcDb.query(
-      `UPDATE meeting_participants SET last_seen_at = NOW() WHERE meeting_id = $1 AND user_id IN ($2, $3)`,
-      [call7.meeting.id, owner.id, callee.id]
-    );
-    const liveCheck = await rtcDb.query<{ status: string }>(
-      `SELECT status FROM meetings WHERE id = $1`,
-      [call7.meeting.id]
-    );
-    expect(liveCheck[0]?.status).toBe('active');
-    const casGuardRows = await rtcDb.query<{ id: string }>(
-      `UPDATE meetings
-       SET status = 'ended', end_reason = 'peer_left', ended_at = NOW()
-       WHERE id = $1
-         AND status = 'active'
-         AND (
-           SELECT COUNT(*) FROM meeting_participants mp
-           WHERE mp.meeting_id = meetings.id
-             AND mp.last_seen_at IS NOT NULL
-             AND mp.last_seen_at > $2::timestamptz
-         ) <= 1
-       RETURNING id`,
-      [call7.meeting.id, new Date(Date.now() - 16_000).toISOString()]
-    );
-    expect(casGuardRows.length).toBe(0);
+    const meetingId = call6.meeting.id;
+    const beat = (user: typeof owner) => bundle.kernel.invokeAction('official.rtc-tytalk', 'meeting_heartbeat', { meetingId }, user);
+    const base = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+    const backend = bundle.kernel.db.backend;
+    const query = backend.queryInSchema.bind(backend);
+    try {
+      await beat(callee);
+      // A v2.10.2 replica's numeric lease may already have disappeared from Redis.
+      await bundle.kernel.ephemeral.hdel(`official.rtc-tytalk:participants:${meetingId}`, callee.id);
+      for (const age of [19_000, 31_999, 32_000]) {
+        clock.mockReturnValue(base + age);
+        expect(await beat(owner)).toMatchObject({ ended: false });
+      }
+      clock.mockReturnValue(base + 32_001);
+      // Change only the meeting version between observing one remaining peer and the
+      // UPDATE. Both the ringing and lease predicates still allow ending; only CAS stops it.
+      let interleaved = false;
+      const race = vi.spyOn(backend, 'queryInSchema').mockImplementation(async (schema, sql, params, role) => {
+        if (!interleaved && schema === rtcDb.schemaName && params?.[0] === meetingId && params[1] === 'peer_timeout') {
+          interleaved = true;
+          await query(schema, 'UPDATE meetings SET state_version = state_version + 1 WHERE id = $1', [meetingId], role);
+        }
+        return query(schema, sql, params, role);
+      });
+      try {
+        expect(await beat(owner)).toMatchObject({ ended: false });
+        expect(interleaved).toBe(true);
+      } finally { race.mockRestore(); }
+      expect(await rtcDb.query('SELECT id FROM rtc_event_outbox WHERE id = $1', [`evt_end_${meetingId}`])).toHaveLength(0);
+      expect(await beat(owner)).toMatchObject({ ended: true, endReason: 'peer_timeout' });
+      expect(await beat(callee)).toMatchObject({ ended: true, endReason: 'peer_timeout' });
+      expect((await rtcDb.query('SELECT status, end_reason FROM meetings WHERE id = $1', [meetingId]))[0])
+        .toMatchObject({ status: 'ended', end_reason: 'peer_timeout' });
+      expect(await rtcDb.query('SELECT id FROM rtc_event_outbox WHERE id = $1', [`evt_end_${meetingId}`])).toHaveLength(1);
+    } finally { clock.mockRestore(); }
 
     unsubEnded();
     unsub();

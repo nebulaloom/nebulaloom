@@ -3,7 +3,7 @@
 # For multi-node/HA deployments (PostgreSQL + Redis + SeaweedFS + Caddy), see deploy/cloud-ha/docker-compose.yml.
 services:
   nebulaloom:
-    image: ${NEBULALOOM_IMAGE:-ghcr.io/nebulaloom/nebulaloom:v2.10.2}
+    image: ${NEBULALOOM_IMAGE:-ghcr.io/nebulaloom/nebulaloom:v2.10.3}
     container_name: ${NEBULALOOM_CONTAINER_NAME:-nebulaloom-lite}
     restart: unless-stopped
     security_opt:

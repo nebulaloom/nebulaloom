@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   LOCALE_OPTIONS,
   SUPPORTED_LOCALES,
@@ -71,6 +71,28 @@ describe('15-Locale Internationalization & Regional Brand Identity', () => {
     }
     expect(isZhLocale('zh-CN')).toBe(true);
     expect(isZhLocale('zh-TW')).toBe(true);
+  });
+
+  it('starts native apps in English, preserves explicit choices and leaves Web regional defaults alone', () => {
+    const memory = new Map<string, string>();
+    const browser = {
+      location: { protocol: 'https:', hostname: 'localhost', search: '' },
+      localStorage: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v) },
+    };
+    try {
+      vi.stubGlobal('navigator', { languages: ['zh-CN'] });
+      vi.stubGlobal('window', browser);
+      expect(detectInitialLocale()).toBe('zh-CN');
+      for (const native of [{ Capacitor: { isNativePlatform: () => true } }, { __TAURI_INTERNALS__: {} }]) {
+        memory.clear();
+        vi.stubGlobal('window', { ...browser, ...native });
+        expect(detectInitialLocale()).toBe('en');
+        memory.set('nebulaloom_locale', 'zh-TW');
+        expect(detectInitialLocale()).toBe('zh-TW');
+        expect(detectInitialLocale(undefined, '?lang=ja')).toBe('ja');
+        expect(detectInitialLocale()).toBe('ja');
+      }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('Auto-detects locale from ?lang= query param and browser/OS navigator languages across regions', () => {

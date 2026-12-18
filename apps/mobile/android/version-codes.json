@@ -1,0 +1,6 @@
+[
+  { "version": "2.10.2", "channel": "direct", "code": 21002 },
+  { "version": "2.10.2", "channel": "play", "code": 21003 },
+  { "version": "2.10.2", "channel": "play", "code": 21004 },
+  { "version": "2.10.3", "channel": "direct", "code": 21005 }
+]

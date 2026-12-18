@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: '../web/dist',
   server: {
     androidScheme: 'https',
-    cleartext: true,
+    cleartext: process.env.NEBULALOOM_ANDROID_DISTRIBUTION !== 'play',
   },
   android: {
     adjustMarginsForEdgeToEdge: 'force',

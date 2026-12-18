@@ -32,6 +32,22 @@ export interface ScreenShareSelection {
   useSystemFallback?: boolean;
 }
 
+// The OS prompt cannot be cancelled from this page. Replace the picker (including
+// its close, file-switch and fallback actions), but leave the room controls usable.
+export function ScreenSharePending() {
+  const { l } = useI18n();
+  return (
+    <div
+      role="status"
+      className="pointer-events-none fixed inset-x-3 top-1/3 z-[65] mx-auto flex w-fit max-w-sm items-center gap-2.5 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white shadow-xl"
+    >
+      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-400" />
+      {l('正在等待系统授权，请在系统提示中确认或取消屏幕共享。',
+        'Waiting for system permission. Confirm or cancel screen sharing in the system prompt.')}
+    </div>
+  );
+}
+
 export function ScreenSharePickerModal({
   open,
   busy,
@@ -94,13 +110,13 @@ export function ScreenSharePickerModal({
   );
 
   if (!open) return null;
+  if (busy) return <ScreenSharePending />;
 
   const isNativeMacPicker = Boolean(desktopResp?.supported);
   const needsMacPermission = isNativeMacPicker && !desktopResp?.hasPermission;
   const canStart = isNativeMacPicker ? Boolean(selectedSource && !needsMacPermission) : true;
 
   const handleConfirm = (overrideSource?: DesktopScreenSource) => {
-    if (busy) return;
     if (isNativeMacPicker) {
       const target = overrideSource ?? selectedSource;
       if (!target) return;
@@ -489,11 +505,11 @@ export function ScreenSharePickerModal({
             </button>
             <button
               type="button"
-              disabled={!canStart || busy}
+              disabled={!canStart}
               onClick={() => handleConfirm()}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-45"
             >
-              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MonitorUp className="w-3.5 h-3.5" />}
+              <MonitorUp className="w-3.5 h-3.5" />
               {l('开始共享', 'Start Sharing')}
             </button>
           </div>

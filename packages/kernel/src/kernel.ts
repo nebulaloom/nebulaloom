@@ -2602,7 +2602,7 @@ export class NebulaLoomKernel {
 
   broadcastRealtime(event: RealtimeEvent): void {
     const sequenced = this.realtimeJournal.record(event);
-    this.pushGateway.handleRealtimeEvent(sequenced);
+    this.pushGateway.handleRealtimeEvent(sequenced, this.instanceFingerprint);
     void Promise.resolve(this.eventBus.publish(sequenced)).catch(() => {
       // Fallback to local delivery if external bus temporarily disconnects
       this.dispatchLocalRealtime(sequenced);
@@ -2618,6 +2618,7 @@ export class NebulaLoomKernel {
     workspaceId: string;
     userId: string;
     afterEventSeq: number;
+    replayFirstWake?: boolean;
     limit?: number;
   }): Promise<RealtimeReplayResult & { instanceId: string }> {
     const res = await this.realtimeJournal.getEventsSince(params);

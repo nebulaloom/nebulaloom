@@ -11,6 +11,9 @@ importers:
       '@types/node':
         specifier: ^22.10.2
         version: 22.20.7
+      '@tytalk/sdk':
+        specifier: 1.3.0
+        version: 1.3.0(react@19.3.1)
       tsx:
         specifier: ^4.19.2
         version: 4.23.15
@@ -69,6 +72,9 @@ importers:
       '@tauri-apps/plugin-updater':
         specifier: ^2.14.1
         version: 2.14.1
+      '@tytalk/sdk':
+        specifier: 1.3.0
+        version: 1.3.0(react@19.3.1)
       '@univerjs/preset-sheets-core':
         specifier: ^1.6.3
         version: 1.6.3(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rxjs@7.8.2)
@@ -1890,6 +1896,17 @@ packages:
 
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
+  '@tytalk/sdk@1.3.0':
+    resolution: {integrity: sha512-2Ev92cb9goBZIT1xj0Xn2c33CSHLeESzhgFl/1Iq5qdGvFYRJ8WC4/DmLkNHTru1/dv7Mj2yma2vRn39K8MGxA==}
+    peerDependencies:
+      react: '>=18.0.0'
+      vue: '>=3.3.0'
+    peerDependenciesMeta:
+      react:
+        optional: true
+      vue:
+        optional: true
 
   '@univerjs/core@1.6.3':
     resolution: {integrity: sha512-N3R0yTji4U0P9lgsOKECGc54SwsKautVkWti3oNaMtKwpo4fHA4eIPWJyIAmoX6creVXZRldD9BN04LjYsluZw==}
@@ -5258,6 +5275,10 @@ snapshots:
   '@types/ws@8.18.2':
     dependencies:
       '@types/node': 22.20.7
+
+  '@tytalk/sdk@1.3.0(react@19.3.1)':
+    optionalDependencies:
+      react: 19.3.1
 
   '@univerjs/core@1.6.3(react@19.3.1)(rxjs@7.8.2)':
     dependencies:

@@ -44,7 +44,6 @@ import {
   isAndroidNativeApp,
   setActiveAndroidScreenAudioGain,
   startAndroidNativeScreenShare,
-  stopActiveAndroidScreenShare,
 } from '../lib/android-screen-share';
 import {
   activateAndroidAudioRoute,
@@ -58,7 +57,6 @@ import {
 import {
   setActiveDesktopScreenAudioGain,
   startDesktopNativeScreenShare,
-  stopActiveDesktopScreenShare,
 } from '../lib/desktop-screen-share';
 import { startOutgoingRingback } from '../lib/call-ringtone';
 import { handleTitlebarDoubleClick, isMacDesktop } from '../lib/desktop-shell';
@@ -78,7 +76,6 @@ import {
   classifyMediaError,
   openNativePrivacySettings,
   repairMacosMediaPermissions,
-  stopStreamTracks,
   type ClassifiedMediaError,
   type PreCapturedMediaResult,
 } from '../lib/media-permissions';
@@ -88,7 +85,17 @@ import {
   type RoomStats,
   type SlotGrant,
   type VideoTrackInfo,
-} from '../lib/tytalk-sdk';
+  type NetworkQualityLevel,
+} from '@tytalk/sdk';
+import {
+  audioGrants,
+  claimGestureCapture,
+  isListenAuthError,
+  LISTEN_GRACE_MS,
+  listenRouting,
+  videoTracks,
+  watchTytalkListen,
+} from '../lib/tytalk-recovery';
 
 export interface NebulaMeetingPolicyView {
   planCode: string;
@@ -135,8 +142,6 @@ export interface TytalkJoinSession {
   preAcquiredCamPromise?: Promise<PreCapturedMediaResult>;
 }
 
-type NetworkQualityLevel = 'excellent' | 'good' | 'fair' | 'poor';
-
 interface ParticipantNetworkQuality {
   level: NetworkQualityLevel;
   rttMs?: number | null;
@@ -155,6 +160,7 @@ interface RemoteMediaState {
   micMuted: boolean;
   joinedAt?: number;
   updatedAt?: number;
+  reconnecting?: boolean;
   network?: ParticipantNetworkQuality;
 }
 
@@ -179,6 +185,7 @@ interface ParticipantView {
   uid: string;
   displayName: string;
   isSelf: boolean;
+  reconnecting?: boolean;
   isHost: boolean;
   audioActive: boolean;
   micMuted: boolean;
@@ -347,12 +354,12 @@ function StreamVideo({
       // Virtual SFU video slots start muted until the peer turns on camera/screen;
       // re-trigger play() on track unmute so Safari / macOS WKWebView / Android render frame 1 immediately!
       for (const track of tracks) {
-        track.addEventListener('unmute', tryPlay);
+        track?.addEventListener?.('unmute', tryPlay);
       }
     }
     return () => {
       for (const track of tracks) {
-        track.removeEventListener('unmute', tryPlay);
+        track?.removeEventListener?.('unmute', tryPlay);
       }
       el.srcObject = null;
     };
@@ -390,6 +397,15 @@ export function TytalkRoomPanel({
   const isGuest = Boolean(guestAccess);
   const macDesktop = isMacDesktop();
   const roomRef = useRef<TytalkRoom | null>(null);
+  // Tie native capture to one room and one gesture. Late OS callbacks must
+  // not unpublish another share or close the next meeting's device session.
+  const nativeShareRef = useRef<{ room: TytalkRoom; stop?: () => Promise<void> } | null>(null);
+  const releaseNativeShare = (room: TytalkRoom | null) => {
+    const active = nativeShareRef.current;
+    if (!active || active.room !== room) return;
+    nativeShareRef.current = null;
+    void active.stop?.().catch(() => {});
+  };
   const [status, setStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState('');
   const [minimized, setMinimized] = useState(false);
@@ -468,6 +484,36 @@ export function TytalkRoomPanel({
 
   const leftReportedRef = useRef(false);
   const remoteClosedRef = useRef(false);
+  const [recovery, setRecovery] = useState<'offline' | 'reconnecting' | 'connected'>('reconnecting');
+  const recoveryRef = useRef(recovery);
+  const joinDeadlineRef = useRef(0);
+  const discardCapturesRef = useRef<(() => void) | null>(null);
+  const canBeatRef = useRef<(() => boolean) | null>(null);
+  const beatRef = useRef<(() => void) | null>(null);
+  const [manualRetry, setManualRetry] = useState(false);
+  const [joinAttempt, setJoinAttempt] = useState(0);
+  const reconnectNow = async () => {
+    const room = roomRef.current;
+    if (remoteClosedRef.current || manualRetry) return;
+    if (status === 'error') {
+      setErrorMsg('');
+      setStatus('connecting');
+      setJoinAttempt(n => n + 1);
+      return;
+    }
+    if (!room) return;
+    setManualRetry(true);
+    try {
+      const ok = await room.reconnect();
+      if (roomRef.current !== room || remoteClosedRef.current) return;
+      if (ok) await room.unlockAudio().catch(() => {});
+      else if (recoveryRef.current !== 'connected') {
+        onToast(l('连接尚未恢复，请检查网络后重试', 'Still disconnected. Check your network and retry.'), 'error');
+      }
+    } finally {
+      if (roomRef.current === room) setManualRetry(false);
+    }
+  };
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
@@ -539,12 +585,13 @@ export function TytalkRoomPanel({
       setMicMuted(true);
       return;
     }
+    if (roomRef.current !== room || remoteClosedRef.current) return;
     const audioTracks = room.micStream?.getAudioTracks?.() ?? [];
     const hasLiveTrack =
-      audioTracks.length === 0 || audioTracks.some((t) => t.readyState === 'live');
+      audioTracks.length === 0 || audioTracks.some((t) => t?.readyState === 'live');
     const actualSpeaking = Boolean(room.speaking && hasLiveTrack);
     const hasEnabledTrack =
-      audioTracks.length === 0 || audioTracks.some((t) => t.readyState === 'live' && t.enabled);
+      audioTracks.length === 0 || audioTracks.some((t) => t?.readyState === 'live' && t.enabled);
     const actualMuted = !actualSpeaking || Boolean(room.micMuted) || !hasEnabledTrack;
 
     setSpeaking(actualSpeaking);
@@ -580,6 +627,7 @@ export function TytalkRoomPanel({
           );
       void reportPromise
         .then((res) => {
+          if (roomRef.current !== room || remoteClosedRef.current) return;
           const list = res.result.mediaStates;
           if (Array.isArray(list)) {
             const next: Record<string, RemoteMediaState> = {};
@@ -594,6 +642,7 @@ export function TytalkRoomPanel({
   };
 
   const formatEndReasonToast = (reason?: string) => {
+    if (reason === 'peer_timeout') return l('对方网络连接超时，通话已结束', 'Peer connection timed out — call ended');
     if (reason === 'peer_left') return l('对方已离开，通话已结束', 'Peer left — call ended');
     if (reason === 'call_busy') return busyCallLabel();
     if (reason === 'call_declined') return l('对方已拒绝接听', 'Call declined');
@@ -622,8 +671,8 @@ export function TytalkRoomPanel({
     remoteClosedRef.current = true;
     leftReportedRef.current = true;
     setShowLeaveMenu(false);
-    void stopActiveAndroidScreenShare().catch(() => {});
-    void stopActiveDesktopScreenShare().catch(() => {});
+    discardCapturesRef.current?.();
+    releaseNativeShare(roomRef.current);
     if (roomRef.current) {
       const r = roomRef.current;
       roomRef.current = null;
@@ -633,7 +682,7 @@ export function TytalkRoomPanel({
     onClose();
   };
 
-  const reportLeaveToServer = async () => {
+  const reportLeaveToServer = async (quiet = false) => {
     if (leftReportedRef.current) return;
     leftReportedRef.current = true;
     try {
@@ -653,7 +702,7 @@ export function TytalkRoomPanel({
         'leave_meeting',
         { meetingId: session.meetingId, roomId: session.roomId }
       );
-      if (res.result.autoEnded) {
+      if (!quiet && res.result.autoEnded) {
         onToast(
           l('所有参会人已离开，会议已自动结束', 'All participants left — meeting ended automatically')
         );
@@ -773,7 +822,7 @@ export function TytalkRoomPanel({
       if (st?.uid) {
         setPeerMediaStates((prev) => ({
           ...prev,
-          [st.uid]: { ...st, network: st.network ?? prev[st.uid]?.network },
+          [st.uid]: { ...st, reconnecting: prev[st.uid]?.reconnecting, network: st.network ?? prev[st.uid]?.network },
         }));
       }
       return;
@@ -851,54 +900,7 @@ export function TytalkRoomPanel({
     }
     if (topic === 'ws.reconnected') {
       void loadMeetingFiles();
-      void invokePluginAction<{
-        activeCount: number;
-        ended: boolean;
-        endReason?: string;
-        mediaStates?: RemoteMediaState[];
-        meetingPolicy?: NebulaMeetingPolicyView;
-      }>('official.rtc-tytalk', 'meeting_heartbeat', {
-        meetingId: session.meetingId,
-        uid: session.uid,
-      })
-        .then((res) => {
-          if (res.result.meetingPolicy) {
-            const mp = res.result.meetingPolicy;
-            setMeetingPolicy(mp);
-            if (mp.timerActive && typeof mp.remainingSec === 'number') {
-              if (mp.remainingSec <= 300 && mp.remainingSec > 60 && !warnedDurationRef.current.m5) {
-                warnedDurationRef.current.m5 = true;
-                onToast(
-                  l(
-                    '多人会议本次时长剩余不足 5 分钟，结束后可随时重开新会议继续',
-                    'Under 5 minutes left in this group session — start a new meeting anytime to continue'
-                  )
-                );
-              } else if (mp.remainingSec <= 60 && mp.remainingSec > 0 && !warnedDurationRef.current.m1) {
-                warnedDurationRef.current.m1 = true;
-                onToast(
-                  l(
-                    '多人会议将在 1 分钟内自动结束，结束后可重开新会议继续',
-                    'Group meeting will end in under 1 minute — start a new meeting to continue'
-                  ),
-                  'error'
-                );
-              }
-            }
-          }
-          if (res.result.ended) {
-            closeFromRemoteEnd(res.result.endReason);
-            return;
-          }
-          if (Array.isArray(res.result.mediaStates)) {
-            const next: Record<string, RemoteMediaState> = {};
-            for (const st of res.result.mediaStates) {
-              if (st?.uid) next[st.uid] = st;
-            }
-            setPeerMediaStates(next);
-          }
-        })
-        .catch(() => {});
+      beatRef.current?.();
       return;
     }
     if (
@@ -974,8 +976,13 @@ export function TytalkRoomPanel({
   useEffect(() => {
     const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
     // Keep server-side participant presence alive & detect remote end even if mobile WebSocket slept
+    let cancelled = false;
+    let sent = 0;
+    let received = 0;
     const beat = () => {
-      if (remoteClosedRef.current) return;
+      if (cancelled || remoteClosedRef.current || !canBeatRef.current?.()) return;
+      const sequence = ++sent;
+      const reconnecting = recoveryRef.current !== 'connected';
       const hbPromise = guestAccess
         ? fetch(
             resolveApiUrl(`/api/meet/public/${encodeURIComponent(guestAccess.shareToken)}/heartbeat`),
@@ -986,6 +993,7 @@ export function TytalkRoomPanel({
                 guestId: guestAccess.guestId,
                 uid: session.uid,
                 displayName: guestAccess.displayName,
+                reconnecting,
               }),
             }
           ).then(async (r) => ({
@@ -1004,11 +1012,14 @@ export function TytalkRoomPanel({
             mediaStates?: RemoteMediaState[];
             meetingPolicy?: NebulaMeetingPolicyView;
           }>('official.rtc-tytalk', 'meeting_heartbeat', {
+            reconnecting,
             meetingId: session.meetingId,
             uid: session.uid,
           });
       void hbPromise
         .then((res) => {
+          if (cancelled || remoteClosedRef.current || sequence <= received) return;
+          received = sequence;
           if (res.result.meetingPolicy) {
             const mp = res.result.meetingPolicy;
             setMeetingPolicy(mp);
@@ -1047,7 +1058,7 @@ export function TytalkRoomPanel({
         })
         .catch(() => {});
     };
-    beat();
+    beatRef.current = beat;
     const hbTimer = window.setInterval(beat, 3_000);
     const onResume = () => {
       if (document.visibilityState === 'visible') beat();
@@ -1082,6 +1093,8 @@ export function TytalkRoomPanel({
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onResume);
     return () => {
+      cancelled = true;
+      beatRef.current = null;
       window.clearInterval(timer);
       window.clearInterval(hbTimer);
       window.removeEventListener('beforeunload', onUnload);
@@ -1089,23 +1102,66 @@ export function TytalkRoomPanel({
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onResume);
     };
-  }, [session.roomId, session.meetingId]);
+  }, [session.roomId, session.meetingId, session.roomToken, joinAttempt]);
 
   useEffect(() => {
     let cancelled = false;
+    const routing = listenRouting();
     const room = new TytalkRoom({
+      fetch: routing.fetch,
       baseUrl: session.baseUrl,
       roomToken: session.roomToken,
       uid: session.uid,
       slotCount: session.slotCount || 8,
       iceServers: session.iceServers || [],
+      screenAudioVolume: 0.5,
+      screenAudioPlaybackVolume: remoteMusicVolume,
+      connectStuckTimeoutMs: 5500,
       autoReconnect: true,
+      reconnectMaxAttempts: 7,
     });
+    routing.bind(room);
     roomRef.current = room;
+    const isCurrent = () => !cancelled && !remoteClosedRef.current && roomRef.current === room;
+    // No lease renewal before a successful join. Initial failures may be retried
+    // within the same bounded window, never with the previous gesture's tracks.
+    const mic = claimGestureCapture(joinAttempt === 0 ? session.preAcquiredMicPromise : undefined);
+    const camera = claimGestureCapture(joinAttempt === 0 ? session.preAcquiredCamPromise : undefined);
+    const discardCaptures = () => { mic.release(); camera.release(); };
+    discardCapturesRef.current = discardCaptures;
+    if (!shouldAutoUnmuteMic) mic.release();
+    if (!shouldAutoStartCamera) camera.release();
+    if (!joinDeadlineRef.current) joinDeadlineRef.current = Date.now() + LISTEN_GRACE_MS;
+    let cameraToPublish: MediaStream | undefined;
+    recoveryRef.current = 'reconnecting';
+    setRecovery('reconnecting');
+    const fail = (auth: boolean) => {
+      if (cancelled || remoteClosedRef.current) return;
+      handleLeave(true);
+      onToast(auth
+        ? l('会议凭证已失效，请重新加入会议', 'Meeting credentials expired. Please rejoin the meeting.')
+        : l('音频连接超时或重试已用尽，请重新加入会议', 'Audio connection failed. Please rejoin the meeting.'), 'error');
+    };
+    const listener = watchTytalkListen(room, state => {
+      if (!isCurrent()) return;
+      recoveryRef.current = state;
+      setRecovery(state);
+      if (state !== 'offline') beatRef.current?.();
+    }, fail, joinDeadlineRef.current);
+    canBeatRef.current = () => isCurrent() && listener.canBeat();
+    room.addEventListener('reconnected', (ev) => {
+      if (!isCurrent()) return;
+      if ((ev as CustomEvent).detail.side === 'listen') {
+        setNodeId(room.listenNodeId);
+        setGrants(audioGrants(room.grants));
+        void room.unlockAudio().catch(() => {});
+      }
+    });
 
     room.addEventListener('slots', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ grants?: SlotGrant[] }>).detail;
-      setGrants(detail?.grants ?? []);
+      setGrants(audioGrants(detail?.grants));
       // Ensure remote <audio> playback is never left paused when a peer begins speaking
       void room.unlockAudio().catch(() => {});
     });
@@ -1116,12 +1172,18 @@ export function TytalkRoomPanel({
       syncLocalMicFromRoom(room);
     });
     room.addEventListener('cameraChange', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ active: boolean; stream?: MediaStream }>).detail;
+      if (detail?.active && detail.stream && detail.stream === cameraToPublish) camera.handOff();
       setCameraActive(Boolean(detail?.active));
       setLocalCamStream(detail?.active ? (detail.stream ?? null) : null);
     });
-    room.addEventListener('screenChange', (ev) => {
-      const detail = (ev as CustomEvent<{ active: boolean; hasAudio?: boolean; stream?: MediaStream }>).detail;
+    room.addEventListener('musicChange', ({ detail }) => {
+      if (isCurrent() && !detail.active) setScreenAudioActive(false);
+    });
+    room.addEventListener('screenChange', ({ detail }) => {
+      if (!isCurrent()) return;
+      if (!detail.active) releaseNativeShare(room);
       setScreenActive(Boolean(detail?.active));
       if (detail?.active) {
         setStageViewPreference('screen');
@@ -1134,24 +1196,28 @@ export function TytalkRoomPanel({
       setLocalScreenStream(detail?.active ? (detail.stream ?? null) : null);
     });
     room.addEventListener('videoReset', () => {
+      if (!isCurrent()) return;
       setRemoteStreams({});
       setVideoMeta([]);
     });
     room.addEventListener('videoTracks', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ tracks?: VideoTrackInfo[] }>).detail;
       // CRITICAL: NEVER prune `remoteStreams` here!
       // TyTalk SFU allocates permanent virtual recvonly video slots (vslot_0..vslot_4) once at
       // `subscribeVideo()` time and reuses them for future cameras & screen shares without re-firing `ontrack`.
       // `videoMeta` alone controls which slots are currently visible; `remoteStreams` only resets on `videoReset`.
-      setVideoMeta(detail?.tracks ?? []);
+      setVideoMeta(videoTracks(detail?.tracks));
     });
     room.addEventListener('videoTrack', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ slot: number; stream: MediaStream }>).detail;
-      if (detail && detail.stream) {
+      if (detail?.stream && Number.isSafeInteger(detail.slot) && detail.slot >= 0 && typeof detail.stream.getVideoTracks === 'function') {
         setRemoteStreams((prev) => ({ ...prev, [detail.slot]: detail.stream }));
       }
     });
     room.addEventListener('stats', (ev) => {
+      if (!isCurrent()) return;
       setStats((ev as CustomEvent<RoomStats>).detail);
     });
     room.addEventListener('ended', (ev) => {
@@ -1160,6 +1226,7 @@ export function TytalkRoomPanel({
       closeFromRemoteEnd(detail?.reason);
     });
     room.addEventListener('publishGrantRevoked', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ uid?: string }>).detail;
       if (detail?.uid && detail.uid === session.uid) {
         syncLocalMicFromRoom(room);
@@ -1170,8 +1237,9 @@ export function TytalkRoomPanel({
       }
     });
     room.addEventListener('error', (ev) => {
+      if (!isCurrent()) return;
       const detail = (ev as CustomEvent<{ side?: string; status?: number; message?: string }>).detail;
-      if (detail?.status === 401 || detail?.status === 403) {
+      if (detail?.side !== 'listen' && isListenAuthError(detail)) {
         syncLocalMicFromRoom(room);
         onToast(
           l(
@@ -1186,101 +1254,84 @@ export function TytalkRoomPanel({
     (async () => {
       try {
         await room.unlockAudio().catch(() => {});
+        if (!isCurrent()) return;
         const joined = await room.join();
-        if (cancelled) {
-          await room.leave();
-          return;
-        }
+        if (!isCurrent() || !listener.joined()) return;
+        joinDeadlineRef.current = 0;
         setNodeId(joined.node_id || '');
         setStatus('connected');
+        if (recoveryRef.current !== 'connected') beatRef.current?.();
         // Subscribe to video signaling in parallel so audio startup is NEVER delayed by video ICE!
         void room.subscribeVideo({ videoSlots: 5 }).catch(() => {});
 
         if (shouldAutoUnmuteMic) {
-          let preMicStream: MediaStream | null = null;
           try {
-            if (session.preAcquiredMicPromise) {
-              const pre = await session.preAcquiredMicPromise;
-              if (cancelled) {
-                stopStreamTracks(pre.stream);
-                return;
-              }
-              if (pre.stream) {
-                preMicStream = pre.stream;
-              } else if (pre.error) {
-                throw pre.error;
-              }
-            }
-            await room.startSpeaking(preMicStream ? { stream: preMicStream } : undefined);
-            preMicStream = null;
-            if (!cancelled) {
-              setMediaAlert((cur) => (cur?.kind === 'microphone' ? null : cur));
-              syncLocalMicFromRoom(room, true);
-            }
+            const stream = await mic.stream();
+            if (!isCurrent()) return;
+            await room.startSpeaking(stream ? { stream } : undefined);
+            if (!isCurrent()) return;
+            if (stream && room.micStream === stream) mic.handOff();
+            else mic.release();
+            setMediaAlert((cur) => (cur?.kind === 'microphone' ? null : cur));
+            syncLocalMicFromRoom(room, true);
           } catch (micErr) {
-            stopStreamTracks(preMicStream);
-            if (!cancelled) {
-              syncLocalMicFromRoom(room, true);
-              const classified = classifyMediaError(micErr, 'microphone', l);
-              setMediaAlert({ kind: 'microphone', info: classified });
-              onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
-            }
+            mic.release();
+            if (!isCurrent()) return;
+            syncLocalMicFromRoom(room, true);
+            const classified = classifyMediaError(micErr, 'microphone', l);
+            setMediaAlert({ kind: 'microphone', info: classified });
+            onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
           }
         } else {
-          // Shared group meeting / manual join: release any unused pre-captured mic & stay muted
-          void session.preAcquiredMicPromise?.then((r) => stopStreamTracks(r.stream));
           syncLocalMicFromRoom(room, true);
         }
 
-        if (!cancelled && shouldAutoStartCamera) {
-          let preCamStream: MediaStream | null = null;
+        if (isCurrent() && shouldAutoStartCamera) {
           try {
-            if (session.preAcquiredCamPromise) {
-              const pre = await session.preAcquiredCamPromise;
-              if (cancelled) {
-                stopStreamTracks(pre.stream);
-                return;
-              }
-              if (pre.stream) {
-                preCamStream = pre.stream;
-              } else if (pre.error) {
-                throw pre.error;
-              }
+            const stream = await camera.stream();
+            if (!isCurrent()) return;
+            if (room.cameraActive) {
+              camera.release();
+              return;
             }
-            await room.startCamera(
-              preCamStream ? { stream: preCamStream, simulcast: true } : { simulcast: true }
-            );
-            preCamStream = null;
-            if (!cancelled) {
-              setMediaAlert((cur) => (cur?.kind === 'camera' ? null : cur));
-            }
+            cameraToPublish = stream;
+            await room.startCamera(stream ? { stream, takeOwnership: true, simulcast: true } : { simulcast: true });
+            if (!isCurrent()) return;
+            // A concurrent manual start may have won without taking this stream.
+            camera.release();
+            setMediaAlert((cur) => (cur?.kind === 'camera' ? null : cur));
           } catch (camErr) {
-            stopStreamTracks(preCamStream);
-            if (!cancelled) {
-              const classified = classifyMediaError(camErr, 'camera', l);
-              setMediaAlert((cur) => cur ?? { kind: 'camera', info: classified });
-              onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
-            }
+            camera.release();
+            if (!isCurrent()) return;
+            const classified = classifyMediaError(camErr, 'camera', l);
+            setMediaAlert((cur) => cur ?? { kind: 'camera', info: classified });
+            onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
           }
-        } else {
-          void session.preAcquiredCamPromise?.then((r) => stopStreamTracks(r.stream));
         }
       } catch (err) {
-        if (!cancelled) {
-          setStatus('error');
-          setErrorMsg(err instanceof Error ? err.message : String(err));
-        }
+        if (!isCurrent()) return;
+        if (isListenAuthError(err)) return fail(true);
+        discardCaptures();
+        roomRef.current = null;
+        void room.leave().catch(() => {});
+        setStatus('error');
+        setErrorMsg(err instanceof Error ? err.message : String(err));
       }
     })();
 
     return () => {
       cancelled = true;
-      roomRef.current = null;
-      void stopActiveAndroidScreenShare().catch(() => {});
-    void stopActiveDesktopScreenShare().catch(() => {});
-      void room.leave().catch(() => {});
+      listener.stop();
+      canBeatRef.current = null;
+      discardCapturesRef.current = null;
+      discardCaptures();
+      releaseNativeShare(room);
+      if (roomRef.current === room) {
+        roomRef.current = null;
+        void room.leave().catch(() => {});
+      }
     };
-  }, [session.roomToken, session.roomId, session.baseUrl]);
+  }, [session.roomToken, session.roomId, session.baseUrl, joinAttempt]);
 
   // Unified Mic Button: 1-click turn on mic or instant mute/unmute, always synced to real SDK track state
   const handleToggleMic = async () => {
@@ -1289,6 +1340,7 @@ export function TytalkRoomPanel({
     setBusyAction('mic');
     try {
       await room.unlockAudio().catch(() => {});
+      if (roomRef.current !== room) return;
       if (!room.speaking) {
         await room.startSpeaking();
       } else {
@@ -1297,6 +1349,7 @@ export function TytalkRoomPanel({
       setMediaAlert((cur) => (cur?.kind === 'microphone' ? null : cur));
       syncLocalMicFromRoom(room);
     } catch (err) {
+      if (roomRef.current !== room) return;
       syncLocalMicFromRoom(room, true);
       const classified = classifyMediaError(err, 'microphone', l);
       setMediaAlert({ kind: 'microphone', info: classified });
@@ -1318,6 +1371,7 @@ export function TytalkRoomPanel({
         await room.stopCamera();
       }
     } catch (err) {
+      if (roomRef.current !== room) return;
       const classified = classifyMediaError(err, 'camera', l);
       setMediaAlert({ kind: 'camera', info: classified });
       onToast(l(`${classified.title}：${classified.detail}`, `${classified.title}: ${classified.detail}`), 'error');
@@ -1361,9 +1415,10 @@ export function TytalkRoomPanel({
     }
     setBusyAction('screen');
     try {
-      await room.stopScreenShare();
-      await stopActiveAndroidScreenShare();
-      await stopActiveDesktopScreenShare();
+      // End OS capture immediately, not after a possibly slow unpublish request.
+      const stopped = room.stopScreenShare();
+      releaseNativeShare(room);
+      await stopped;
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1376,13 +1431,13 @@ export function TytalkRoomPanel({
     setScreenAudioGain(clamped);
     setActiveAndroidScreenAudioGain(clamped);
     setActiveDesktopScreenAudioGain(clamped);
-    roomRef.current?.setScreenAudioGain(clamped);
+    roomRef.current?.setScreenAudioVolume(clamped);
   };
 
   const handleUpdateRemoteMusicVolume = (nextVol: number) => {
     const clamped = Math.max(0, Math.min(1, nextVol));
     setRemoteMusicVolume(clamped);
-    roomRef.current?.setRemoteMusicVolume(clamped);
+    roomRef.current?.setScreenAudioPlaybackVolume(clamped);
   };
 
   const handleRefreshRemoteVideo = async () => {
@@ -1391,7 +1446,7 @@ export function TytalkRoomPanel({
     setRefreshingVideo(true);
     try {
       await room.refreshVideo();
-      onToast(l('已刷新画面关键帧', 'Refreshed video stream'));
+      onToast(l('已刷新视频订阅', 'Refreshed video stream'));
     } catch {
       // ignore transient reconnect errors
     } finally {
@@ -1401,99 +1456,81 @@ export function TytalkRoomPanel({
 
   const handleConfirmScreenShare = async (selection: ScreenShareSelection) => {
     const room = roomRef.current;
-    if (!room || status !== 'connected') return;
+    if (!room || status !== 'connected' || room.screenActive || nativeShareRef.current) return;
+    const desktop = !selection.useSystemFallback && selection.desktopSource;
+    const android = !desktop && isAndroidNativeApp();
+    const session: { room: TytalkRoom; stop?: () => Promise<void> } = { room };
+    const controller = new AbortController();
+    let publishing = false;
+    const isCurrent = () => roomRef.current === room && !remoteClosedRef.current;
     setBusyAction('screen');
     try {
-      if (selection.desktopSource && !selection.useSystemFallback) {
-        const nativeDesktop = await startDesktopNativeScreenShare({
-          source: selection.desktopSource,
+      let native;
+      if (desktop || android) {
+        if (android && !hasAndroidNativeScreenShare()) {
+          throw new Error(l(
+            '当前 Android 客户端版本暂未包含原生屏幕共享插件，请在「设置 → 检查更新」更新至最新版本后重试',
+            'Please update your Android app to the latest version for native screen sharing'
+          ));
+        }
+        if (android) session.stop = async () => controller.abort();
+        nativeShareRef.current = session;
+        const capture = {
           mode: selection.mode,
           shareAudio: selection.shareAudio,
           onStopped: () => {
-            if (roomRef.current?.screenActive) {
-              void roomRef.current.stopScreenShare().catch(() => {});
-            }
+            if (!isCurrent() || nativeShareRef.current !== session) return;
+            nativeShareRef.current = null;
+            if (publishing) void room.stopScreenShare().catch(() => {});
           },
-        });
-        try {
-          const res = (await room.startScreenShare({
-            stream: nativeDesktop.stream,
-            audioStream: nativeDesktop.audioStream,
-            shareAudio: nativeDesktop.hasAudio,
-            mode: selection.mode,
-          })) as { hasAudio?: boolean };
-          setShowScreenPicker(false);
-          onToast(
-            res?.hasAudio
-              ? l(
-                  `正在共享「${selection.desktopSource.title}」（含电脑声音）`,
-                  `Sharing "${selection.desktopSource.title}" with audio`
-                )
-              : l(
-                  `正在共享「${selection.desktopSource.title}」`,
-                  `Sharing "${selection.desktopSource.title}"`
-                )
-          );
-        } catch (pubErr) {
-          await nativeDesktop.stop().catch(() => {});
-          throw pubErr;
+        };
+        native = desktop
+          ? await startDesktopNativeScreenShare({ ...capture, source: desktop })
+          : await startAndroidNativeScreenShare({ ...capture, signal: controller.signal });
+        session.stop = native.stop;
+        if (!isCurrent() || nativeShareRef.current !== session) {
+          await native.stop().catch(() => {});
+          return;
         }
-      } else if (isAndroidNativeApp()) {
-        if (!hasAndroidNativeScreenShare()) {
-          throw new Error(
-            l(
-              '当前 Android 客户端版本暂未包含原生屏幕共享插件，请在「设置 → 检查更新」更新至最新版本后重试',
-              'Please update your Android app to the latest version for native screen sharing'
-            )
-          );
-        }
-        const nativeShare = await startAndroidNativeScreenShare({
-          mode: selection.mode,
-          shareAudio: selection.shareAudio,
-          onStopped: () => {
-            if (roomRef.current?.screenActive) {
-              void roomRef.current.stopScreenShare().catch(() => {});
-            }
-          },
-        });
-        try {
-          const res = (await room.startScreenShare({
-            stream: nativeShare.stream,
-            audioStream: nativeShare.audioStream,
-            shareAudio: nativeShare.hasAudio,
-            mode: selection.mode,
-          })) as { hasAudio?: boolean };
-          setShowScreenPicker(false);
-          onToast(
-            res?.hasAudio
-              ? l('正在共享您的手机屏幕（含应用声音，支持横竖屏自适应）', 'Sharing Android screen with audio')
-              : l('正在共享您的手机屏幕（支持横竖屏自适应）', 'Sharing your Android screen')
-          );
-        } catch (pubErr) {
-          await nativeShare.stop().catch(() => {});
-          throw pubErr;
-        }
+      }
+      // Without a native bridge this call must stay in the click gesture.
+      publishing = true;
+      const res = await room.startScreenShare({
+        mode: selection.mode,
+        stream: native?.stream,
+        audioStream: native?.audioStream,
+        audio: selection.shareAudio && (!native || native.hasAudio),
+        audioVolume: 0.5,
+      });
+      if (!isCurrent() || !room.screenActive) return;
+      setShowScreenPicker(false);
+      if (selection.shareAudio && !res.hasAudio) {
+        onToast(l('正在共享画面，未共享声音。请检查系统授权或伴音占用。',
+          'Video only. Check audio permissions or an existing music stream.'), 'error');
+      } else if (desktop) {
+        onToast(res.hasAudio
+          ? l(`正在共享「${desktop.title}」（含电脑声音）`, `Sharing "${desktop.title}" with audio`)
+          : l(`正在共享「${desktop.title}」`, `Sharing "${desktop.title}"`));
+      } else if (android) {
+        onToast(res.hasAudio
+          ? l('正在共享您的手机屏幕（含应用声音，支持横竖屏自适应）', 'Sharing Android screen with audio')
+          : l('正在共享您的手机屏幕（支持横竖屏自适应）', 'Sharing Android screen'));
       } else {
-        const res = (await room.startScreenShare({
-          mode: selection.mode,
-          audio: selection.shareAudio,
-          shareAudio: selection.shareAudio,
-        })) as { hasAudio?: boolean };
-        setShowScreenPicker(false);
-        onToast(
-          res?.hasAudio
-            ? l('正在共享您的屏幕（含系统/标签页声音）', 'Sharing screen with audio')
-            : l('正在共享您的屏幕', 'Sharing your screen')
-        );
+        onToast(res.hasAudio
+          ? l('正在共享您的屏幕（含系统/标签页声音）', 'Sharing screen with audio')
+          : l('正在共享您的屏幕', 'Sharing your screen'));
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error');
+      if (nativeShareRef.current === session) releaseNativeShare(room);
+      if (isCurrent() && !(err instanceof Error && err.name === 'AbortError')) {
+        onToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      if (isCurrent()) setBusyAction(null);
     }
   };
 
-  const handleLeave = () => {
+  const handleLeave = (quiet = false) => {
     if (remoteClosedRef.current) {
       onClose();
       return;
@@ -1503,12 +1540,12 @@ export function TytalkRoomPanel({
     // Close overlay instantaneously (0ms) so mobile/Android users can NEVER get trapped by slow network/AudioContext!
     const room = roomRef.current;
     roomRef.current = null;
-    void stopActiveAndroidScreenShare().catch(() => {});
-    void stopActiveDesktopScreenShare().catch(() => {});
+    discardCapturesRef.current?.();
+    releaseNativeShare(room);
     if (room) {
       void room.leave().catch(() => {});
     }
-    void reportLeaveToServer();
+    void reportLeaveToServer(quiet);
     onClose();
   };
 
@@ -1522,8 +1559,8 @@ export function TytalkRoomPanel({
     setShowLeaveMenu(false);
     const room = roomRef.current;
     roomRef.current = null;
-    void stopActiveAndroidScreenShare().catch(() => {});
-    void stopActiveDesktopScreenShare().catch(() => {});
+    discardCapturesRef.current?.();
+    releaseNativeShare(room);
     if (room) {
       void room.leave().catch(() => {});
     }
@@ -1732,8 +1769,17 @@ export function TytalkRoomPanel({
       }
     }
 
+    for (const peer of map.values()) {
+      peer.reconnecting = peer.isSelf ? recovery !== 'connected' : peerMediaStates[peer.uid]?.reconnecting;
+      if (peer.reconnecting) {
+        peer.network = undefined;
+        peer.audioActive = false;
+        peer.audioLevel = 0;
+      }
+    }
     return [...map.values()];
   }, [
+    recovery,
     session.uid,
     session.role,
     currentUserId,
@@ -1822,6 +1868,17 @@ export function TytalkRoomPanel({
       participants.length <= 2 &&
       !callInvites.some((i) => i.status === 'ringing'));
 
+  const interruptedPeers = participants.filter(p => !p.isSelf && p.reconnecting);
+  const recoveryNotice = status === 'error'
+    ? l('入会失败，请尽快重试', 'Could not join. Retry now.')
+    : status === 'connecting' ? l('正在加入会议…', 'Joining…')
+    : recovery === 'offline' ? l('网络已断开，等待网络恢复', 'Offline — waiting for network')
+    : recovery === 'reconnecting' ? l('正在重新连接音视频…', 'Reconnecting media…')
+    : interruptedPeers.length
+      ? l(`${interruptedPeers.map(p => p.displayName).join('、')} 网络中断，正在重连`,
+          `${interruptedPeers.map(p => p.displayName).join(', ')} disconnected, reconnecting`)
+      : '';
+
   // ==================== Floating Mini Capsule (Minimized Mode) ====================
   if (minimized) {
     return (
@@ -1853,7 +1910,7 @@ export function TytalkRoomPanel({
               <span className="text-xs font-semibold text-white truncate">{localizeText(session.roomName)}</span>
             </div>
             <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-              {formatDuration(elapsedSec)} · {l(`${participants.length} 人在线`, `${participants.length} online`)}
+              {recoveryNotice || `${formatDuration(elapsedSec)} · ${l(`${participants.length} 人在线`, `${participants.length} online`)}`}
               {selfNetwork?.rttMs != null ? ` · ${Math.round(selfNetwork.rttMs)}ms` : ''}
             </div>
           </div>
@@ -1937,7 +1994,7 @@ export function TytalkRoomPanel({
             </div>
             {size !== 'strip' && (
               <div className="text-xs text-slate-400">
-                {p.isSelf && !isMicOn
+                {p.reconnecting ? l('正在重连…', 'Reconnecting…') : p.isSelf && !isMicOn
                   ? l('已静音 · 点击下方麦克风发言', 'Muted · Click mic below to speak')
                   : !p.isSelf && p.micMuted
                     ? l('对方已静音', 'Muted')
@@ -1949,6 +2006,11 @@ export function TytalkRoomPanel({
           </div>
         )}
 
+        {p.reconnecting && (
+          <span className="absolute top-2 left-2 z-10 rounded-lg bg-amber-950/95 px-2 py-1 text-xs text-amber-100">
+            {l('网络中断 · 重连中', 'Disconnected · Reconnecting')}
+          </span>
+        )}
         {/* Top-right hover controls: Pin & ABR quality */}
         <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
           {p.cameraTrack && (
@@ -2334,6 +2396,14 @@ export function TytalkRoomPanel({
         </div>
       </header>
 
+      <div className="flex items-center justify-between gap-2 px-3 py-1 bg-slate-950/80 text-xs shrink-0">
+        <span role="status" title={recoveryNotice} className="min-w-0 truncate text-amber-300">{recoveryNotice}</span>
+        <button type="button" onClick={() => void reconnectNow()} disabled={manualRetry || status === 'connecting'}
+          className="shrink-0 inline-flex gap-1.5 items-center rounded-lg bg-slate-800 px-3 py-2 text-slate-100 hover:bg-slate-700 disabled:opacity-60">
+          <RefreshCw className={`w-3.5 h-3.5 ${manualRetry ? 'animate-spin' : ''}`} />
+          {manualRetry ? l('正在重连…', 'Reconnecting…') : l('立即重连', 'Reconnect now')}
+        </button>
+      </div>
       {/* Main Content Stage + Optional Participants Sidebar */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <div className="flex-1 flex flex-col min-w-0 p-5 overflow-y-auto">
@@ -2718,7 +2788,7 @@ export function TytalkRoomPanel({
                         {p.isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
                       </div>
                       <div className="text-[10px] text-slate-500">
-                        {p.cameraStream
+                        {p.reconnecting ? l('正在重连…', 'Reconnecting…') : p.cameraStream
                           ? l('视频已开启', 'Camera on')
                           : p.audioActive
                             ? l('语音在线', 'Audio on')
@@ -3006,7 +3076,7 @@ export function TytalkRoomPanel({
             </button>
             <button
               type="button"
-              onClick={handleLeave}
+              onClick={() => handleLeave()}
               className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer transition"
             >
               {l('仅离开会议', 'Leave Only')}

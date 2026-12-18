@@ -25,6 +25,7 @@ import {
   useDesktopUpdater,
 } from '../lib/desktop-updater';
 import { ReleaseNotesSummary } from './ReleaseNotesSummary';
+import { PLAY_BUILD } from '../lib/distribution';
 
 /**
  * Compact inline version & auto-update strip embedded inside pre-login gates
@@ -32,6 +33,12 @@ import { ReleaseNotesSummary } from './ReleaseNotesSummary';
  * check, download, verify, and install client updates right from the login page.
  */
 export function ClientUpdateStrip() {
+  return PLAY_BUILD
+    ? <div className="text-center text-xs text-slate-400">NebulaLoom {CLIENT_VERSION_TAG} · Google Play</div>
+    : <DirectUpdateStrip />;
+}
+
+function DirectUpdateStrip() {
   const { locale, brandName, l } = useI18n();
   const updater = useDesktopUpdater();
 

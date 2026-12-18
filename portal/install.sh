@@ -4,7 +4,7 @@
 # Recommended verifiable usage (download, inspect, then execute):
 #   curl -fsSL https://nebulaloom.com/install.sh -o install-nebulaloom.sh
 #   less install-nebulaloom.sh
-#   sudo bash install-nebulaloom.sh --version v2.10.2
+#   sudo bash install-nebulaloom.sh --version v2.10.3
 #
 # All remaining arguments (e.g. --dir, --port, --bind, --auth-mode, --domain, --offline-tar, --dry-run)
 # are forwarded verbatim to the verified release bundle's install-selfhost.sh.
@@ -12,7 +12,7 @@ set -euo pipefail
 umask 077
 
 REPO="${NEBULALOOM_RELEASE_REPO:-nebulaloom/nebulaloom}"
-VERSION_TAG="${NEBULALOOM_RELEASE_TAG:-v2.10.2}"
+VERSION_TAG="${NEBULALOOM_RELEASE_TAG:-v2.10.3}"
 RELEASE_BASE_URL="${NEBULALOOM_RELEASE_BASE_URL:-}"
 LOCAL_BUNDLE=""
 LOCAL_BUNDLE_SHA256=""
@@ -24,7 +24,7 @@ usage() {
 Usage: install.sh [bootstrap options] [install-selfhost.sh options]
 
 Bootstrap options:
-  --version <vX.Y.Z>             Release tag to install (default: v2.10.2)
+  --version <vX.Y.Z>             Release tag to install (default: v2.10.3)
   --bundle <path.tar.gz>         Use a pre-downloaded Lite installer bundle (Compose + scripts only;
                                  does NOT include Docker image — combine with --offline-tar for air-gapped install)
   --bundle-sha256 <64-hex>       Trusted SHA-256 digest (required with --bundle; also optional pin for mirrors)
@@ -59,7 +59,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ ! "$VERSION_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
-  echo "ERROR: Invalid --version '${VERSION_TAG}' (expected concrete release tag like v2.10.2)." >&2
+  echo "ERROR: Invalid --version '${VERSION_TAG}' (expected concrete release tag like v2.10.3)." >&2
   exit 2
 fi
 

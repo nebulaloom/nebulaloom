@@ -1,3 +1,5 @@
+import { PLAY_BUILD } from './distribution';
+
 export interface ServerProfile {
   id: string;
   name: string;
@@ -82,7 +84,7 @@ export function normalizeServerUrl(raw: string): string {
       /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|\[::1\])/i.test(
         candidate
       );
-    candidate = `${isLocalOrLan ? 'http' : 'https'}://${candidate}`;
+    candidate = `${isLocalOrLan && !PLAY_BUILD ? 'http' : 'https'}://${candidate}`;
   }
   try {
     const parsed = new URL(candidate);
@@ -185,7 +187,7 @@ export function getActiveServerId(): string | null {
 export function getActiveServerProfile(): ServerProfile | null {
   const id = getActiveServerId();
   if (!id) return null;
-  return listServerProfiles().find((p) => p.id === id) ?? null;
+  return listServerProfiles().find((p) => p.id === id && (!PLAY_BUILD || /^https:\/\//i.test(p.url))) ?? null;
 }
 
 export function setActiveServerId(id: string | null): void {
@@ -216,6 +218,7 @@ export function saveServerProfile(input: {
   clientUpdateBaseUrls?: string[] | null;
 }): ServerProfile {
   const normalizedUrl = normalizeServerUrl(input.url);
+  if (PLAY_BUILD && !/^https:\/\//i.test(normalizedUrl)) throw new Error('Google Play requires HTTPS');
   if (!normalizedUrl) {
     throw new Error('Server URL cannot be empty');
   }
@@ -371,6 +374,7 @@ export function resolveMediaUrl(path: string): string {
 
 export async function probeServerHealth(rawUrl: string): Promise<ServerHealthInfo> {
   const normalized = normalizeServerUrl(rawUrl);
+  if (PLAY_BUILD && !/^https:\/\//i.test(normalized)) throw new Error('Google Play requires HTTPS');
   if (!normalized) {
     throw new Error('Please enter a valid NebulaLoom server URL');
   }

@@ -19,6 +19,7 @@ import {
   startGestureCameraCapture,
   startGestureMicCapture,
 } from '../lib/media-permissions';
+import { claimGestureCapture } from '../lib/tytalk-recovery';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { NebulaLoomLogo } from '../components/NebulaLoomLogo';
@@ -88,6 +89,7 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
   const [shareOpen, setShareOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const pendingJoinRef = useRef<AbortController | null>(null);
 
   const showToast = (msg: string, tone: 'info' | 'error' = 'info') => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -122,15 +124,24 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
   };
 
   useEffect(() => {
+    setJoining(false);
     void loadMeetingInfo();
     return () => {
+      pendingJoinRef.current?.abort();
+      pendingJoinRef.current = null;
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, [token]);
 
+  // A successful HTTP response only schedules a render. Keep the captures guarded
+  // until the room has mounted and claimed the same promises in its own effect.
+  useEffect(() => {
+    if (activeGuest && (activeP2pSession || activeTytalkSession)) pendingJoinRef.current = null;
+  }, [activeGuest, activeP2pSession, activeTytalkSession]);
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!info || info.status !== 'active' || !info.publicJoinEnabled) return;
+    if (pendingJoinRef.current || !info || info.status !== 'active' || !info.publicJoinEnabled) return;
     const cleanName = displayName.trim() || l('Chrome 访客', 'Chrome Guest');
     try {
       window.localStorage.setItem(GUEST_NAME_KEY, cleanName);
@@ -138,17 +149,21 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
       // ignore
     }
 
-    // Preserve live user click gesture for browser mic/camera permissions when enabled
-    const preAcquiredMicPromise = micOn ? startGestureMicCapture() : undefined;
-    const preAcquiredCamPromise = cameraOn ? startGestureCameraCapture() : undefined;
-
+    const attempt = new AbortController();
+    pendingJoinRef.current = attempt;
     setJoining(true);
     try {
+      // Preserve the click gesture, and guard each result before starting the next request.
+      const preAcquiredMicPromise = micOn ? startGestureMicCapture() : undefined;
+      attempt.signal.addEventListener('abort', claimGestureCapture(preAcquiredMicPromise).release);
+      const preAcquiredCamPromise = cameraOn ? startGestureCameraCapture() : undefined;
+      attempt.signal.addEventListener('abort', claimGestureCapture(preAcquiredCamPromise).release);
       const guestId = getOrCreateGuestId();
       const res = await fetch(
         resolveApiUrl(`/api/meet/public/${encodeURIComponent(token)}/join`),
         {
           method: 'POST',
+          signal: attempt.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             displayName: cleanName,
@@ -159,14 +174,17 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
         }
       );
       const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
         providerPluginId?: 'official.rtc-tytalk' | 'official.rtc-p2p';
         guestId?: string;
         displayName?: string;
         session?: TytalkJoinSession | P2pJoinSession;
         error?: string;
       };
-      if (!res.ok || !data.session) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+      if (attempt.signal.aborted) return;
+      if (!res.ok || data.ok === false || data.error || !data.session) {
+        const fallback = res.ok ? l('无法加入该会议', 'Unable to join meeting') : `HTTP ${res.status}`;
+        throw new Error(data.error || fallback);
       }
       setLeftNotice(false);
       setActiveGuest({
@@ -192,11 +210,13 @@ export function PublicMeetingJoinView({ token }: { token: string }) {
         });
       }
     } catch (err) {
+      if (attempt.signal.aborted) return;
+      attempt.abort();
+      pendingJoinRef.current = null;
       showToast(err instanceof Error ? err.message : String(err), 'error');
       void loadMeetingInfo();
-    } finally {
-      setJoining(false);
     }
+    setJoining(false);
   };
 
   return (

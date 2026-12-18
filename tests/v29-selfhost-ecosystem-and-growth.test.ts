@@ -1080,7 +1080,8 @@ describe('v2.9.0 Self-Host Lite, Plugin Safe Exit, Data Sovereignty & Growth Met
     expect(syncedPortal).toContain('nebulaloom-image-v2.9.5-linux-amd64.tar');
     expect(syncedPortal).toContain("const DEFAULT_TAG = 'v2.9.5'");
     expect(syncedPortal).toContain('ghcr.io/nebulaloom/nebulaloom:v2.9.X'); // future upgrade placeholder preserved!
-    expect(syncedPortal).toContain('./nebulaloom-image-v2.9.X-linux-amd64.tar');
+    expect(syncedPortal).toContain('$PWD/nebulaloom-image-v2.9.X-linux-amd64.tar');
+    expect(syncedPortal).toContain('docker pull ghcr.io/nebulaloom/nebulaloom:v2.9.X');
     expect(readFileSync(join(syncTmp, 'scripts/install.sh')).equals(readFileSync(join(syncTmp, 'portal/install.sh')))).toBe(true);
     // Re-syncing 2.9.5 is idempotent
     const snap295 = Object.fromEntries(syncFiles.map((f) => [f, readFileSync(join(syncTmp, f), 'utf8')]));

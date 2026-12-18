@@ -241,6 +241,7 @@ export class RealtimeEventJournal {
     workspaceId: string;
     userId: string;
     afterEventSeq: number;
+    replayFirstWake?: boolean;
     limit?: number;
   }): Promise<RealtimeReplayResult> {
     const limit = Math.min(500, Math.max(1, Math.floor(params.limit ?? 200)));
@@ -266,7 +267,7 @@ export class RealtimeEventJournal {
       this.earliestPersistedSeq > 0 ? this.earliestPersistedSeq : this.earliestMemorySeq;
 
     // First-time connection (cursor = 0): bookmark current head without replaying entire history
-    if (afterSeq === 0) {
+    if (afterSeq === 0 && !params.replayFirstWake) {
       return {
         events: [],
         latestSeq: this.latestSeq,

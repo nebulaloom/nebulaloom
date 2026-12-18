@@ -3,13 +3,14 @@ name: Release Desktop & Mobile Clients
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to publish (e.g. v0.1.0)'
-        required: false
-        default: 'v0.1.0'
+        description: 'Select the SAME existing tag under Run workflow (not a branch)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -22,7 +23,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-tag:
+    name: Validate release tag and version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require the exact immutable tag, never a branch build
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]
+          [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$REQUESTED_TAG" == "$GITHUB_REF_NAME" ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          node scripts/android-version-code.mjs "$GITHUB_REF_NAME"
+
   build-desktop:
+    needs: check-tag
     name: Desktop (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -91,9 +113,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           VERSION="${TAG#v}"
           echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
@@ -104,10 +123,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $TAG = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release_tag }}" -ne "") {
-            $TAG = "${{ inputs.release_tag }}"
-          }
+          $TAG = $env:GITHUB_REF_NAME
           $VERSION = $TAG -replace '^v', ''
           "NEBULALOOM_RELEASE_VERSION=$VERSION" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NEBULALOOM_BUILD_COMMIT=$($env:GITHUB_SHA.Substring(0,7))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -202,9 +218,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           mkdir -p release-assets
 
           if [[ "${{ matrix.id }}" == "macos-all" ]]; then
@@ -244,10 +257,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $TAG = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release_tag }}" -ne "") {
-            $TAG = "${{ inputs.release_tag }}"
-          }
+          $TAG = $env:GITHUB_REF_NAME
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $bundleDir = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           if (-not (Test-Path $bundleDir)) {
@@ -276,6 +286,9 @@ jobs:
           if-no-files-found: error
 
   build-android:
+    needs: check-tag
+    env:
+      NEBULALOOM_ANDROID_DISTRIBUTION: direct
     name: Mobile (Android APK)
     runs-on: ubuntu-latest
 
@@ -321,9 +334,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           VERSION="${TAG#v}"
           echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
@@ -334,65 +344,33 @@ jobs:
           pnpm --filter @nebulaloom/web build
           pnpm --filter @nebulaloom/mobile sync:android
 
-      - name: Prepare Android signing keystore
+      - name: Build and verify signed direct APK (no temporary signing fallback)
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.NEBULALOOM_ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.NEBULALOOM_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.NEBULALOOM_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.NEBULALOOM_KEY_PASSWORD }}
+          NEBULALOOM_KEYSTORE_PASSWORD: ${{ secrets.NEBULALOOM_KEYSTORE_PASSWORD }}
+          NEBULALOOM_KEY_ALIAS: ${{ secrets.NEBULALOOM_KEY_ALIAS }}
+          NEBULALOOM_KEY_PASSWORD: ${{ secrets.NEBULALOOM_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          KEYSTORE_FILE="$RUNNER_TEMP/nebulaloom-release.keystore"
-          if [[ -n "$KEYSTORE_B64" ]]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "Using permanent NebulaLoom Android release keystore:"
-            keytool -list -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASS" | head -n 8 || true
-            echo "NEBULALOOM_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEY_ALIAS=${KEY_ALIAS:-nebulaloom}" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
-          else
-            # Generate an installable community release keystore so users can install the APK directly
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -alias nebulaloom \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass nebulaloom-release \
-              -keypass nebulaloom-release \
-              -dname "CN=NebulaLoom Community, OU=Clients, O=NebulaLoom, L=Guangzhou, ST=GD, C=CN"
-            echo "NEBULALOOM_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEYSTORE_PASSWORD=nebulaloom-release" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEY_ALIAS=nebulaloom" >> "$GITHUB_ENV"
-            echo "NEBULALOOM_KEY_PASSWORD=nebulaloom-release" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build signed Android Release APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
+          : "${KEYSTORE_B64:?Missing Android signing key}" "${NEBULALOOM_KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${NEBULALOOM_KEY_ALIAS:?Missing Android alias}" "${NEBULALOOM_KEY_PASSWORD:?Missing key password}"
+          export NEBULALOOM_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/direct-signing.XXXXXX")"
+          trap 'rm -f "$NEBULALOOM_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$NEBULALOOM_KEYSTORE_PATH"
+          unset KEYSTORE_B64
+          TAG="$GITHUB_REF_NAME"
           VERSION_NAME="${TAG#v}"
-          VERSION_CODE=$(node -e "const p=process.argv[1].split('-')[0].split('.').map(Number); console.log(Math.max(1,(p[0]||0)*10000+(p[1]||0)*100+(p[2]||0)))" "$VERSION_NAME")
+          VERSION_CODE=$(node scripts/android-version-code.mjs "$TAG")
           cd apps/mobile/android
-          chmod +x gradlew
-          ./gradlew testReleaseUnitTest -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
-          ./gradlew assembleRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+          bash gradlew --no-daemon :app:testDirectReleaseUnitTest :app:assembleDirectRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
           cd "$GITHUB_WORKSPACE"
+          APK_PATH="apps/mobile/android/app/build/outputs/apk/direct/release/app-direct-release.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          test -x "$APKSIGNER"
+          bash scripts/verify-direct-apk.sh "$APK_PATH" "$VERSION_NAME" "$(dirname "$APKSIGNER")"
           mkdir -p release-assets
-          APK_PATH="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
           cp "$APK_PATH" "release-assets/NebulaLoom-${TAG}-android.apk"
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [[ -n "$APKSIGNER" ]]; then
-            echo "Verifying APK signature with $APKSIGNER:"
-            "$APKSIGNER" verify --verbose --print-certs "release-assets/NebulaLoom-${TAG}-android.apk" | head -n 20
-          fi
-          ls -lh release-assets
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
@@ -400,6 +378,41 @@ jobs:
           name: mobile-android
           path: release-assets/*
           if-no-files-found: error
+
+  check-play:
+    name: Play variant (debug check only)
+    needs: check-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      NEBULALOOM_ANDROID_DISTRIBUTION: play
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Compile Play source set without production config, signing key or artifact upload
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter @nebulaloom/web build
+          pnpm --filter @nebulaloom/mobile sync:android
+          cd apps/mobile/android
+          bash gradlew :app:testPlayDebugUnitTest :app:assemblePlayDebug -PVERSION_NAME="${GITHUB_REF_NAME#v}"
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          APK=app/build/outputs/apk/play/debug/app-play-debug.apk
+          "$AAPT" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/play-manifest.txt"
+          grep -F 'com.nebulaloom.mobile.PlayPushReceiver' "$RUNNER_TEMP/play-manifest.txt"
+          if grep -E 'REQUEST_INSTALL_PACKAGES|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|FOREGROUND_SERVICE_REMOTE_MESSAGING|RealtimeKeepAliveService|BootCompletedReceiver|permission.AD_ID' "$RUNNER_TEMP/play-manifest.txt"; then exit 1; fi
 
   build-ios:
     name: Mobile (iOS IPA & Simulator)
@@ -429,9 +442,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           VERSION="${TAG#v}"
           echo "NEBULALOOM_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "NEBULALOOM_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
@@ -447,9 +457,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           VERSION_NAME="${TAG#v}"
           mkdir -p "$GITHUB_WORKSPACE/release-assets"
 
@@ -503,7 +510,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-desktop, build-android, build-ios]
+    needs: [build-desktop, build-android, build-ios, check-play]
     runs-on: ubuntu-latest
 
     steps:
@@ -523,9 +530,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          fi
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
           node scripts/generate-updater-manifest.mjs "$TAG" release-dist "${GITHUB_REPOSITORY}" "$GITHUB_WORKSPACE/release-summary.md"
@@ -535,6 +539,10 @@ jobs:
           fi
 
           cd release-dist
+          test "$(find . -type f | wc -l)" -eq 17
+          for suffix in macos-{arm64,x64}.dmg windows-x64-setup.exe windows-x64.msi linux-x64.{deb,AppImage} android.apk ios-unsigned.ipa ios-simulator.zip; do
+            test -s "NebulaLoom-${TAG}-${suffix}"
+          done
           sha256sum * > SHA256SUMS.txt
           ls -lh
 
@@ -558,8 +566,8 @@ jobs:
           | **macOS (Intel)** | \`NebulaLoom-${TAG}-macos-x64.dmg\` | Intel x86_64 Macs |
           | **Windows (64-bit)** | \`NebulaLoom-${TAG}-windows-x64-setup.exe\` / \`.msi\` | Windows 10 / 11 x64 |
           | **Linux (64-bit)** | \`NebulaLoom-${TAG}-linux-x64.deb\` / \`.AppImage\` | Debian / Ubuntu / Portable Linux |
-          | **Android · Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) | Public listing pending / 待上架 · Use the signed APK below if unavailable / 暂不可用时请下载下方签名 APK |
-          | **Android** | \`NebulaLoom-${TAG}-android.apk\` | Signed APK, install directly on Android 8.0+ |
+          | **Android · Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.nebulaloom.mobile) | Public listing pending / 待上架 · For new installs only, see APK below / 首次安装可选下方签名 APK |
+          | **Android** | \`NebulaLoom-${TAG}-android.apk\` | Signed standalone APK. Play installs: update only through Google Play / 官网独立 APK；商店安装请继续通过 Play 更新 |
           | **iOS (Device)** | \`NebulaLoom-${TAG}-ios-unsigned.ipa\` | Re-sign via AltStore / Sideloadly / Enterprise cert |
           | **iOS (Simulator)** | \`NebulaLoom-${TAG}-ios-simulator.zip\` | macOS Xcode Simulator bundle |
           | **Desktop Auto-Update** | \`latest.json\` + signed \`.app.tar.gz\` / \`.sig\` | Ed25519-verified in-app 1-click updater |

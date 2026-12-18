@@ -201,7 +201,7 @@ interface TytalkTokenResponse {
   role: string;
   expires_at?: number;
   room: TytalkRoomResponse['room'];
-  ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
+  ice_servers?: Array<{ urls: string[]; username?: string; credential?: string; route_policy?: string }>;
 }
 
 export interface TytalkJoinSession {
@@ -214,7 +214,7 @@ export interface TytalkJoinSession {
   uid: string;
   role: string;
   slotCount: number;
-  iceServers: Array<{ urls: string[]; username?: string; credential?: string }>;
+  iceServers: Array<{ urls: string[]; username?: string; credential?: string; route_policy?: string }>;
   channelId?: string | null;
   callType?: 'audio' | 'video';
   mode?: 'call' | 'meeting';
@@ -251,6 +251,7 @@ export interface ParticipantMediaState {
   speaking: boolean;
   micMuted: boolean;
   network?: ParticipantNetworkQuality;
+  reconnecting?: boolean;
   joinedAt?: number;
   updatedAt: number;
 }
@@ -1236,13 +1237,23 @@ export const rtcTytalkPlugin = definePlugin({
       return parsed as T;
     };
 
-    const PARTICIPANT_HEARTBEAT_TTL_MS = 16_000;
+    // Two missed 3s beats signal interruption. Only the durable lease may end a call.
+    const INTERRUPTED_AFTER_MS = 6_500;
+    const PARTICIPANT_HEARTBEAT_TTL_MS = 32_000;
     const CALLEE_ACCEPT_GRACE_MS = 20_000;
     const CALL_RING_TIMEOUT_MS = 45_000;
     // Active participant tracking per meetingId (shared via ctx.ephemeral/Redis in HA mode; local Map fallback)
     const activeParticipants = new Map<string, Map<string, number>>();
-    const participantMediaStates = new Map<string, Map<string, ParticipantMediaState>>();
-    const everHadPeer = new Set<string>();
+    type SharedBeat = { at: number; version: number; interrupted: boolean };
+    type LiveMediaState = ParticipantMediaState & { lastBeat?: number; mediaInterrupted?: boolean; beatVersion?: number };
+    const participantMediaStates = new Map<string, Map<string, LiveMediaState>>();
+    const touchMedia = (st: LiveMediaState, beat: SharedBeat) => {
+      if (beat.version <= (st.beatVersion ?? 0)) return;
+      st.beatVersion = beat.version;
+      st.lastBeat = beat.at;
+      st.updatedAt = Math.max(st.updatedAt, beat.at);
+      st.mediaInterrupted = beat.interrupted;
+    };
     const calleeHeartbeatConfirmed = new Set<string>();
     const closeInFlight = new Set<string>();
     const effectsInFlight = new Set<string>();
@@ -1344,16 +1355,36 @@ export const rtcTytalkPlugin = definePlugin({
       };
     };
 
-    const listMeetingMediaStates = (meetingId: string): ParticipantMediaState[] => {
+    const listMeetingMediaStates = async (
+      meetingId: string,
+      observedLeases?: Map<string, number>
+    ): Promise<ParticipantMediaState[]> => {
       const map = participantMediaStates.get(meetingId);
       if (!map) return [];
+      const [leases, beats] = await Promise.all([
+        observedLeases ?? getActiveLeases(meetingId),
+        ctx.ephemeral?.hgetall<SharedBeat>(`participant_beats:${meetingId}`).catch(() => undefined),
+      ]);
       const now = Date.now();
       const out: ParticipantMediaState[] = [];
       for (const [uid, st] of map.entries()) {
-        if (now - st.updatedAt > PARTICIPANT_HEARTBEAT_TTL_MS * 2) {
+        const lease = leases.get(st.userId);
+        const beat = beats?.[st.userId];
+        // A hint only describes its matching numeric lease. A newer legacy
+        // heartbeat has no hint and clears any stale interruption flag.
+        if (lease !== undefined && beat?.at === lease) {
+          touchMedia(st, beat);
+        } else if (lease !== undefined && lease > (st.lastBeat ?? 0)) {
+          st.lastBeat = lease;
+          st.updatedAt = Math.max(st.updatedAt, lease);
+          st.mediaInterrupted = false;
+        }
+        const { lastBeat, mediaInterrupted, beatVersion: _version, ...view } = st;
+        const age = now - (lastBeat ?? st.updatedAt);
+        if (age > PARTICIPANT_HEARTBEAT_TTL_MS) {
           map.delete(uid);
         } else {
-          out.push(st);
+          out.push({ ...view, reconnecting: mediaInterrupted === true || age >= INTERRUPTED_AFTER_MS });
         }
       }
       return out;
@@ -1361,7 +1392,7 @@ export const rtcTytalkPlugin = definePlugin({
 
     const upsertParticipantMediaState = (
       meetingId: string,
-      state: ParticipantMediaState
+      state: LiveMediaState
     ): ParticipantMediaState => {
       let map = participantMediaStates.get(meetingId);
       if (!map) {
@@ -1374,8 +1405,17 @@ export const rtcTytalkPlugin = definePlugin({
           map.delete(existingUid);
         }
       }
-      map.set(state.uid, state);
-      return state;
+      const previous = map.get(state.uid);
+      // Quality and mute reports are not proof of a fresh presence lease.
+      const keep = previous?.userId === state.userId && previous.joinedAt === state.joinedAt;
+      map.set(state.uid, {
+        ...state,
+        lastBeat: keep ? previous.lastBeat : state.updatedAt,
+        mediaInterrupted: keep ? previous.mediaInterrupted : state.reconnecting,
+        beatVersion: keep ? previous.beatVersion : state.beatVersion,
+      });
+      const { beatVersion: _version, ...publicState } = state;
+      return publicState;
     };
 
     const removeParticipantMediaState = (meetingId: string, userId: string): void => {
@@ -1563,23 +1603,28 @@ export const rtcTytalkPlugin = definePlugin({
       return createdInvites;
     };
 
-    const getActiveCount = async (meetingId: string): Promise<number> => {
-      if (ctx.ephemeral) {
-        const entries = await ctx.ephemeral.hgetall<number>(`participants:${meetingId}`);
-        const now = Date.now();
-        return Object.values(entries).filter((ts) => now - Number(ts) <= PARTICIPANT_HEARTBEAT_TTL_MS)
-          .length;
-      }
-      const map = activeParticipants.get(meetingId);
-      if (!map) return 0;
+    const readDurableLeases = async (meetingId: string): Promise<Map<string, number>> => {
+      const rows = await ctx.db.query<{ user_id: string; last_seen_at: Date | string }>(
+        'SELECT user_id, last_seen_at FROM meeting_participants WHERE meeting_id = $1 AND last_seen_at >= $2::timestamptz',
+        [meetingId, new Date(Date.now() - PARTICIPANT_HEARTBEAT_TTL_MS).toISOString()]
+      );
+      return new Map(rows.map(r => [r.user_id, new Date(r.last_seen_at).getTime()]));
+    };
+
+    const getActiveLeases = async (meetingId: string): Promise<Map<string, number>> => {
+      const map = ctx.ephemeral
+        ? await ctx.ephemeral.hgetall<number>(`participants:${meetingId}`)
+            .then(entries => new Map(Object.entries(entries))).catch(() => readDurableLeases(meetingId))
+        : activeParticipants.get(meetingId) ?? new Map<string, number>();
       const now = Date.now();
       for (const [uid, ts] of map.entries()) {
-        if (now - ts > PARTICIPANT_HEARTBEAT_TTL_MS) {
+        if (!Number.isFinite(ts) || now - ts > PARTICIPANT_HEARTBEAT_TTL_MS) {
           map.delete(uid);
         }
       }
-      return map.size;
+      return map;
     };
+    const getActiveCount = async (meetingId: string): Promise<number> => (await getActiveLeases(meetingId)).size;
 
     const markCalleeHeartbeatConfirmed = async (meetingId: string, userId: string): Promise<void> => {
       calleeHeartbeatConfirmed.add(meetingId);
@@ -1612,7 +1657,7 @@ export const rtcTytalkPlugin = definePlugin({
       nowMs = Date.now()
     ): Promise<boolean> => {
       // Once the callee sends their first live meeting_heartbeat, clear the post-accept grace
-      // so genuine mid-call drops still trigger peer_left right at the 16s heartbeat TTL.
+      // so a sustained outage can expire after the recovery window.
       if (await hasCalleeHeartbeatConfirmed(meetingId)) {
         return false;
       }
@@ -1749,93 +1794,103 @@ export const rtcTytalkPlugin = definePlugin({
     const markParticipantActiveWithVersion = async (
       meetingId: string,
       userId: string,
-      opts?: { skipDbLease?: boolean }
-    ): Promise<{ count: number; stateVersion: number }> => {
+      opts?: { committedVersion?: number; reconnecting?: unknown; renewal?: boolean }
+    ) => {
       const nowMs = Date.now();
-      let stateVersion = 1;
-      if (!opts?.skipDbLease) {
+      let stateVersion = opts?.committedVersion ?? 0;
+      if (!stateVersion) {
         // Atomically lock meetings(status='active') + bump state_version + renew meeting_participants.last_seen_at
         // so heartbeat lease renewal and peer_left version CAS serialize cleanly even under PostgreSQL READ COMMITTED (P1-2).
+        // Only join/accept may establish a lease. A delayed heartbeat cannot undo a leave.
+        const writeLease = opts?.renewal
+          ? `UPDATE meeting_participants mp SET last_seen_at = GREATEST(mp.last_seen_at, $3::timestamptz)
+             FROM active_mtg WHERE mp.meeting_id = active_mtg.id AND mp.user_id = $2 AND mp.last_seen_at IS NOT NULL
+             RETURNING mp.meeting_id`
+          : `INSERT INTO meeting_participants (meeting_id, user_id, last_seen_at)
+             SELECT id, $2, $3::timestamptz FROM active_mtg
+             ON CONFLICT (meeting_id, user_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
+             RETURNING meeting_id`;
         const leaseRows = await ctx.db.query<{ meeting_id: string; state_version: number | string }>(
           `WITH active_mtg AS (
              UPDATE meetings
              SET state_version = state_version + 1
              WHERE id = $1 AND status = 'active'
+               AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM meeting_participants mp
+                 WHERE mp.meeting_id = $1 AND mp.user_id = $2 AND mp.last_seen_at IS NOT NULL))
              RETURNING id, state_version
-           ),
-           upserted AS (
-             INSERT INTO meeting_participants (meeting_id, user_id, last_seen_at)
-             SELECT id, $2, $3::timestamptz FROM active_mtg
-             ON CONFLICT (meeting_id, user_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
-             RETURNING meeting_id
-           )
+           ), upserted AS (${writeLease})
            SELECT u.meeting_id, am.state_version
            FROM upserted u
            JOIN active_mtg am ON am.id = u.meeting_id`,
-          [meetingId, userId, new Date(nowMs).toISOString()]
+          [meetingId, userId, new Date(nowMs).toISOString(), Boolean(opts?.renewal)]
         );
         if (leaseRows.length === 0) {
-          return { count: 0, stateVersion: 0 };
+          return null;
         }
         stateVersion = Number(leaseRows[0]!.state_version ?? 1) || 1;
-        recordedParticipants.add(`${meetingId}:${userId}`);
-      } else {
-        recordedParticipants.add(`${meetingId}:${userId}`);
       }
+      recordedParticipants.add(`${meetingId}:${userId}`);
+      const beat: SharedBeat = { at: nowMs, version: stateVersion, interrupted: opts?.reconnecting === true };
       if (ctx.ephemeral) {
-        await ctx.ephemeral.hset(
-          `participants:${meetingId}`,
-          userId,
-          nowMs,
-          PARTICIPANT_HEARTBEAT_TTL_MS
-        );
-        const count = await getActiveCount(meetingId);
-        if (count >= 2) everHadPeer.add(meetingId);
-        return { count, stateVersion };
+        // Old replicas count numeric timestamps. Keep that hash unchanged;
+        // share only the short-lived beat metadata, never the media/profile.
+        await Promise.all([
+          ctx.ephemeral.hset(`participants:${meetingId}`, userId, nowMs, PARTICIPANT_HEARTBEAT_TTL_MS).catch(() => {}),
+          ctx.ephemeral.hset(`participant_beats:${meetingId}`, userId, beat, PARTICIPANT_HEARTBEAT_TTL_MS).catch(() => {}),
+        ]);
+      } else {
+        let map = activeParticipants.get(meetingId);
+        if (!map) {
+          map = new Map();
+          activeParticipants.set(meetingId, map);
+        }
+        map.set(userId, nowMs);
       }
-      let map = activeParticipants.get(meetingId);
-      if (!map) {
-        map = new Map();
-        activeParticipants.set(meetingId, map);
-      }
-      map.set(userId, nowMs);
-      const count = await getActiveCount(meetingId);
-      if (count >= 2) everHadPeer.add(meetingId);
-      return { count, stateVersion };
+      // The SQL lease is the commit point. A cache outage must not turn a
+      // successful join into an artificial leave or report the room as ended.
+      let leases = await getActiveLeases(meetingId);
+      if (!leases.has(userId)) leases = await readDurableLeases(meetingId);
+      return { count: leases.size, beat, leases };
     };
 
     const markParticipantActive = async (
       meetingId: string,
       userId: string,
-      opts?: { skipDbLease?: boolean }
+      opts?: { committedVersion?: number }
     ): Promise<number> => {
       const res = await markParticipantActiveWithVersion(meetingId, userId, opts);
-      return res.count;
+      return res?.count ?? 0;
     };
 
-    const removeParticipant = async (meetingId: string, userId: string): Promise<number> => {
+    const removeParticipant = async (meetingId: string, userId: string) => {
+      // A duplicate leave (or an unknown guest ID on a public link) cannot end
+      // a direct call. Only a participant who held a lease can relinquish it.
+      const [removed] = await ctx.db.query<{ state_version: number | string }>(
+        `WITH active_mtg AS (
+           UPDATE meetings SET state_version = state_version + 1
+           WHERE id = $1 AND status = 'active' AND EXISTS (SELECT 1 FROM meeting_participants mp
+             WHERE mp.meeting_id = $1 AND mp.user_id = $2 AND mp.last_seen_at IS NOT NULL)
+           RETURNING id, state_version
+         )
+         UPDATE meeting_participants mp SET last_seen_at = NULL FROM active_mtg
+         WHERE mp.meeting_id = active_mtg.id AND mp.user_id = $2 AND mp.last_seen_at IS NOT NULL
+         RETURNING active_mtg.state_version`,
+        [meetingId, userId]
+      );
+      if (!removed) return { remaining: await getActiveCount(meetingId), removed: false };
       removeParticipantMediaState(meetingId, userId);
-      await ctx.db
-        .query(
-          `WITH cleared AS (
-             UPDATE meeting_participants SET last_seen_at = NULL WHERE meeting_id = $1 AND user_id = $2
-           )
-           UPDATE meetings SET state_version = state_version + 1 WHERE id = $1 AND status = 'active'`,
-          [meetingId, userId]
-        )
-        .catch(() => {});
       if (ctx.ephemeral) {
         await ctx.ephemeral.hdel(`participants:${meetingId}`, userId);
+        await ctx.ephemeral.hdel(`participant_beats:${meetingId}`, userId).catch(() => {});
       } else {
         activeParticipants.get(meetingId)?.delete(userId);
       }
-      return getActiveCount(meetingId);
+      return { remaining: await getActiveCount(meetingId), removed: true };
     };
 
     const clearParticipants = async (meetingId: string): Promise<void> => {
       activeParticipants.delete(meetingId);
       participantMediaStates.delete(meetingId);
-      everHadPeer.delete(meetingId);
       calleeHeartbeatConfirmed.delete(meetingId);
       groupClockStartMs.delete(meetingId);
       await ctx.db
@@ -1844,6 +1899,7 @@ export const rtcTytalkPlugin = definePlugin({
       if (ctx.ephemeral) {
         await Promise.all([
           ctx.ephemeral.del(`participants:${meetingId}`),
+          ctx.ephemeral.del(`participant_beats:${meetingId}`),
           ctx.ephemeral.del(`callee_hb:${meetingId}`),
         ]).catch((err) => {
           console.warn('[plugin:official.rtc-tytalk] ephemeral clearParticipants failed:', err instanceof Error ? err.message : String(err));
@@ -1903,6 +1959,7 @@ export const rtcTytalkPlugin = definePlugin({
       | 'creator_ended'
       | 'all_left'
       | 'peer_left'
+      | 'peer_timeout'
       | 'call_busy'
       | 'call_declined'
       | 'call_missed'
@@ -2179,7 +2236,9 @@ export const rtcTytalkPlugin = definePlugin({
         let systemMessageSyncedOk = !needsSystemMessage;
         if (endedRow.card_id && messaging) {
           const endSummary =
-            reason === 'all_left'
+            reason === 'peer_timeout'
+              ? '通话已结束（对方网络连接超时）'
+              : reason === 'all_left'
               ? '会议已自动结束（所有参会人已离开）'
               : reason === 'peer_left'
                 ? '通话已结束（对方已离开）'
@@ -2268,13 +2327,14 @@ export const rtcTytalkPlugin = definePlugin({
     ) => {
       // Single atomic 2-CTE transaction:
       // 1) Claim active -> ended with monotonic state_version bump + close_synced=FALSE + end_effects_synced=FALSE.
-      //    For peer_left, enforce strict Version CAS (state_version = $expected_version) alongside ringing/lease checks
+      //    For automatic closure, enforce strict Version CAS alongside ringing/lease checks
       //    so PostgreSQL READ COMMITTED EPQ immediately aborts if ANY concurrent heartbeat/invite bumped state_version (P1-2).
       // 2) Persist deterministic 'evt_end_<meetingId>' into rtc_event_outbox atomically in the SAME transaction (P0-2).
       const activeLeaseCutoffIso = new Date(Date.now() - PARTICIPANT_HEARTBEAT_TTL_MS).toISOString();
       // A different instance may have no local presence for a live call. For
       // automatic closure also test the durable leases under a version fence.
-      const checkPresence = options.reason === 'peer_left' || options.reason === 'all_left';
+      const inviteEnd = ['call_declined', 'call_busy', 'call_missed'].includes(options.reason);
+      const checkPresence = inviteEnd || ['peer_left', 'peer_timeout', 'all_left'].includes(options.reason);
       let expectedVer = options.expectedVersion ?? null;
       if (checkPresence && expectedVer === null) {
         const [fresh] = await ctx.db.query<{ state_version: string | number }>(
@@ -2293,23 +2353,27 @@ export const rtcTytalkPlugin = definePlugin({
                state_version = state_version + 1
            WHERE id = $1
              AND status = 'active'
-             AND ($2 NOT IN ('peer_left', 'all_left') OR state_version = $4::bigint)
+             AND (NOT $6::boolean OR state_version = $4::bigint)
+             AND ($2 <> 'peer_timeout' OR EXISTS (
+               SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = meetings.id
+                 AND mp.last_seen_at < $3::timestamptz
+             ))
              AND ($2 <> 'all_left' OR NOT EXISTS (
                SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = meetings.id
-                 AND mp.last_seen_at > $3::timestamptz
+                 AND mp.last_seen_at >= $3::timestamptz
              ))
              AND (
-               $2 <> 'peer_left'
+               NOT $6::boolean OR $2 = 'all_left'
                OR (
                  NOT EXISTS (
                    SELECT 1 FROM call_invites ci
-                   WHERE ci.meeting_id = meetings.id AND ci.status = 'ringing'
+                   WHERE ci.meeting_id = meetings.id AND (ci.status = 'ringing' OR ($7::boolean AND ci.status = 'accepted'))
                  )
                  AND (
                    SELECT COUNT(*) FROM meeting_participants mp
                    WHERE mp.meeting_id = meetings.id
                      AND mp.last_seen_at IS NOT NULL
-                     AND mp.last_seen_at > $3::timestamptz
+                     AND mp.last_seen_at >= $3::timestamptz
                  ) <= 1
                )
              )
@@ -2346,7 +2410,7 @@ export const rtcTytalkPlugin = definePlugin({
            RETURNING id
          )
          SELECT em.* FROM ended_mtg em`,
-        [existing.id, options.reason, activeLeaseCutoffIso, expectedVer, options.actor.displayName || 'System']
+        [existing.id, options.reason, activeLeaseCutoffIso, expectedVer, options.actor.displayName || 'System', checkPresence, inviteEnd]
       );
       if (updatedRows.length === 0) {
         const reread = await ctx.db.query<TytalkMeetingRow>(
@@ -2385,6 +2449,39 @@ export const rtcTytalkPlugin = definePlugin({
       return existing.mode === 'call' && new Set(invites.map((i) => i.callee_id)).size <= 1;
     };
 
+    // A surviving participant may advance the CAS version after an explicit leave.
+    // Use durable peer history on retry and after failover, not process-local roster history.
+    const departedPeerReason = async (meetingId: string, now = Date.now()) => {
+      const [row] = await ctx.db.query<{ total: string | number; expired: string | number; departed: string | number }>(
+        `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE last_seen_at < $2::timestamptz) AS expired,
+                COUNT(*) FILTER (WHERE last_seen_at IS NULL) AS departed
+           FROM meeting_participants WHERE meeting_id = $1`,
+        [meetingId, new Date(now - PARTICIPANT_HEARTBEAT_TTL_MS).toISOString()]
+      );
+      if (!row || Number(row.total) < 2) return null;
+      if (Number(row.expired)) return 'peer_timeout' as const;
+      return Number(row.departed) ? 'peer_left' as const : null;
+    };
+
+    const reconcileLonePeer = async (
+      existing: TytalkMeetingRow,
+      actor: Parameters<typeof ctx.security.assertPermission>[0],
+      expectedVersion: number
+    ) => {
+      if (existing.mode !== 'call' && !existing.channel_id?.startsWith('chn_dm_')) return null;
+      const invites = await ctx.db.query<Pick<CallInviteRow, 'callee_id' | 'status' | 'responded_at'>>(
+        'SELECT callee_id, status, responded_at FROM call_invites WHERE meeting_id = $1', [existing.id]
+      );
+      if (!isDirectOneOnOneSession(existing, invites) || invites.some(i => i.status === 'ringing') ||
+          await isInCalleeAcceptGrace(existing.id, invites) || (await getActiveCount(existing.id)) > 1) return null;
+      const reason = await departedPeerReason(existing.id);
+      if (!reason) return null;
+      const ended = await finalizeMeeting(existing, { actor, reason, expectedVersion });
+      return ended.status === 'ended'
+        ? { activeCount: 0, ended: true, endReason: ended.endReason ?? reason, mediaStates: [] }
+        : null;
+    };
+
     const maybeAutoEndCall = async (
       existing: TytalkMeetingRow,
       actor: Parameters<typeof ctx.security.assertPermission>[0],
@@ -2411,21 +2508,19 @@ export const rtcTytalkPlugin = definePlugin({
       }
       if (reason === 'peer_left') {
         if (remaining <= 1 && isDirectCall) {
-          const freshRows = await ctx.db.query<Pick<TytalkMeetingRow, 'state_version'>>(
-            'SELECT state_version FROM meetings WHERE id = $1 AND status = \'active\' LIMIT 1',
-            [existing.id]
-          );
-          if (!freshRows[0]) return null;
-          return finalizeMeeting(existing, {
-            actor,
-            reason: 'peer_left',
-            expectedVersion: Number(freshRows[0].state_version ?? 1) || 1,
-          });
+          const ended = await finalizeMeeting(existing, { actor, reason });
+          if (ended.status === 'ended') return ended;
+          // A concurrent heartbeat wins the first CAS. Retry once; the sweep and the
+          // next heartbeat also reconcile a still-unfinished leave, using the same SQL guards.
+          return finalizeMeeting(existing, { actor, reason });
         }
         return null;
       }
       const hasAccepted = invites.some((i) => i.status === 'accepted');
       if (!hasAccepted && remaining <= 1) {
+        const ended = await finalizeMeeting(existing, { actor, reason });
+        if (ended.status === 'ended') return ended;
+        // The checks in the same SQL statement must still hold on a version retry.
         return finalizeMeeting(existing, { actor, reason });
       }
       return null;
@@ -2463,29 +2558,7 @@ export const rtcTytalkPlugin = definePlugin({
             await finalizeMeeting(mtg, { actor: sysActor, reason: 'free_tier_duration_limit' });
             continue;
           }
-          if (remaining === 1) {
-            const invites = await ctx.db.query<
-              Pick<CallInviteRow, 'callee_id' | 'status' | 'responded_at'>
-            >(
-              'SELECT callee_id, status, responded_at FROM call_invites WHERE meeting_id = $1',
-              [mtg.id]
-            );
-            const hadPeer = everHadPeer.has(mtg.id) || invites.some((i) => i.status === 'accepted');
-            const hasRinging = invites.some((i) => i.status === 'ringing');
-            if (
-              hadPeer &&
-              !hasRinging &&
-              !(await isInCalleeAcceptGrace(mtg.id, invites, now)) &&
-              isDirectOneOnOneSession(mtg, invites) &&
-              (await getActiveCount(mtg.id)) <= 1
-            ) {
-              await finalizeMeeting(mtg, {
-                actor: sysActor,
-                reason: 'peer_left',
-                expectedVersion: Number(mtg.state_version ?? 1) || 1,
-              });
-            }
-          }
+          if (remaining === 1) await reconcileLonePeer(mtg, sysActor, Number(mtg.state_version));
         }
         // Flush any pending transactional outbox events (e.g. crash recovery after accept/end commit)
         await flushPendingOutboxEvents().catch(() => {});
@@ -2895,7 +2968,7 @@ export const rtcTytalkPlugin = definePlugin({
         joinedAt: nowMs,
         updatedAt: nowMs,
       });
-      const initialParticipants = listMeetingMediaStates(saved.id);
+      const initialParticipants = await listMeetingMediaStates(saved.id);
 
       const { policy: initialMeetingPolicy } = await evaluateMeetingDurationPolicy(saved, 1);
       const session: TytalkJoinSession = {
@@ -3156,13 +3229,14 @@ export const rtcTytalkPlugin = definePlugin({
       // Ephemeral cache warm, roster notifications, and immediate outbox flush are strictly non-fatal best-effort.
       let initialParticipants: ParticipantMediaState[] = [];
       if (row) {
+        let joined = Boolean(committedInvite);
         try {
-          const activeCount = await markParticipantActive(row.id, principal.id, {
-            skipDbLease: Boolean(committedInvite),
+          const presence = await markParticipantActiveWithVersion(row.id, principal.id, {
+            committedVersion: committedInvite ? committedMeetingVersion : undefined,
           });
-          if (!committedInvite && activeCount === 0) {
-            throw new Error('该会议或通话已结束');
-          }
+          if (!presence) throw new Error('该会议或通话已结束');
+          joined = true;
+          const { count: activeCount, leases } = presence;
           const nowMs = Date.now();
           const joinerState = upsertParticipantMediaState(row.id, {
             uid: minted.uid,
@@ -3174,7 +3248,7 @@ export const rtcTytalkPlugin = definePlugin({
             joinedAt: nowMs,
             updatedAt: nowMs,
           });
-          initialParticipants = listMeetingMediaStates(row.id);
+          initialParticipants = await listMeetingMediaStates(row.id, leases);
           const joinRecipients =
             preJoinRecipients.length > 0
               ? Array.from(new Set([...preJoinRecipients, principal.id]))
@@ -3218,14 +3292,12 @@ export const rtcTytalkPlugin = definePlugin({
             row.workspace_id
           );
         } catch (postJoinErr) {
-          if (!committedInvite) {
-            await removeParticipant(row.id, principal.id).catch(() => {});
-            throw postJoinErr;
-          }
-          // Committed accept MUST NOT be silently reverted; durable DB state + outbox guarantee convergence!
-          console.warn('[plugin:official.rtc-tytalk] non-fatal post-commit accept side-effect error (commit preserved)', {
+          // Only a real leave clears the durable lease. Failed joins cannot
+          // delete another device's lease or manufacture a peer_left marker.
+          if (!joined) throw postJoinErr;
+          console.warn('[plugin:official.rtc-tytalk] non-fatal post-commit join side-effect error (commit preserved)', {
             meetingId: row.id,
-            inviteId: committedInvite.id,
+            inviteId: committedInvite?.id,
             error: postJoinErr instanceof Error ? postJoinErr.message : String(postJoinErr),
           });
         }
@@ -3475,7 +3547,7 @@ export const rtcTytalkPlugin = definePlugin({
           accepted: false,
           status: updated.status,
           invite: updated,
-          autoEnded: Boolean(autoEndedMeeting),
+          autoEnded: autoEndedMeeting?.status === 'ended',
         };
       }
 
@@ -3602,7 +3674,7 @@ export const rtcTytalkPlugin = definePlugin({
         joinedAt: existingPrev?.joinedAt ?? Date.now(),
         updatedAt: Date.now(),
       });
-      const mediaStates = listMeetingMediaStates(meetingId);
+      const mediaStates = await listMeetingMediaStates(meetingId);
       ctx.events.publish('rtc.tytalk.media_state', { meetingId, state });
       ctx.events.publish('rtc.tytalk.roster', { meetingId, participants: mediaStates });
       return { ok: true, state, mediaStates };
@@ -3694,8 +3766,8 @@ export const rtcTytalkPlugin = definePlugin({
       }
       // Register active presence (locking meetings(status='active') + bumping state_version + renewing last_seen_at) FIRST,
       // THEN confirm callee heartbeat to clear post-accept grace (P1-2).
-      const { count, stateVersion: observedVersion } = await markParticipantActiveWithVersion(meetingId, principal.id);
-      if (count === 0) {
+      const presence = await markParticipantActiveWithVersion(meetingId, principal.id, { renewal: true, reconnecting: payload.reconnecting });
+      if (!presence?.count) {
         const latestRows = await ctx.db.query<TytalkMeetingRow>('SELECT * FROM meetings WHERE id = $1', [meetingId]);
         const latest = latestRows[0];
         return {
@@ -3705,6 +3777,7 @@ export const rtcTytalkPlugin = definePlugin({
           mediaStates: [],
         };
       }
+      const { count, beat, leases } = presence;
       if (principal.id !== existing.host_id) {
         await markCalleeHeartbeatConfirmed(meetingId, principal.id);
       }
@@ -3714,7 +3787,7 @@ export const rtcTytalkPlugin = definePlugin({
       if (existingMap) {
         for (const st of existingMap.values()) {
           if (st.userId === principal.id) {
-            st.updatedAt = Date.now();
+            touchMedia(st, beat);
             foundSelfInRoster = true;
           }
         }
@@ -3727,6 +3800,8 @@ export const rtcTytalkPlugin = definePlugin({
         const nowMs = Date.now();
         upsertParticipantMediaState(meetingId, {
           uid: fallbackUid,
+          beatVersion: beat.version,
+          reconnecting: beat.interrupted,
           userId: principal.id,
           displayName: principal.displayName,
           role: existing.host_id === principal.id ? 'moderator' : 'speaker',
@@ -3737,39 +3812,12 @@ export const rtcTytalkPlugin = definePlugin({
         });
         ctx.events.publish('rtc.tytalk.roster', {
           meetingId,
-          participants: listMeetingMediaStates(meetingId),
+          participants: await listMeetingMediaStates(meetingId, leases),
         });
       }
-      if (count <= 1) {
-        const invites = await ctx.db.query<
-          Pick<CallInviteRow, 'callee_id' | 'status' | 'responded_at'>
-        >(
-          'SELECT callee_id, status, responded_at FROM call_invites WHERE meeting_id = $1',
-          [meetingId]
-        );
-        const hadPeer = everHadPeer.has(meetingId) || invites.some((i) => i.status === 'accepted');
-        const hasRinging = invites.some((i) => i.status === 'ringing');
-        if (
-          hadPeer &&
-          !hasRinging &&
-          !(await isInCalleeAcceptGrace(meetingId, invites)) &&
-          isDirectOneOnOneSession(existing, invites) &&
-          (await getActiveCount(meetingId)) <= 1
-        ) {
-          const endedMtg = await finalizeMeeting(existing, {
-            actor: principal,
-            reason: 'peer_left',
-            expectedVersion: observedVersion,
-          });
-          if (endedMtg.status === 'ended') {
-            return {
-              activeCount: 0,
-              ended: true,
-              endReason: endedMtg.endReason ?? 'peer_left',
-              mediaStates: [],
-            };
-          }
-        }
+      if (count === 1) {
+        const ended = await reconcileLonePeer(existing, principal, beat.version);
+        if (ended) return ended;
       }
       const policyResult = await evaluateMeetingDurationPolicy(existing, count);
       if (policyResult.expired) {
@@ -3785,7 +3833,7 @@ export const rtcTytalkPlugin = definePlugin({
       return {
         activeCount: count,
         ended: false,
-        mediaStates: listMeetingMediaStates(meetingId),
+        mediaStates: await listMeetingMediaStates(meetingId, leases),
         meetingPolicy: policyResult.policy,
       };
     });
@@ -3808,7 +3856,8 @@ export const rtcTytalkPlugin = definePlugin({
         return { left: true, remainingCount: 0, autoEnded: false };
       }
 
-      const remaining = await removeParticipant(existing.id, principal.id);
+      const { remaining, removed } = await removeParticipant(existing.id, principal.id);
+      if (!removed) return { left: true, remainingCount: remaining, autoEnded: false };
 
       // Auto-end meeting as soon as the last participant leaves, OR immediately when the peer leaves ANY 1-on-1 DM / direct call!
       if (remaining === 0) {
@@ -3839,7 +3888,7 @@ export const rtcTytalkPlugin = definePlugin({
       });
       ctx.events.publish('rtc.tytalk.roster', {
         meetingId: existing.id,
-        participants: listMeetingMediaStates(existing.id),
+        participants: await listMeetingMediaStates(existing.id),
       });
       return { left: true, remainingCount: remaining, autoEnded: false };
     });
@@ -4387,7 +4436,7 @@ export const rtcTytalkPlugin = definePlugin({
       ) => Promise<{ guestId: string; displayName: string; session: TytalkJoinSession }>;
       heartbeatPublicMeeting: (
         shareToken: string,
-        input: { guestId: string; uid?: string; displayName?: string }
+        input: { guestId: string; uid?: string; displayName?: string; reconnecting?: boolean }
       ) => Promise<Record<string, unknown>>;
       updatePublicMediaState: (
         shareToken: string,
@@ -4442,7 +4491,7 @@ export const rtcTytalkPlugin = definePlugin({
           activeCount,
           publicJoinEnabled: row.public_join_enabled !== false,
           shareToken: row.share_token || shareToken,
-          endReason: row.status === 'ended' ? endedReasons.get(row.id) ?? 'ended' : undefined,
+          endReason: row.status === 'ended' ? row.end_reason ?? endedReasons.get(row.id) ?? 'ended' : undefined,
           createdAt: typeof row.created_at === 'string' ? row.created_at : row.created_at.toISOString(),
         };
       },
@@ -4476,6 +4525,7 @@ export const rtcTytalkPlugin = definePlugin({
         const initialMic: 'on' | 'off' = input.initialMic === 'on' ? 'on' : 'off';
         const initialCamera: 'on' | 'off' = input.initialCamera === 'on' ? 'on' : 'off';
         const activeCount = await markParticipantActive(row.id, guestId);
+        if (!activeCount) throw httpError(410, '该会议已结束');
         const nowMs = Date.now();
         const joinerState = upsertParticipantMediaState(row.id, {
           uid: minted.uid,
@@ -4487,7 +4537,7 @@ export const rtcTytalkPlugin = definePlugin({
           joinedAt: nowMs,
           updatedAt: nowMs,
         });
-        const initialParticipants = listMeetingMediaStates(row.id);
+        const initialParticipants = await listMeetingMediaStates(row.id);
         ctx.events.publish('rtc.tytalk.participants', {
           meetingId: row.id,
           activeCount,
@@ -4536,18 +4586,20 @@ export const rtcTytalkPlugin = definePlugin({
           return {
             activeCount: 0,
             ended: true,
-            endReason: endedReasons.get(row.id) ?? 'ended',
+            endReason: row.end_reason ?? endedReasons.get(row.id) ?? 'ended',
             mediaStates: [],
           };
         }
         const guestId = normalizeGuestId(input.guestId);
-        const count = await markParticipantActive(row.id, guestId);
+        const presence = await markParticipantActiveWithVersion(row.id, guestId, { renewal: true, reconnecting: input.reconnecting });
+        if (!presence?.count) return { activeCount: 0, ended: true, mediaStates: [] };
+        const { count, beat, leases } = presence;
         const existingMap = participantMediaStates.get(row.id);
         let foundSelf = false;
         if (existingMap) {
           for (const st of existingMap.values()) {
             if (st.userId === guestId) {
-              st.updatedAt = Date.now();
+              touchMedia(st, beat);
               foundSelf = true;
             }
           }
@@ -4556,6 +4608,8 @@ export const rtcTytalkPlugin = definePlugin({
           const nowMs = Date.now();
           upsertParticipantMediaState(row.id, {
             uid: String(input.uid).trim(),
+            beatVersion: beat.version,
+            reconnecting: beat.interrupted,
             userId: guestId,
             displayName: sanitizeGuestDisplayName(input.displayName),
             role: 'speaker',
@@ -4566,20 +4620,19 @@ export const rtcTytalkPlugin = definePlugin({
           });
           ctx.events.publish('rtc.tytalk.roster', {
             meetingId: row.id,
-            participants: listMeetingMediaStates(row.id),
+            participants: await listMeetingMediaStates(row.id, leases),
           });
+        }
+        const guestActor = {
+          id: guestId, workspaceId: row.workspace_id, type: 'user' as const, username: guestId,
+          displayName: sanitizeGuestDisplayName(input.displayName), roles: ['guest'], permissions: [],
+        };
+        if (count === 1) {
+          const ended = await reconcileLonePeer(row, guestActor, beat.version);
+          if (ended) return ended;
         }
         const policyResult = await evaluateMeetingDurationPolicy(row, count);
         if (policyResult.expired) {
-          const guestActor = {
-            id: guestId,
-            workspaceId: row.workspace_id,
-            type: 'user' as const,
-            username: guestId,
-            displayName: sanitizeGuestDisplayName(input.displayName),
-            roles: ['guest'],
-            permissions: [],
-          };
           await finalizeMeeting(row, { actor: guestActor, reason: 'free_tier_duration_limit' });
           return {
             activeCount: 0,
@@ -4592,7 +4645,7 @@ export const rtcTytalkPlugin = definePlugin({
         return {
           activeCount: count,
           ended: false,
-          mediaStates: listMeetingMediaStates(row.id),
+          mediaStates: await listMeetingMediaStates(row.id, leases),
           meetingPolicy: policyResult.policy,
         };
       },
@@ -4663,7 +4716,7 @@ export const rtcTytalkPlugin = definePlugin({
           joinedAt: existingPrev?.joinedAt ?? Date.now(),
           updatedAt: Date.now(),
         });
-        const mediaStates = listMeetingMediaStates(row.id);
+        const mediaStates = await listMeetingMediaStates(row.id);
         ctx.events.publish('rtc.tytalk.media_state', { meetingId: row.id, state });
         ctx.events.publish('rtc.tytalk.roster', { meetingId: row.id, participants: mediaStates });
         return { ok: true, state, mediaStates };
@@ -4674,19 +4727,22 @@ export const rtcTytalkPlugin = definePlugin({
           return { left: true, remainingCount: 0, autoEnded: false };
         }
         const guestId = normalizeGuestId(input.guestId);
-        const remaining = await removeParticipant(row.id, guestId);
-        if (remaining === 0) {
-          const guestActor = {
-            id: guestId,
-            workspaceId: row.workspace_id,
-            type: 'user' as const,
-            username: guestId,
-            displayName: '访客',
-            roles: ['guest'],
-            permissions: [],
-          };
-          const ended = await finalizeMeeting(row, { actor: guestActor, reason: 'all_left' });
-          return { left: true, remainingCount: ended.activeCount, autoEnded: ended.status === 'ended' };
+        const { remaining, removed } = await removeParticipant(row.id, guestId);
+        if (!removed) return { left: true, remainingCount: remaining, autoEnded: false };
+        const guestActor = {
+          id: guestId,
+          workspaceId: row.workspace_id,
+          type: 'user' as const,
+          username: guestId,
+          displayName: '访客',
+          roles: ['guest'],
+          permissions: [],
+        };
+        const ended = remaining === 0
+          ? await finalizeMeeting(row, { actor: guestActor, reason: 'all_left' })
+          : await maybeAutoEndCall(row, guestActor, 'peer_left');
+        if (ended?.status === 'ended') {
+          return { left: true, remainingCount: 0, autoEnded: true, endReason: ended.endReason };
         }
         ctx.events.publish('rtc.tytalk.participants', {
           meetingId: row.id,
@@ -4694,7 +4750,7 @@ export const rtcTytalkPlugin = definePlugin({
         });
         ctx.events.publish('rtc.tytalk.roster', {
           meetingId: row.id,
-          participants: listMeetingMediaStates(row.id),
+          participants: await listMeetingMediaStates(row.id),
         });
         return { left: true, remainingCount: remaining, autoEnded: false };
       },

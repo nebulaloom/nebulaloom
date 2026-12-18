@@ -127,7 +127,7 @@ public class CallActionReceiver extends BroadcastReceiver {
             NotificationManager nm =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
-                nm.cancel(RealtimeKeepAliveService.CALL_NOTIFICATION_ID);
+                nm.cancel(AndroidDistribution.CALL_NOTIFICATION_ID);
             }
         } catch (Exception ignored) {}
     }
